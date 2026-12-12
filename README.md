@@ -99,6 +99,46 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 - The overlay starts listening on launch; the mic button pauses/resumes. Every transcript line has **×** to hide it and **R** restores hidden lines.
 - **Max** in the overlay titlebar maximizes or restores the window (it stays excluded from screen capture). Drag the horizontal grip under the transcript or above the code mirror to resize either pane and free up room for answers.
 
+## Repository chat
+
+The **Chat** panel (right side of the IDE) talks to Claude about the folders you have open, using the same Anthropic key as the overlay.
+
+- Tools: the model can list files, search contents, read files, replace or write files, and run commands in the project folder. Every command asks for approval first; write tools keep a backup so **Undo** restores the last edit.
+- The dropdown in the chat header picks the Anthropic model for repository chat (and for Anthropic-backed overlay answers). Switching mid-session keeps the conversation; **New chat** clears it. Long tool runs can be stopped while streaming.
+- Secrets are not readable through the chat tools: `.env`-style files, keys and credentials are skipped the same way the tree scan skips them, and edits are limited to the open folders.
+
+## Live workspace sharing
+
+Share an open workspace over the internet so another developer can browse, edit and save the same files in their own SmartIDE — their app talks to your PC, nothing is cloned.
+
+1. Install `cloudflared` once on the host: `winget install --id Cloudflare.cloudflared` on Windows, `brew install cloudflared` on macOS, or set `SMARTIDE_CLOUDFLARED` to the binary.
+2. Host: click **Share** in the IDE header, then **Start sharing**. Copy the invite link (`https://….trycloudflare.com/#<session>.<token>`); it is reusable until it expires after 15 minutes, with up to 8 guests. Connected guests appear as chips in the dialog. The same start/stop, invite copy and join/leave controls also live in the assistant overlay under **Settings → Live sharing**.
+3. Guest: open SmartIDE → **Share** → **Join a session**, paste the invite and a display name. The host's project trees load in the sidebar; opening a file reads it from the host, and saving writes it to the host's disk.
+
+How it works and what is limited:
+
+- Files are relayed through a main-process WebSocket on the host; the invite token is compared timing-safe and never leaves the two apps. Paths outside the shared folders, secret-bearing files, binaries and files over 2 MB are rejected.
+- If the connection drops (network blip, tunnel hiccup, laptop sleep), the guest reconnects automatically with backoff for about a minute, reusing the same session and token; the header shows **Reconnecting** meanwhile. Edits made while disconnected are refused rather than queued, so nothing is silently lost. If the host stopped sharing, the guest is returned to normal mode instead of retrying forever.
+- The host watches its folders: when a file changes on disk (or a guest saves), every connected editor reloads it. Simultaneous typing in one file is not conflict-free yet — saves are forwarded as whole-file writes, so the last save wins.
+- Guests cannot create, delete or rename files, and the terminal, git panel and repository chat stay host-only for now. The guest UI hides those controls.
+- Quick tunnels are ephemeral and reachable by anyone holding the link — treat the invite like a password, keep the host awake, and use **Stop sharing** to kill the tunnel immediately.
+
+## Phone answer mirror (prototype)
+
+A feature-flagged LAN bridge that mirrors streamed answers to a phone browser. It is intentionally narrow: pairing plus answer mirror only — no audio, no screen capture, no questions from the phone, no relay.
+
+1. Launch SmartIDE with the flag: `SMARTIDE_PHONE=1` (`$env:SMARTIDE_PHONE="1"` in PowerShell before `npm run dev`).
+2. Open **Settings → Show pairing code** and scan the QR with the phone camera. The computer and phone must be on the same Wi-Fi. Windows may ask to allow SmartIDE on private networks — allow it, or the phone cannot connect.
+3. First time only: open the certificate URL shown under the QR on the phone (plain HTTP on port `18080`), install **SmartIDE Local CA**, then show a fresh pairing code. Each code is single-use and expires after two minutes.
+
+How it is built:
+
+- HTTPS on the `18443` port ladder, bound to explicit LAN addresses (never `0.0.0.0`), with a local CA and an IP-SAN leaf certificate regenerated when the address set changes.
+- Pairing token travels in the URL fragment (never sent to a server or logged), is exchanged for an `HttpOnly; Secure; SameSite=Strict` session cookie, and failed redemptions are rate-limited.
+- Socket upgrade requires both a valid session cookie and a same-origin `Origin` header.
+- `AgentRunner` events are mirrored onto the existing overlay stream: `agentStarted` / `agentDelta` / `agentFinal` / `agentError` become `answer.start` / `answer.delta` / `answer.end` / `answer.error`. A phone joining mid-answer receives a snapshot.
+- Sessions are in memory, so restarting SmartIDE requires a fresh scan.
+
 ## Git, GitHub and GitLab
 
 - **Clone**: click **Clone** in the IDE header, choose GitHub or GitLab, pick from your repositories (or paste `owner/repo` or an https URL), choose a folder, and Clone. Public repositories clone without a token.
@@ -119,10 +159,12 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 ```bash
 npm install
 npm run dev        # development app
+npm test           # pairing and protocol unit tests
 npm run build      # bundle main/preload/renderer into out/
-npm run dist:win   # NSIS one-click installer in release/
+npm run dist:win   # NSIS one-click installer in release/ (Windows)
+npm run dist:mac   # DMG in release/ (run on a Mac)
 ```
 
 ## Platforms
 
-The Windows one-click installer is published above. macOS and Linux builds need their own runners (CI): an unsigned macOS app requires right-click → Open on first launch, and the Linux AppImage needs `chmod +x`. System-audio loopback also needs per-platform permissions (Screen Recording / audio capture on macOS, a PulseAudio/PipeWire monitor on Linux).
+Windows 10/11 (x64) and macOS (Apple Silicon and Intel) are supported. The Windows one-click installer is published above; macOS DMGs are built by the `mac.yml` GitHub Actions workflow on `v*` tags (or manually) and attached to the release — the app is ad-hoc signed, so expect right-click → Open or the `xattr -cr` step on first launch. Linux is not packaged yet: an AppImage needs `chmod +x`, and system-audio loopback needs per-platform permissions (Screen Recording / audio capture on macOS, a PulseAudio/PipeWire monitor on Linux).

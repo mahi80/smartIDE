@@ -13,19 +13,22 @@ import {
 } from 'electron'
 import Anthropic from '@anthropic-ai/sdk'
 import { execFileSync } from 'node:child_process'
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import { unwatchFile, watchFile } from 'node:fs'
 import { basename, join } from 'node:path'
 import { IPC } from '../shared/ipc'
 import type {
+  ChatContext,
   CloudCloneResult,
   CloudProvider,
+  CollabActionResult,
+  CollabState,
+  CollabUpdate,
   EditorSnapshot,
   GitStatusInfo,
   Mode,
   ModelListResult,
   OpenedFile,
-  ProjectEntry,
   ProjectTree,
   Provider,
   PullRequestResult,
@@ -35,6 +38,9 @@ import type {
 } from '../shared/types'
 import { AgentRunner } from './agent'
 import { cloneCloudRepo, listCloudRepos } from './cloud'
+import { CollabClient } from './collab/client'
+import { CollabHost } from './collab/host'
+import { IdeChatAgent } from './ideChat'
 import {
   gitCheckout,
   gitCommit,
@@ -48,7 +54,9 @@ import {
 } from './git'
 import { logError, logLine, logsDir } from './log'
 import { listAnthropicModels } from './models'
+import { PhoneBridge } from './phone/bridge'
 import { ensurePrep } from './prep'
+import { scanProject } from './project'
 import { PythonKernel } from './python'
 import { listQoderModels } from './qoder'
 import {
@@ -82,7 +90,11 @@ import {
 let mainWindow: BrowserWindow | null = null
 let overlayWindow: BrowserWindow | null = null
 let runner: AgentRunner | null = null
+let chat: IdeChatAgent | null = null
 let stt: SttService | null = null
+let phone: PhoneBridge | null = null
+let collabHost: CollabHost | null = null
+let collabGuest: CollabClient | null = null
 let mode: Mode = 'solve'
 let ignoringMouse = false
 let injectNonce = 0
@@ -90,22 +102,6 @@ let editorSnapshot: EditorSnapshot | null = null
 let watchedEditorPath: string | null = null
 let lastRun: { ok: boolean; stdout: string; stderr: string } | null = null
 
-const PROJECT_SKIP = new Set([
-  'node_modules',
-  '.git',
-  'out',
-  'dist',
-  'build',
-  '.next',
-  'target',
-  '__pycache__',
-  '.venv',
-  'venv',
-  '.idea',
-  '.pytest_cache',
-  '.mypy_cache'
-])
-const MAX_PROJECT_ENTRIES = 3000
 
 const pythonKernel = new PythonKernel()
 
@@ -131,13 +127,22 @@ if (!gotLock) {
     stt = new SttService(sendOverlay)
     createMainWindow()
     createOverlayWindow()
+    phone = new PhoneBridge({
+      certDir: join(app.getPath('userData'), 'phone'),
+      version: app.getVersion()
+    })
     runner = new AgentRunner(
-      sendOverlay,
+      (channel, ...args) => {
+        sendOverlay(channel, ...args)
+        phone?.publish(channel, args)
+      },
       () => editorSnapshot,
       () => lastRun
     )
+    chat = new IdeChatAgent(sendIde)
     registerIpc()
     registerShortcuts()
+    if (phone.enabled) void phone.start()
   })
 
   app.on('window-all-closed', () => app.quit())
@@ -145,6 +150,10 @@ if (!gotLock) {
     globalShortcut.unregisterAll()
     pythonKernel.dispose()
     disposeTerminals()
+    chat?.cancel()
+    phone?.stop()
+    void collabHost?.stop()
+    void collabGuest?.leave()
     if (watchedEditorPath) unwatchFile(watchedEditorPath)
   })
 }
@@ -159,6 +168,20 @@ function sendIde(channel: string, ...args: unknown[]): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, ...args)
   }
+}
+
+function collabState(): CollabState {
+  if (collabHost?.active) return collabHost.state
+  if (collabGuest?.isActive) return collabGuest.state
+  return { role: 'none' }
+}
+
+function pushCollab(update: CollabUpdate): void {
+  sendIde(IPC.collabUpdate, update)
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 // Finder-launched apps get a minimal PATH; adopt the login shell's PATH so git,
@@ -424,6 +447,119 @@ function registerIpc(): void {
     runner?.cancel()
   })
 
+  ipcMain.handle(IPC.chatSend, (_event, text: unknown, context: unknown) => {
+    if (collabGuest?.isActive) {
+      sendIde(IPC.chatError, 'The repository chat runs on the host during a shared session.')
+      return
+    }
+    const normalized = normalizeChatContext(context)
+    if (!normalized) {
+      sendIde(IPC.chatError, 'Could not read the editor context.')
+      return
+    }
+    void chat?.sendMessage(String(text ?? ''), normalized)
+  })
+
+  ipcMain.handle(IPC.chatCancel, () => {
+    chat?.cancel()
+  })
+
+  ipcMain.handle(IPC.chatReset, () => {
+    chat?.reset()
+  })
+
+  ipcMain.handle(IPC.chatUndo, () => {
+    return chat?.undo() ?? { ok: false, error: 'The chat agent is not ready.' }
+  })
+
+  ipcMain.handle(IPC.chatApprove, (_event, id: unknown, allow: unknown) => {
+    chat?.approve(String(id ?? ''), Boolean(allow))
+  })
+
+  ipcMain.handle(IPC.phoneStatus, () => {
+    return (
+      phone?.status() ?? {
+        enabled: false,
+        running: false,
+        port: null,
+        addresses: [],
+        paired: 0,
+        clients: 0,
+        qrActive: false
+      }
+    )
+  })
+
+  ipcMain.handle(IPC.phonePairing, () => {
+    return phone?.pairing() ?? { ok: false, error: 'Phone bridge is off.' }
+  })
+
+  ipcMain.handle(IPC.collabStatus, () => collabState())
+
+  ipcMain.handle(
+    IPC.collabStart,
+    async (_event, roots: unknown): Promise<CollabActionResult> => {
+      try {
+        if (collabGuest?.isActive) throw new Error('Leave the joined session before hosting.')
+        const list = Array.isArray(roots)
+          ? roots.filter((root): root is string => typeof root === 'string' && root.trim().length > 0)
+          : []
+        collabHost ??= new CollabHost((update) => pushCollab(update))
+        const state = await collabHost.start(list)
+        pushCollab({ state })
+        return { ok: true, state }
+      } catch (error) {
+        if (collabHost) {
+          await collabHost.stop().catch(() => undefined)
+          collabHost = null
+        }
+        return { ok: false, state: { role: 'none' }, error: errorText(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(IPC.collabStop, async (): Promise<CollabActionResult> => {
+    try {
+      if (!collabHost) return { ok: true, state: { role: 'none' } }
+      const state = await collabHost.stop()
+      collabHost = null
+      return { ok: true, state }
+    } catch (error) {
+      collabHost = null
+      return { ok: false, state: { role: 'none' }, error: errorText(error) }
+    }
+  })
+
+  ipcMain.handle(
+    IPC.collabJoin,
+    async (_event, invite: unknown, name: unknown): Promise<CollabActionResult> => {
+      try {
+        if (collabHost?.active) throw new Error('Stop sharing before joining another session.')
+        collabGuest ??= new CollabClient(sendIde, (update) => pushCollab(update))
+        const state = await collabGuest.join(String(invite ?? ''), String(name ?? ''))
+        return { ok: true, state }
+      } catch (error) {
+        if (collabGuest) {
+          await collabGuest.leave().catch(() => undefined)
+          collabGuest = null
+        }
+        return { ok: false, state: { role: 'none' }, error: errorText(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(IPC.collabLeave, async (): Promise<CollabActionResult> => {
+    try {
+      if (!collabGuest) return { ok: true, state: { role: 'none' } }
+      const state = await collabGuest.leave()
+      collabGuest = null
+      return { ok: true, state }
+    } catch (error) {
+      collabGuest = null
+      return { ok: false, state: { role: 'none' }, error: errorText(error) }
+    }
+  })
+
   ipcMain.handle(IPC.windowHide, () => {
     overlayWindow?.hide()
   })
@@ -478,7 +614,9 @@ function registerIpc(): void {
     if (snapshot && typeof snapshot === 'object') {
       editorSnapshot = snapshot
       sendOverlay(IPC.editorContext, snapshot)
-      watchEditorFile(typeof snapshot.path === 'string' ? snapshot.path : null)
+      watchEditorFile(
+        collabGuest?.isActive ? null : typeof snapshot.path === 'string' ? snapshot.path : null
+      )
     }
   })
 
@@ -518,23 +656,29 @@ function registerIpc(): void {
     return shell.openPath(logsDir())
   })
 
-  ipcMain.handle(IPC.terminalStart, (_event, cwd: unknown) =>
-    startTerminal(
+  ipcMain.handle(IPC.terminalStart, (_event, cwd: unknown) => {
+    if (collabGuest?.isActive) {
+      throw new Error('The terminal runs on the host only in a shared session.')
+    }
+    return startTerminal(
       cwd,
       (id, data) => sendIde(IPC.terminalData, id, data),
       (id, exit) => sendIde(IPC.terminalExit, id, exit)
     )
-  )
+  })
 
   ipcMain.on(IPC.terminalWrite, (_event, id: unknown, data: unknown) => {
+    if (collabGuest?.isActive) return
     writeTerminal(id, data)
   })
 
   ipcMain.on(IPC.terminalResize, (_event, id: unknown, cols: unknown, rows: unknown) => {
+    if (collabGuest?.isActive) return
     resizeTerminal(id, cols, rows)
   })
 
   ipcMain.handle(IPC.terminalKill, (_event, id: unknown) => {
+    if (collabGuest?.isActive) return
     killTerminal(id)
   })
 
@@ -621,6 +765,9 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.fileOpen, async (): Promise<OpenedFile | null> => {
+    if (collabGuest?.isActive) {
+      throw new Error('Open files from the shared project tree during a session.')
+    }
     const parent = dialogParent()
     if (!parent) return null
     const picked = await dialog.showOpenDialog(parent, {
@@ -641,6 +788,7 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.fileRead, async (_event, filePath: unknown): Promise<OpenedFile | null> => {
     if (typeof filePath !== 'string' || !filePath) return null
+    if (collabGuest?.isActive) return collabGuest.readFile(filePath)
     const buffer = await readFile(filePath)
     if (buffer.length > 2_000_000) throw new Error('File is larger than 2 MB.')
     if (buffer.includes(0)) throw new Error('Binary files cannot be opened in the editor.')
@@ -648,6 +796,9 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.projectOpen, async (): Promise<ProjectTree | null> => {
+    if (collabGuest?.isActive) {
+      throw new Error('Folder pickers are host-only in a shared session.')
+    }
     const parent = dialogParent()
     if (!parent) return null
     const picked = await dialog.showOpenDialog(parent, {
@@ -661,6 +812,7 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.projectScan, async (_event, root: unknown): Promise<ProjectTree | null> => {
     if (typeof root !== 'string' || !root) return null
+    if (collabGuest?.isActive) return collabGuest.projectTree(root)
     try {
       const info = await stat(root)
       if (!info.isDirectory()) return null
@@ -673,6 +825,13 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.fileSave,
     async (_event, currentPath: unknown, content: unknown, suggestedName: unknown): Promise<SavedFile | null> => {
+      if (collabGuest?.isActive) {
+        if (typeof currentPath !== 'string' || !currentPath) {
+          throw new Error('Pick a file in the shared project before saving.')
+        }
+        await collabGuest.saveFile(currentPath, String(content ?? ''))
+        return { path: currentPath, name: basename(currentPath) }
+      }
       const parent = dialogParent()
       if (!parent) return null
       let path = typeof currentPath === 'string' && currentPath ? currentPath : null
@@ -902,41 +1061,27 @@ function dialogParent(): BrowserWindow | null {
   return null
 }
 
-async function scanProject(root: string): Promise<ProjectTree> {
-  const entries: ProjectEntry[] = []
-  let count = 0
-
-  const walk = async (dir: string, depth: number, relative: string): Promise<void> => {
-    if (count >= MAX_PROJECT_ENTRIES) return
-    let dirents
-    try {
-      dirents = await readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    dirents.sort((a, b) => {
-      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
-      return a.name.localeCompare(b.name)
-    })
-
-    for (const dirent of dirents) {
-      if (count >= MAX_PROJECT_ENTRIES) return
-      if (PROJECT_SKIP.has(dirent.name)) continue
-      const full = join(dir, dirent.name)
-      const rel = relative ? `${relative}/${dirent.name}` : dirent.name
-      const isDir = dirent.isDirectory()
-      entries.push({ name: dirent.name, path: full, relative: rel, isDir, depth })
-      count += 1
-      if (isDir && depth < 6) await walk(full, depth + 1, rel)
-    }
-  }
-
-  await walk(root, 0, '')
-  return { root, name: basename(root), entries }
-}
-
 function isMode(value: unknown): value is Mode {
   return value === 'plan' || value === 'solve' || value === 'explain'
+}
+
+function normalizeChatContext(value: unknown): ChatContext | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  const roots = Array.isArray(raw.roots)
+    ? raw.roots.filter((root): root is string => typeof root === 'string' && root.trim().length > 0)
+    : []
+  const snapshot =
+    raw.snapshot && typeof raw.snapshot === 'object'
+      ? (raw.snapshot as EditorSnapshot)
+      : null
+  return {
+    roots,
+    activePath: typeof raw.activePath === 'string' ? raw.activePath : null,
+    activeName: typeof raw.activeName === 'string' ? raw.activeName : null,
+    dirty: raw.dirty === true,
+    snapshot
+  }
 }
 
 const AI_COMPLETE_PROMPT = `You are an inline autocomplete engine for Python inside a code editor.

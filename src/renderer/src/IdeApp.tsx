@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { EditorSnapshot, Mode, ProjectEntry, ProjectTree } from '../../shared/types'
+import type { CollabState, EditorSnapshot, Mode, ProjectEntry, ProjectTree } from '../../shared/types'
+import { ChatPanel } from './ChatPanel'
 import { CloneDialog } from './CloneDialog'
+import { CollabDialog } from './CollabDialog'
 import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 import { GitPanel } from './GitPanel'
@@ -27,6 +29,11 @@ export function IdeApp(): ReactElement {
   const [sideOpen, setSideOpen] = useState(true)
   const [cloneOpen, setCloneOpen] = useState(false)
   const [gitOpen, setGitOpen] = useState<string | null>(null)
+  const [chatOpen, setChatOpen] = useState(true)
+  const [collabOpen, setCollabOpen] = useState(false)
+  const [collab, setCollab] = useState<CollabState>({ role: 'none' })
+  const collabRoleRef = useRef<CollabState['role']>('none')
+  const isGuest = collab.role === 'guest'
   const loadNonceRef = useRef(0)
   const readCodeRef = useRef<(() => EditorRead) | null>(null)
   const contextRef = useRef<(() => EditorSnapshot | null) | null>(null)
@@ -87,6 +94,7 @@ export function IdeApp(): ReactElement {
     })
 
   const persist = (list: ProjectTree[]): void => {
+    if (collabRoleRef.current === 'guest') return
     try {
       window.localStorage.setItem(
         'smartide.projects',
@@ -97,27 +105,52 @@ export function IdeApp(): ReactElement {
     }
   }
 
-  useEffect(() => {
+  const loadStoredProjects = async (): Promise<void> => {
     let stored: unknown = []
     try {
       stored = JSON.parse(window.localStorage.getItem('smartide.projects') ?? '[]')
     } catch {
       stored = []
     }
-    if (!Array.isArray(stored)) return
+    if (!Array.isArray(stored)) {
+      setProjects([])
+      return
+    }
+    const trees: ProjectTree[] = []
+    for (const root of stored) {
+      if (typeof root !== 'string' || !root) continue
+      const tree = await window.smartide.scanProject(root).catch(() => null)
+      if (!tree || trees.some((entry) => entry.root === tree.root)) continue
+      trees.push(tree)
+    }
+    setProjects(trees)
+  }
+
+  useEffect(() => {
+    void loadStoredProjects()
+  }, [])
+
+  useEffect(() => {
     let cancelled = false
-    void (async () => {
-      for (const root of stored) {
-        if (typeof root !== 'string' || !root) continue
-        const tree = await window.smartide.scanProject(root).catch(() => null)
-        if (cancelled || !tree) continue
-        setProjects((previous) =>
-          previous.some((entry) => entry.root === tree.root) ? previous : [...previous, tree]
-        )
-      }
-    })()
+    void window.smartide.collab
+      .status()
+      .then((state) => {
+        if (cancelled) return
+        collabRoleRef.current = state.role
+        setCollab(state)
+      })
+      .catch(() => undefined)
+    const off = window.smartide.collab.onUpdate((update) => {
+      const previous = collabRoleRef.current
+      collabRoleRef.current = update.state.role
+      setCollab(update.state)
+      if (update.projects) setProjects(update.projects)
+      if (update.notice) setNotice(update.notice)
+      if (previous === 'guest' && update.state.role === 'none') void loadStoredProjects()
+    })
     return () => {
       cancelled = true
+      off()
     }
   }, [])
 
@@ -275,23 +308,51 @@ export function IdeApp(): ReactElement {
           )}
         </div>
         <div className="ide-actions">
-          <button onClick={() => void openFolder()} disabled={busy} title="Add another project folder">
-            Add Project
-          </button>
+          {!isGuest && (
+            <button onClick={() => void openFolder()} disabled={busy} title="Add another project folder">
+              Add Project
+            </button>
+          )}
+          {!isGuest && (
+            <button
+              onClick={() => setCloneOpen(true)}
+              disabled={busy}
+              title="Clone a GitHub or GitLab repository"
+            >
+              Clone
+            </button>
+          )}
+          {!isGuest && (
+            <button
+              onClick={() => setGitOpen(gitRootForEditor())}
+              disabled={busy || projects.length === 0}
+              title="Branches, commits, push, pull, merge, rebase and pull requests"
+            >
+              Git
+            </button>
+          )}
           <button
-            onClick={() => setCloneOpen(true)}
-            disabled={busy}
-            title="Clone a GitHub or GitLab repository"
+            className={collab.role !== 'none' ? 'on' : undefined}
+            onClick={() => setCollabOpen(true)}
+            title="Share this workspace over the internet or join a live session"
           >
-            Clone
+            {collab.role === 'host'
+              ? `Live${collab.host?.guests.length ? ` · ${collab.host.guests.length}` : ''}`
+              : collab.role === 'guest'
+                ? collab.guest?.reconnecting
+                  ? 'Reconnecting'
+                  : 'Guest'
+                : 'Share'}
           </button>
-          <button
-            onClick={() => setGitOpen(gitRootForEditor())}
-            disabled={busy || projects.length === 0}
-            title="Branches, commits, push, pull, merge, rebase and pull requests"
-          >
-            Git
-          </button>
+          {!isGuest && (
+            <button
+              className={chatOpen ? 'on' : undefined}
+              onClick={() => setChatOpen((value) => !value)}
+              title="Repository chat — ask questions or request changes"
+            >
+              Chat
+            </button>
+          )}
           <button onClick={() => void window.smartide.restartPython()} title="Restart the Python kernel">
             Restart Kernel
           </button>
@@ -306,7 +367,7 @@ export function IdeApp(): ReactElement {
           <div className="ide-side-head">
             {sideOpen && <span>Projects</span>}
             <div className="ide-side-tools">
-              {sideOpen && (
+              {sideOpen && !isGuest && (
                 <button className="ide-mini" onClick={() => void openFolder()} disabled={busy}>
                   Open
                 </button>
@@ -322,10 +383,16 @@ export function IdeApp(): ReactElement {
           </div>
           {sideOpen && (projects.length === 0 ? (
             <div className="ide-side-empty">
-              <p>Open a folder to browse and edit files. Add as many projects as you need.</p>
-              <button onClick={() => void openFolder()} disabled={busy}>
-                Open Folder
-              </button>
+              <p>
+                {isGuest
+                  ? 'Waiting for the host to share the project tree…'
+                  : 'Open a folder to browse and edit files. Add as many projects as you need.'}
+              </p>
+              {!isGuest && (
+                <button onClick={() => void openFolder()} disabled={busy}>
+                  Open Folder
+                </button>
+              )}
             </div>
           ) : (
             <div className="ide-tree">
@@ -415,12 +482,25 @@ export function IdeApp(): ReactElement {
           <EditorPane
             load={load}
             workspace={gitRootForEditor()}
+            remoteGuest={isGuest}
             onStateChange={setEditor}
             readCodeRef={readCodeRef}
             contextRef={contextRef}
             replaceRef={replaceRef}
           />
         </main>
+
+        {!isGuest && (
+          <ChatPanel
+            open={chatOpen}
+            projects={projects}
+            activePath={editor.path}
+            activeName={editor.name}
+            dirty={editor.dirty}
+            readSnapshot={() => contextRef.current?.() ?? null}
+            onClose={() => setChatOpen(false)}
+          />
+        )}
       </div>
 
       <footer className="ide-foot">
@@ -449,6 +529,17 @@ export function IdeApp(): ReactElement {
           projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
           initialRoot={gitOpen}
           onClose={() => setGitOpen(null)}
+        />
+      )}
+      {collabOpen && (
+        <CollabDialog
+          roots={projects.map((tree) => tree.root)}
+          state={collab}
+          onState={(state) => {
+            collabRoleRef.current = state.role
+            setCollab(state)
+          }}
+          onClose={() => setCollabOpen(false)}
         />
       )}
     </div>

@@ -1,0 +1,470 @@
+import { useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
+import type {
+  ChatContext,
+  ChatToolEvent,
+  EditorSnapshot,
+  ModelOption,
+  ProjectTree,
+  SettingsStatus
+} from '../../shared/types'
+import { MarkdownLite } from './MarkdownLite'
+
+interface ToolEntry extends ChatToolEvent {
+  kind: 'tool'
+}
+
+interface ApprovalEntry {
+  kind: 'approval'
+  id: string
+  command: string
+  cwd: string
+  decision?: 'allowed' | 'denied'
+}
+
+type Entry =
+  | { kind: 'user'; id: number; text: string }
+  | { kind: 'assistant'; id: number; text: string; streaming: boolean; error?: boolean }
+  | ToolEntry
+  | ApprovalEntry
+  | { kind: 'note'; id: number; text: string }
+
+let nextEntryId = 1
+
+function cleanError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+function baseName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path
+}
+
+interface ChatPanelProps {
+  open: boolean
+  projects: ProjectTree[]
+  activePath: string | null
+  activeName: string | null
+  dirty: boolean
+  readSnapshot: () => EditorSnapshot | null
+  onClose: () => void
+}
+
+export function ChatPanel({
+  open,
+  projects,
+  activePath,
+  activeName,
+  dirty,
+  readSnapshot,
+  onClose
+}: ChatPanelProps): ReactElement {
+  const [entries, setEntries] = useState<Entry[]>([])
+  const [input, setInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<SettingsStatus | null>(null)
+  const [models, setModels] = useState<ModelOption[]>([])
+  const [modelError, setModelError] = useState<string | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void window.smartide.settings
+      .status()
+      .then((next) => {
+        if (!cancelled) setStatus(next)
+      })
+      .catch(() => undefined)
+    void window.smartide.settings
+      .listModels('anthropic')
+      .then((result) => {
+        if (cancelled) return
+        setModels(result.models)
+        setModelError(result.ok ? null : (result.error ?? null))
+      })
+      .catch((error) => {
+        if (!cancelled) setModelError(cleanError(error))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open])
+
+  useEffect(() => {
+    const offs = [
+      window.smartide.chat.onDelta((delta) => {
+        if (!delta) return
+        setEntries((previous) => {
+          const next = [...previous]
+          const last = next[next.length - 1]
+          if (last && last.kind === 'assistant' && last.streaming) {
+            next[next.length - 1] = { ...last, text: last.text + delta }
+          } else {
+            next.push({
+              kind: 'assistant',
+              id: nextEntryId++,
+              text: delta,
+              streaming: true
+            })
+          }
+          return next
+        })
+      }),
+      window.smartide.chat.onTool((event) => {
+        setEntries((previous) => {
+          const index = previous.findIndex(
+            (entry) => entry.kind === 'tool' && entry.id === event.id
+          )
+          if (index < 0) return [...previous, { kind: 'tool', ...event }]
+          const next = [...previous]
+          next[index] = { ...next[index], ...event, kind: 'tool' } as ToolEntry
+          return next
+        })
+      }),
+      window.smartide.chat.onApproval((request) => {
+        setEntries((previous) => {
+          if (previous.some((entry) => entry.kind === 'approval' && entry.id === request.id)) {
+            return previous
+          }
+          return [
+            ...previous,
+            {
+              kind: 'approval',
+              id: request.id,
+              command: request.command,
+              cwd: request.cwd
+            }
+          ]
+        })
+      }),
+      window.smartide.chat.onDone(({ aborted }) => {
+        setBusy(false)
+        setEntries((previous) => {
+          const next = [...previous]
+          for (let i = next.length - 1; i >= 0; i -= 1) {
+            const entry = next[i]
+            if (entry.kind !== 'assistant') continue
+            if (!entry.streaming) break
+            next[i] = {
+              ...entry,
+              streaming: false,
+              text: aborted ? `${entry.text}\n\n[stopped]` : entry.text
+            }
+            break
+          }
+          return next
+        })
+      }),
+      window.smartide.chat.onError((message) => {
+        setBusy(false)
+        setEntries((previous) => {
+          const next = [...previous]
+          for (let i = next.length - 1; i >= 0; i -= 1) {
+            const entry = next[i]
+            if (entry.kind !== 'assistant') continue
+            if (!entry.streaming) break
+            next[i] = {
+              ...entry,
+              streaming: false,
+              error: true,
+              text: entry.text ? `${entry.text}\n\n${message}` : message
+            }
+            return next
+          }
+          return [
+            ...next,
+            {
+              kind: 'assistant',
+              id: nextEntryId++,
+              text: message,
+              streaming: false,
+              error: true
+            }
+          ]
+        })
+      })
+    ]
+    return () => {
+      offs.forEach((off) => off())
+    }
+  }, [])
+
+  useEffect(() => {
+    const list = scrollRef.current
+    if (list) list.scrollTop = list.scrollHeight
+  }, [entries, busy])
+
+  useEffect(() => {
+    if (open) inputRef.current?.focus()
+  }, [open])
+
+  const send = (): void => {
+    const text = input.trim()
+    if (!text || busy) return
+    if (!projects.length) {
+      setEntries((previous) => [
+        ...previous,
+        { kind: 'note', id: nextEntryId++, text: 'Open a project folder first.' }
+      ])
+      return
+    }
+    const context: ChatContext = {
+      roots: projects.map((tree) => tree.root),
+      activePath,
+      activeName,
+      dirty,
+      snapshot: readSnapshot()
+    }
+    setInput('')
+    setBusy(true)
+    setEntries((previous) => [...previous, { kind: 'user', id: nextEntryId++, text }])
+    void window.smartide.chat.send(text, context).catch((error) => {
+      setBusy(false)
+      setEntries((previous) => [
+        ...previous,
+        {
+          kind: 'assistant',
+          id: nextEntryId++,
+          text: cleanError(error),
+          streaming: false,
+          error: true
+        }
+      ])
+    })
+  }
+
+  const stop = (): void => {
+    void window.smartide.chat.cancel()
+  }
+
+  const newChat = async (): Promise<void> => {
+    if (busy) return
+    if (entries.length && !window.confirm('Start a new chat? This clears the conversation.')) {
+      return
+    }
+    await window.smartide.chat.reset()
+    setEntries([])
+    setInput('')
+    inputRef.current?.focus()
+  }
+
+  const undo = async (): Promise<void> => {
+    if (busy) return
+    try {
+      const result = await window.smartide.chat.undo()
+      setEntries((previous) => [
+        ...previous,
+        {
+          kind: 'note',
+          id: nextEntryId++,
+          text: result.ok
+            ? `Undid the last edit to ${result.path ? baseName(result.path) : 'a file'}. Chat context was reset.`
+            : result.error ?? 'Nothing to undo.'
+        }
+      ])
+    } catch (error) {
+      setEntries((previous) => [
+        ...previous,
+        { kind: 'note', id: nextEntryId++, text: cleanError(error) }
+      ])
+    }
+  }
+
+  const decide = (id: string, allow: boolean): void => {
+    setEntries((previous) =>
+      previous.map((entry) =>
+        entry.kind === 'approval' && entry.id === id
+          ? { ...entry, decision: allow ? 'allowed' : 'denied' }
+          : entry
+      )
+    )
+    void window.smartide.chat.approve(id, allow)
+  }
+
+  const onComposerKey = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      send()
+    }
+  }
+
+  const switchModel = async (id: string): Promise<void> => {
+    if (!id || id === status?.model) return
+    try {
+      const result = await window.smartide.settings.saveModel(id, 'anthropic')
+      setStatus(result.status)
+      setModelError(result.ok ? null : (result.error ?? 'Could not switch models.'))
+    } catch (error) {
+      setModelError(cleanError(error))
+    }
+  }
+
+  const model = status?.model ?? ''
+
+  return (
+    <aside className={`ide-chat ${open ? '' : 'closed'}`}>
+      <div className="chat-head">
+        <div className="chat-head-text">
+          <span className="chat-title">Assistant</span>
+          <select
+            className="chat-model-select"
+            value={model}
+            onChange={(event) => void switchModel(event.target.value)}
+            disabled={busy || models.length === 0}
+            title={modelError ?? 'Model used for the repository chat'}
+            aria-label="Chat model"
+          >
+            {!model && <option value="">Loading…</option>}
+            {model && !models.some((option) => option.id === model) && (
+              <option value={model}>{model}</option>
+            )}
+            {models.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.displayName}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="chat-head-actions">
+          <button className="ide-mini" onClick={() => void newChat()} disabled={busy} title="Start a new chat">
+            New
+          </button>
+          <button className="ide-mini" onClick={() => void undo()} disabled={busy} title="Undo the last file edit">
+            Undo
+          </button>
+          <button className="ide-mini" onClick={onClose} title="Hide the assistant" aria-label="Hide assistant">
+            ×
+          </button>
+        </div>
+      </div>
+
+      {status && !status.hasKey && (
+        <div className="chat-banner">
+          <span>No Anthropic API key. Add one in the assistant overlay under Settings.</span>
+          <button className="ide-mini" onClick={() => void window.smartide.showOverlay()}>
+            Open assistant
+          </button>
+        </div>
+      )}
+
+      <div className="chat-scroll" ref={scrollRef}>
+        {entries.length === 0 && (
+          <div className="chat-empty">
+            <p>
+              Ask about this repository or request a change. I can list and search files, read
+              code, edit files, and run commands after you approve them.
+            </p>
+            <p className="hint">
+              Try “Where is the entry point?”, “Explain how the validator works”, or “Add tests
+              for the pairing token sweep”.
+            </p>
+          </div>
+        )}
+
+        {entries.map((entry) => {
+          if (entry.kind === 'user') {
+            return (
+              <div key={`u-${entry.id}`} className="chat-entry user">
+                <div className="chat-user-bubble">{entry.text}</div>
+              </div>
+            )
+          }
+          if (entry.kind === 'assistant') {
+            return (
+              <div
+                key={`a-${entry.id}`}
+                className={`chat-entry assistant ${entry.error ? 'error' : ''}`}
+              >
+                <MarkdownLite
+                  text={entry.text}
+                  onEdit={(code) => void window.smartide.openInIde(code)}
+                />
+                {entry.streaming && <span className="caret" />}
+              </div>
+            )
+          }
+          if (entry.kind === 'tool') {
+            return (
+              <div key={`t-${entry.id}`} className={`chat-tool ${entry.status}`}>
+                <span className="chat-tool-dot" />
+                <span className="chat-tool-label" title={entry.label}>
+                  {entry.label}
+                </span>
+                {entry.detail && <span className="chat-tool-detail">{entry.detail}</span>}
+              </div>
+            )
+          }
+          if (entry.kind === 'approval') {
+            return (
+              <div key={`c-${entry.id}`} className="chat-approval">
+                <div className="chat-approval-title">Run this command?</div>
+                <code className="chat-approval-command">{entry.command}</code>
+                <span className="chat-approval-cwd">{entry.cwd}</span>
+                {entry.decision ? (
+                  <span className={`chat-approval-decision ${entry.decision}`}>
+                    {entry.decision === 'allowed' ? 'Allowed' : 'Denied'}
+                  </span>
+                ) : (
+                  <div className="chat-approval-actions">
+                    <button className="primary" onClick={() => decide(entry.id, true)}>
+                      Allow
+                    </button>
+                    <button className="danger" onClick={() => decide(entry.id, false)}>
+                      Deny
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          }
+          return (
+            <div key={`n-${entry.id}`} className="chat-note">
+              {entry.text}
+            </div>
+          )
+        })}
+
+        {busy && (
+          <div className="chat-working">
+            <span className="caret" /> Working…
+          </div>
+        )}
+      </div>
+
+      <div className="chat-compose">
+        <textarea
+          ref={inputRef}
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+          onKeyDown={onComposerKey}
+          rows={3}
+          spellCheck={false}
+          placeholder={
+            projects.length
+              ? 'Ask about the repo or request a change…'
+              : 'Open a project folder to chat about the code'
+          }
+        />
+        <div className="chat-compose-row">
+          <span className="chat-hint">Enter sends · Shift+Enter newline · edits apply immediately</span>
+          {busy ? (
+            <button className="stop" onClick={stop}>
+              Stop
+            </button>
+          ) : (
+            <button
+              className="primary"
+              onClick={send}
+              disabled={!input.trim() || !projects.length}
+              title="Send"
+            >
+              Send
+            </button>
+          )}
+        </div>
+      </div>
+    </aside>
+  )
+}

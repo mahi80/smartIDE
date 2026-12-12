@@ -1,9 +1,16 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/ipc'
 import type {
+  ChatApprovalRequest,
+  ChatContext,
+  ChatToolEvent,
+  ChatUndoResult,
   CloudCloneResult,
   CloudProvider,
   CloudRepo,
+  CollabActionResult,
+  CollabState,
+  CollabUpdate,
   EditorFileChanged,
   EditorSnapshot,
   GitActionResult,
@@ -12,6 +19,8 @@ import type {
   Mode,
   ModelListResult,
   OpenedFile,
+  PhonePairing,
+  PhoneStatus,
   ProjectTree,
   Provider,
   PullRequestResult,
@@ -120,6 +129,10 @@ contextBridge.exposeInMainWorld('smartide', {
     createPullRequest: (root: string, title: string, base: string) =>
       ipcRenderer.invoke(IPC.gitCreatePr, root, title, base) as Promise<PullRequestResult>
   },
+  phone: {
+    status: () => ipcRenderer.invoke(IPC.phoneStatus) as Promise<PhoneStatus>,
+    pairing: () => ipcRenderer.invoke(IPC.phonePairing) as Promise<PhonePairing>
+  },
   settings: {
     status: () => ipcRenderer.invoke(IPC.settingsStatus) as Promise<SettingsStatus>,
     saveKey: (key: string) => ipcRenderer.invoke(IPC.settingsSaveKey, key) as Promise<SaveResult>,
@@ -145,6 +158,29 @@ contextBridge.exposeInMainWorld('smartide', {
     markAnswered: (id: number) =>
       ipcRenderer.invoke(IPC.transcriptMarkAnswered, id) as Promise<TranscriptEntry | null>,
     openFile: () => ipcRenderer.invoke(IPC.transcriptOpen)
+  },
+  chat: {
+    send: (text: string, context: ChatContext) => ipcRenderer.invoke(IPC.chatSend, text, context),
+    cancel: () => ipcRenderer.invoke(IPC.chatCancel),
+    reset: () => ipcRenderer.invoke(IPC.chatReset),
+    undo: () => ipcRenderer.invoke(IPC.chatUndo) as Promise<ChatUndoResult>,
+    approve: (id: string, allow: boolean) => ipcRenderer.invoke(IPC.chatApprove, id, allow),
+    onDelta: (callback: (text: string) => void) => subscribe(IPC.chatDelta, callback),
+    onTool: (callback: (event: ChatToolEvent) => void) => subscribe(IPC.chatTool, callback),
+    onApproval: (callback: (request: ChatApprovalRequest) => void) =>
+      subscribe(IPC.chatApproval, callback),
+    onDone: (callback: (info: { aborted: boolean }) => void) => subscribe(IPC.chatDone, callback),
+    onError: (callback: (message: string) => void) => subscribe(IPC.chatError, callback)
+  },
+  collab: {
+    status: () => ipcRenderer.invoke(IPC.collabStatus) as Promise<CollabState>,
+    startShare: (roots: string[]) =>
+      ipcRenderer.invoke(IPC.collabStart, roots) as Promise<CollabActionResult>,
+    stopShare: () => ipcRenderer.invoke(IPC.collabStop) as Promise<CollabActionResult>,
+    join: (invite: string, name: string) =>
+      ipcRenderer.invoke(IPC.collabJoin, invite, name) as Promise<CollabActionResult>,
+    leave: () => ipcRenderer.invoke(IPC.collabLeave) as Promise<CollabActionResult>,
+    onUpdate: (callback: (update: CollabUpdate) => void) => subscribe(IPC.collabUpdate, callback)
   },
   onStarted: (callback: (info: StartedInfo) => void) =>
     subscribe(IPC.agentStarted, callback),

@@ -7,13 +7,19 @@ import '@xterm/xterm/css/xterm.css'
 interface TerminalPaneProps {
   workspace: string | null
   active: boolean
+  focusToken?: number
 }
 
-export function TerminalPane({ workspace, active }: TerminalPaneProps): ReactElement {
+export function TerminalPane({
+  workspace,
+  active,
+  focusToken = 0
+}: TerminalPaneProps): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const idRef = useRef<string | null>(null)
+  const handledFocus = useRef(focusToken)
 
   useEffect(() => {
     const host = hostRef.current
@@ -79,12 +85,16 @@ export function TerminalPane({ workspace, active }: TerminalPaneProps): ReactEle
     })
 
     safeFit()
+    let disposed = false
     window.smartide.terminal
       .start(workspace)
       .then((info) => {
+        if (disposed) {
+          void window.smartide.terminal.kill(info.id)
+          return
+        }
         idRef.current = info.id
         safeFit()
-        term.focus()
       })
       .catch((error: unknown) => {
         term.write(
@@ -96,6 +106,7 @@ export function TerminalPane({ workspace, active }: TerminalPaneProps): ReactEle
     observer.observe(host)
 
     return () => {
+      disposed = true
       observer.disconnect()
       typed.dispose()
       offData()
@@ -110,7 +121,8 @@ export function TerminalPane({ workspace, active }: TerminalPaneProps): ReactEle
   }, [])
 
   useEffect(() => {
-    if (!active) return
+    if (!active || focusToken === handledFocus.current) return
+    handledFocus.current = focusToken
     const frame = window.requestAnimationFrame(() => {
       const term = termRef.current
       if (!term) return
@@ -124,7 +136,7 @@ export function TerminalPane({ workspace, active }: TerminalPaneProps): ReactEle
       }
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [active])
+  }, [active, focusToken])
 
   return <div className="terminal-host" ref={hostRef} />
 }

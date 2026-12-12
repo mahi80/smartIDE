@@ -9,6 +9,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "dist:win": "electron-vite build && electron-builder --win nsis",
     "dist:mac": "electron-vite build && electron-builder --mac dmg"
@@ -74,14 +75,20 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "codemirror": "^6.0.2",
+    "node-forge": "^1.4.4",
     "node-pty": "^1.1.0",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/node-forge": "^1.3.14",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.0.0",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react-swc": "^4.3.3",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",

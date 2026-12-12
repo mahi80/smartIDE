@@ -1,0 +1,505 @@
+import { WebSocket } from 'ws'
+import { IPC } from '../../shared/ipc'
+import type { CollabGuest, CollabState, CollabUpdate, ProjectTree } from '../../shared/types'
+import type { CollabServerMessage } from './protocol'
+
+const RECONNECT_BASE_MS = 1_000
+const RECONNECT_MAX_MS = 15_000
+const RECONNECT_MAX_ATTEMPTS = 8
+const HEARTBEAT_MS = 25_000
+const HEARTBEAT_TIMEOUT_MS = 10_000
+const REQUEST_TIMEOUT_MS = 15_000
+
+interface Pending {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
+
+interface WelcomeWaiter {
+  resolve: (projects: ProjectTree[]) => void
+  reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
+
+interface ParsedInvite {
+  wsUrl: string
+  displayUrl: string
+  session: string
+  token: string
+}
+
+export class CollabClient {
+  private socket: WebSocket | null = null
+  private pending = new Map<string, Pending>()
+  private welcome: WelcomeWaiter | null = null
+  private projects: ProjectTree[] = []
+  private guests: CollabGuest[] = []
+  private url = ''
+  private name = ''
+  private invite: ParsedInvite | null = null
+  private requestCounter = 0
+  private active = false
+  private reconnecting = false
+  private intentional = false
+  private endNotice: string | null = null
+  private reconnectAttempts = 0
+  private reconnectTimer: NodeJS.Timeout | null = null
+  private heartbeat: NodeJS.Timeout | null = null
+  private heartbeatTimeout: NodeJS.Timeout | null = null
+
+  constructor(
+    private readonly sendIde: (channel: string, ...args: unknown[]) => void,
+    private readonly notify: (update: CollabUpdate) => void
+  ) {}
+
+  get isActive(): boolean {
+    return this.active
+  }
+
+  get state(): CollabState {
+    if (!this.active) return { role: 'none' }
+    return {
+      role: 'guest',
+      guest: {
+        url: this.url,
+        name: this.name,
+        hostGuests: this.guests,
+        reconnecting: this.reconnecting || undefined
+      }
+    }
+  }
+
+  async join(invite: string, rawName: string): Promise<CollabState> {
+    if (this.active) throw new Error('You are already in a shared session.')
+    const parsed = parseInvite(invite)
+    const name = cleanName(rawName)
+
+    this.intentional = false
+    this.endNotice = null
+    this.reconnecting = false
+    this.reconnectAttempts = 0
+    this.cancelReconnect()
+
+    const socket = new WebSocket(parsed.wsUrl, {
+      handshakeTimeout: 15_000,
+      maxPayload: 4_000_000
+    })
+    socket.on('error', () => undefined)
+    socket.on('message', (data) => {
+      if (this.socket === socket) this.onMessage(data.toString())
+    })
+    socket.on('close', (code) => {
+      if (this.socket === socket) this.onClose(code)
+    })
+
+    const welcome = this.awaitWelcome(REQUEST_TIMEOUT_MS)
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once('open', resolve)
+        socket.once('error', reject)
+      })
+    } catch (error) {
+      this.clearWelcome(null, [])
+      socket.close()
+      throw new Error(normalizeSocketError(error))
+    }
+
+    this.socket = socket
+    this.url = parsed.displayUrl
+    this.name = name
+    socket.send(
+      JSON.stringify({ type: 'hello', session: parsed.session, token: parsed.token, name })
+    )
+
+    let projects: ProjectTree[]
+    try {
+      projects = await welcome
+    } catch (error) {
+      this.socket = null
+      socket.close()
+      throw error
+    }
+
+    this.projects = projects
+    this.invite = parsed
+    this.active = true
+    this.reconnecting = false
+    this.startHeartbeat(socket)
+    this.notify({ state: this.state, projects, notice: 'Joined the shared workspace.' })
+    return this.state
+  }
+
+  async leave(): Promise<CollabState> {
+    const socket = this.socket
+    this.intentional = true
+    this.active = false
+    this.reconnecting = false
+    this.socket = null
+    this.cancelReconnect()
+    this.stopHeartbeat()
+    this.failPending(new Error('You left the session.'))
+    this.clearWelcome(null, [])
+    if (socket && socket.readyState !== WebSocket.CLOSED) {
+      try {
+        socket.close(1000, 'Leaving')
+      } catch {
+        /* already closed */
+      }
+    }
+    this.notify({ state: { role: 'none' }, notice: 'Left the shared session.' })
+    return { role: 'none' }
+  }
+
+  async readFile(filePath: string): Promise<{ path: string; name: string; content: string }> {
+    return this.request<{ path: string; name: string; content: string }>({
+      type: 'file.read',
+      path: filePath
+    })
+  }
+
+  async saveFile(filePath: string, content: string): Promise<void> {
+    await this.request({ type: 'file.write', path: filePath, content })
+  }
+
+  projectTree(root: string): ProjectTree | null {
+    return this.projects.find((tree) => tree.root === root) ?? null
+  }
+
+  private onMessage(raw: string): void {
+    let message: CollabServerMessage
+    try {
+      message = JSON.parse(raw) as CollabServerMessage
+    } catch {
+      return
+    }
+    if (!message || typeof message !== 'object') return
+
+    if (message.type === 'pong') {
+      this.clearHeartbeatTimeout()
+      return
+    }
+    if (message.type === 'welcome') {
+      this.projects = message.projects
+      this.clearWelcome(null, message.projects)
+      return
+    }
+    if (message.type === 'guests') {
+      this.guests = message.guests
+      if (this.active) this.notify({ state: this.state })
+      return
+    }
+    if (message.type === 'bye') {
+      this.endSession(message.reason || 'The host ended the session.')
+      try {
+        this.socket?.close(1000)
+      } catch {
+        /* already closed */
+      }
+      return
+    }
+    if (message.type === 'file.changed') {
+      this.sendIde(IPC.editorFileChanged, { path: message.path, content: message.content })
+      return
+    }
+    if (message.type === 'tree.changed') {
+      void this.requestTree()
+      return
+    }
+    if (message.type === 'error') {
+      const failure = new Error(message.message || 'The host rejected the request.')
+      if (message.fatal) {
+        this.intentional = true
+        this.endNotice = failure.message
+        if (this.welcome) {
+          this.clearWelcome(failure)
+        } else {
+          this.endSession(failure.message)
+        }
+        try {
+          this.socket?.close()
+        } catch {
+          /* already closed */
+        }
+        return
+      }
+      if (message.id) this.failPending(failure, message.id)
+      return
+    }
+    if (message.type === 'file' || message.type === 'tree' || message.type === 'ok') {
+      const pending = this.pending.get(message.id)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      this.pending.delete(message.id)
+      pending.resolve(message.type === 'tree' ? message.projects : message)
+    }
+  }
+
+  private async requestTree(): Promise<void> {
+    try {
+      const projects = await this.request<ProjectTree[]>({ type: 'tree.list' }, 20_000)
+      this.projects = projects
+      if (this.active) this.notify({ state: this.state, projects })
+    } catch {
+      /* the next change event retries */
+    }
+  }
+
+  private request<T>(message: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+    const socket = this.socket
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('Not connected to the host.'))
+    }
+    const id = `r${++this.requestCounter}`
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error('The host did not answer in time.'))
+      }, timeoutMs)
+      timer.unref()
+      this.pending.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        timer
+      })
+      socket.send(JSON.stringify({ ...message, id }))
+    }).catch((error) => {
+      const pending = this.pending.get(id)
+      if (pending) {
+        clearTimeout(pending.timer)
+        this.pending.delete(id)
+      }
+      throw error
+    }) as Promise<T>
+  }
+
+  private onClose(code: number): void {
+    this.stopHeartbeat()
+    this.socket = null
+    if (this.welcome) {
+      this.clearWelcome(new Error('The host closed the connection.'))
+      return
+    }
+    if (!this.active) return
+    this.failPending(new Error('Disconnected from the host.'))
+    if (this.intentional || code === 4002 || code === 4004) {
+      this.endSession(
+        this.endNotice ?? (code === 4002 ? 'The host ended the session.' : 'The shared session ended.')
+      )
+      return
+    }
+    this.reconnecting = true
+    this.notify({ state: this.state, notice: 'Connection lost — reconnecting…' })
+    this.scheduleReconnect()
+  }
+
+  private endSession(notice: string): void {
+    const wasActive = this.active
+    this.stopHeartbeat()
+    this.cancelReconnect()
+    this.active = false
+    this.reconnecting = false
+    this.intentional = true
+    this.failPending(new Error(notice))
+    this.clearWelcome(new Error(notice))
+    this.socket = null
+    if (wasActive) this.notify({ state: { role: 'none' }, notice })
+  }
+
+  private scheduleReconnect(): void {
+    if (this.intentional || !this.active || this.reconnectTimer) return
+    if (this.reconnectAttempts >= RECONNECT_MAX_ATTEMPTS) {
+      this.endSession('Lost the connection to the host.')
+      return
+    }
+    const delay = Math.min(
+      RECONNECT_MAX_MS,
+      RECONNECT_BASE_MS * 2 ** Math.min(this.reconnectAttempts, 4)
+    )
+    this.reconnectAttempts += 1
+    const timer = setTimeout(() => {
+      this.reconnectTimer = null
+      void this.tryReconnect()
+    }, delay)
+    timer.unref()
+    this.reconnectTimer = timer
+  }
+
+  private async tryReconnect(): Promise<void> {
+    const invite = this.invite
+    if (!invite || this.intentional || !this.active) return
+
+    const socket = new WebSocket(invite.wsUrl, {
+      handshakeTimeout: 15_000,
+      maxPayload: 4_000_000
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once('open', resolve)
+        socket.once('error', reject)
+      })
+    } catch {
+      socket.terminate()
+      this.handleReconnectFailure()
+      return
+    }
+    if (this.intentional || !this.active) {
+      socket.close(1000)
+      return
+    }
+
+    this.socket = socket
+    socket.on('error', () => undefined)
+    socket.on('message', (data) => {
+      if (this.socket === socket) this.onMessage(data.toString())
+    })
+    socket.on('close', (code) => {
+      if (this.socket === socket) this.onClose(code)
+    })
+
+    const welcome = this.awaitWelcome(REQUEST_TIMEOUT_MS)
+    socket.send(
+      JSON.stringify({ type: 'hello', session: invite.session, token: invite.token, name: this.name })
+    )
+
+    try {
+      const projects = await welcome
+      if (this.socket !== socket) return
+      this.projects = projects
+      this.reconnecting = false
+      this.reconnectAttempts = 0
+      this.startHeartbeat(socket)
+      this.notify({ state: this.state, projects, notice: 'Reconnected to the shared workspace.' })
+    } catch {
+      if (this.socket === socket) {
+        this.socket = null
+        socket.close()
+      }
+      this.handleReconnectFailure()
+    }
+  }
+
+  private handleReconnectFailure(): void {
+    if (!this.active) return
+    if (this.intentional) {
+      this.endSession(this.endNotice ?? 'The shared session ended.')
+      return
+    }
+    this.scheduleReconnect()
+  }
+
+  private awaitWelcome(timeoutMs: number): Promise<ProjectTree[]> {
+    return new Promise<ProjectTree[]>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('The host did not answer the invite in time.')),
+        timeoutMs
+      )
+      timer.unref()
+      this.welcome = { resolve, reject, timer }
+    })
+  }
+
+  private startHeartbeat(socket: WebSocket): void {
+    this.stopHeartbeat()
+    const timer = setInterval(() => {
+      if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return
+      try {
+        socket.send(JSON.stringify({ type: 'ping' }))
+      } catch {
+        return
+      }
+      this.clearHeartbeatTimeout()
+      const timeout = setTimeout(() => {
+        if (this.socket === socket) socket.terminate()
+      }, HEARTBEAT_TIMEOUT_MS)
+      timeout.unref()
+      this.heartbeatTimeout = timeout
+    }, HEARTBEAT_MS)
+    timer.unref()
+    this.heartbeat = timer
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat)
+    this.heartbeat = null
+    this.clearHeartbeatTimeout()
+  }
+
+  private clearHeartbeatTimeout(): void {
+    if (this.heartbeatTimeout) clearTimeout(this.heartbeatTimeout)
+    this.heartbeatTimeout = null
+  }
+
+  private cancelReconnect(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+  }
+
+  private failPending(error: Error, id?: string): void {
+    const targets = id ? (this.pending.has(id) ? [id] : []) : [...this.pending.keys()]
+    for (const key of targets) {
+      const pending = this.pending.get(key)
+      if (!pending) continue
+      clearTimeout(pending.timer)
+      this.pending.delete(key)
+      pending.reject(error)
+    }
+  }
+
+  private clearWelcome(error: Error | null, projects?: ProjectTree[]): void {
+    const waiter = this.welcome
+    this.welcome = null
+    if (!waiter) return
+    clearTimeout(waiter.timer)
+    if (error) waiter.reject(error)
+    else waiter.resolve(projects ?? [])
+  }
+}
+
+function parseInvite(raw: string): ParsedInvite {
+  const text = raw.trim()
+  if (!text) throw new Error('Paste the invite link first.')
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    throw new Error('That does not look like an invite link.')
+  }
+  if (!['https:', 'http:', 'wss:', 'ws:'].includes(url.protocol)) {
+    throw new Error('Invite links start with https://.')
+  }
+  const hash = url.hash.replace(/^#/, '')
+  const dot = hash.lastIndexOf('.')
+  if (dot <= 0 || dot >= hash.length - 1) {
+    throw new Error('The invite link is incomplete. Copy the whole link, including the part after #.')
+  }
+  const secure = url.protocol === 'https:' || url.protocol === 'wss:'
+  const displayUrl = `${secure ? 'https:' : 'http:'}//${url.host}`
+  return {
+    wsUrl: `${secure ? 'wss:' : 'ws:'}//${url.host}/ws`,
+    displayUrl,
+    session: hash.slice(0, dot),
+    token: hash.slice(dot + 1)
+  }
+}
+
+function cleanName(raw: string): string {
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 48)
+  return cleaned || 'Guest'
+}
+
+function normalizeSocketError(error: unknown): string {
+  const candidate = error as { code?: string; message?: string }
+  if (candidate?.code === 'ENOTFOUND') {
+    return 'Could not find the host. Check the invite link and that the host is online.'
+  }
+  if (candidate?.code === 'ECONNREFUSED') {
+    return 'The host refused the connection. The sharing session may have ended.'
+  }
+  if (candidate?.message) return candidate.message
+  return String(error)
+}

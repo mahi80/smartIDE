@@ -94,18 +94,22 @@ function CodeBlock({
 }
 
 function Prose({ text }: { text: string }): ReactElement {
-  const pieces = text.split(/(`[^`\n]+`)/g)
+  const pieces = text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)
   return (
     <div className="prose">
-      {pieces.map((piece, index) =>
-        piece.length > 2 && piece.startsWith('`') && piece.endsWith('`') ? (
-          <code key={index} className="inline-code">
-            {piece.slice(1, -1)}
-          </code>
-        ) : (
-          <span key={index}>{piece}</span>
-        )
-      )}
+      {pieces.map((piece, index) => {
+        if (piece.length > 4 && piece.startsWith('**') && piece.endsWith('**')) {
+          return <strong key={index}>{piece.slice(2, -2)}</strong>
+        }
+        if (piece.length > 2 && piece.startsWith('`') && piece.endsWith('`')) {
+          return (
+            <code key={index} className="inline-code">
+              {piece.slice(1, -1)}
+            </code>
+          )
+        }
+        return <span key={index}>{piece}</span>
+      })}
     </div>
   )
 }

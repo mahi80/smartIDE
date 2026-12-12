@@ -89,13 +89,17 @@ export function InterviewerPanel({
       {open && (
         <div className="interview-body">
           <div className="interview-tools">
-            <label className="interview-auto">
+            <label
+              className="interview-auto"
+              title="Auto-answer heard questions while Explain (E) is selected"
+            >
               <input
                 type="checkbox"
                 checked={autoAnswer}
                 onChange={(event) => onAutoAnswer(event.target.checked)}
-                aria-label="Automatic answers"
+                aria-label="Auto-answer heard questions in Explain mode"
               />
+              <span>auto · E</span>
             </label>
             <div className="interview-tools-right">
               <button

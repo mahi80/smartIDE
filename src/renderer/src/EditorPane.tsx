@@ -36,6 +36,7 @@ export interface EditorRead {
 interface EditorPaneProps {
   load: EditorLoad | null
   workspace?: string | null
+  remoteGuest?: boolean
   onStateChange?: (state: EditorStateInfo) => void
   readCodeRef?: MutableRefObject<(() => EditorRead) | null>
   contextRef?: MutableRefObject<(() => EditorSnapshot | null) | null>
@@ -114,6 +115,7 @@ function cleanError(error: unknown): string {
 export function EditorPane({
   load,
   workspace = null,
+  remoteGuest = false,
   onStateChange,
   readCodeRef,
   contextRef,
@@ -134,9 +136,7 @@ export function EditorPane({
   const [cursor, setCursor] = useState('1:1')
   const [note, setNote] = useState<string | null>(null)
   const [output, setOutput] = useState<PythonResult | null>(null)
-  const [panelOpen, setPanelOpen] = useState(false)
-  const [panelTab, setPanelTab] = useState<'output' | 'terminal'>('output')
-  const [termMounted, setTermMounted] = useState(false)
+  const [termFocus, setTermFocus] = useState(0)
   const [termKey, setTermKey] = useState(0)
   const [running, setRunning] = useState(false)
 
@@ -361,8 +361,6 @@ export function EditorPane({
     }
     runningRef.current = true
     setRunning(true)
-    setPanelTab('output')
-    setPanelOpen(true)
     try {
       setOutput(await window.smartide.runPython(code))
     } catch (error) {
@@ -433,24 +431,19 @@ export function EditorPane({
     }
   }
 
-  const openTerminal = (): void => {
-    setPanelOpen(true)
-    setPanelTab('terminal')
-    setTermMounted(true)
+  const focusTerminal = (): void => {
+    setTermFocus((value) => value + 1)
   }
 
   const restartTerminal = (): void => {
     if (!window.confirm('Stop the running terminal and start a new session?')) return
-    setTermMounted(true)
-    setPanelTab('terminal')
-    setPanelOpen(true)
     setTermKey((key) => key + 1)
   }
 
   runRef.current = () => void run()
   saveRef.current = () => void save()
   openRef.current = () => void open()
-  terminalRef.current = openTerminal
+  terminalRef.current = focusTerminal
 
   const terminalCwd = workspace ?? (filePath ? filePath.replace(/[\\/][^\\/]+$/, '') : null)
 
@@ -462,12 +455,16 @@ export function EditorPane({
           {dirty ? ' •' : ''}
         </span>
         <div className="code-actions">
-          <button onClick={newFile} title="New scratch file">
-            New
-          </button>
-          <button onClick={() => void open()} title={`Open file (${MOD}+O)`}>
-            Open
-          </button>
+          {!remoteGuest && (
+            <button onClick={newFile} title="New scratch file">
+              New
+            </button>
+          )}
+          {!remoteGuest && (
+            <button onClick={() => void open()} title={`Open file (${MOD}+O)`}>
+              Open
+            </button>
+          )}
           <button onClick={() => void save()} title={`Save (${MOD}+S)`}>
             Save
           </button>
@@ -479,7 +476,7 @@ export function EditorPane({
           >
             {running ? 'Running…' : 'Run'}
           </button>
-          <button onClick={openTerminal} title={`Open terminal in the current workspace (${MOD}+\`)`}>
+          <button onClick={focusTerminal} title={`Focus the terminal (${MOD}+\`)`}>
             Terminal
           </button>
         </div>
@@ -487,51 +484,17 @@ export function EditorPane({
 
       <div className="editor-host" ref={hostRef} />
 
-      <div
-        className={`editor-output ${panelTab === 'terminal' ? 'with-terminal' : ''} ${
-          panelOpen ? '' : 'panel-closed'
-        }`}
-      >
+      <div className="editor-output">
+        <div className="dock-section dock-output">
           <div className="editor-output-head">
-            <div className="output-tabs">
-              <button
-                className={panelTab === 'output' ? 'selected' : ''}
-                onClick={() => setPanelTab('output')}
-              >
-                Output
-              </button>
-              <button
-                className={panelTab === 'terminal' ? 'selected' : ''}
-                onClick={openTerminal}
-              >
-                Terminal
-              </button>
-            </div>
+            <span>Output</span>
             <div className="output-actions">
-              {panelTab === 'output' ? (
-                <button
-                  onClick={() => {
-                    setOutput(null)
-                    setPanelOpen(false)
-                  }}
-                  disabled={running}
-                >
-                  Clear
-                </button>
-              ) : (
-                <button onClick={restartTerminal} title="Stop this shell and start a new one">
-                  Restart
-                </button>
-              )}
-              <button
-                onClick={() => setPanelOpen(false)}
-                title="Hide the panel (the terminal keeps running)"
-              >
-                Hide
+              <button onClick={() => setOutput(null)} disabled={running}>
+                Clear
               </button>
             </div>
           </div>
-          <div className={`editor-output-body ${panelTab === 'output' ? '' : 'pane-hidden'}`}>
+          <div className="editor-output-body">
             {running && <span className="hint">Running…</span>}
             {output?.stdout && <pre className="out">{output.stdout}</pre>}
             {output?.stderr && <pre className="err">{output.stderr}</pre>}
@@ -549,16 +512,36 @@ export function EditorPane({
               !output.stderr &&
               output.images.length === 0 && <span className="hint">No output.</span>}
           </div>
-          {termMounted && (
-            <div className={`terminal-pane ${panelTab === 'terminal' ? '' : 'pane-hidden'}`}>
+        </div>
+        <div className="dock-section dock-terminal">
+          <div className="editor-output-head">
+            <span>Terminal</span>
+            <div className="output-actions">
+              <button onClick={restartTerminal} title="Stop this shell and start a new one">
+                Restart
+              </button>
+            </div>
+          </div>
+          {remoteGuest ? (
+            <div className="terminal-pane">
+              <span className="hint">The terminal runs on the host during a shared session.</span>
+            </div>
+          ) : terminalCwd ? (
+            <div className="terminal-pane">
               <TerminalPane
                 key={termKey}
                 workspace={terminalCwd}
-                active={panelTab === 'terminal' && panelOpen}
+                active
+                focusToken={termFocus}
               />
+            </div>
+          ) : (
+            <div className="terminal-pane">
+              <span className="hint">Open a folder to start a terminal.</span>
             </div>
           )}
         </div>
+      </div>
 
       <div className="editor-status">
         <span>{note ?? `Ln ${cursor}`}</span>

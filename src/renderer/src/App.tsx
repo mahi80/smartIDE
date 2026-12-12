@@ -28,16 +28,16 @@ interface ChatItem {
   streaming?: boolean
 }
 
-const MODE_LABEL: Record<Mode, string> = {
-  plan: 'Plan',
-  solve: 'Solve',
-  explain: 'Explain'
-}
-
 const MODE_LETTER: Record<Mode, string> = {
   plan: 'P',
   solve: 'S',
   explain: 'E'
+}
+
+const MODE_TITLE: Record<Mode, string> = {
+  plan: 'Plan',
+  solve: 'Solve — selected or highlighted editor code',
+  explain: 'Explain — interviewer questions and code'
 }
 
 let nextId = 1
@@ -48,17 +48,6 @@ const QUESTION_START =
 function looksLikeQuestion(text: string): boolean {
   const trimmed = text.trim()
   return trimmed.includes('?') || QUESTION_START.test(trimmed)
-}
-
-const CODE_REQUEST =
-  /\b(write|implement|build|create|code|program|fix|debug|solve|design|return the|complete the)\b/i
-const EXPLAIN_REQUEST =
-  /\b(explain|describe|walk me through|why|what does|what is|what are|difference|compare|tell me about|how does)\b/i
-
-function routeQuestion(text: string): Mode {
-  if (CODE_REQUEST.test(text)) return 'solve'
-  if (EXPLAIN_REQUEST.test(text)) return 'explain'
-  return 'solve'
 }
 
 function cleanError(error: unknown): string {
@@ -290,7 +279,11 @@ export default function App(): ReactElement {
     })
   }
 
-  const answerFromCall = (item: TranscriptEntry, override?: Mode): void => {
+  const answerFromCall = (item: TranscriptEntry): void => {
+    if (modeRef.current === 'solve') {
+      setListenNotice('S is for editor code. Switch to E to answer interviewer questions.')
+      return
+    }
     if (busyRef.current) {
       setListenNotice('The assistant is still answering the previous request.')
       return
@@ -302,7 +295,7 @@ export default function App(): ReactElement {
     void window.smartide.transcript.markAnswered(item.id).catch((error) => {
       setListenNotice(`Could not update the transcript: ${cleanError(error)}`)
     })
-    void window.smartide.answerCall(item.text, override ?? modeRef.current)
+    void window.smartide.answerCall(item.text, modeRef.current)
   }
 
   const transcribeSegment = async (samples: Float32Array): Promise<void> => {
@@ -348,10 +341,11 @@ export default function App(): ReactElement {
     setCallItems((previous) => [...previous, item])
     setListenNotice(null)
     if (question && autoAnswerRef.current) {
-      const routed = routeQuestion(text)
-      setMode(routed)
-      void window.smartide.setMode(routed)
-      answerFromCall(item, routed)
+      if (modeRef.current === 'explain') {
+        answerFromCall(item)
+      } else {
+        setListenNotice('Heard a question — switch to E to auto-answer, or click the line.')
+      }
     }
   }
 
@@ -588,13 +582,13 @@ export default function App(): ReactElement {
 
         <div className="composer">
           <div className="modes">
-            {(Object.keys(MODE_LABEL) as Mode[]).map((value) => (
+            {(Object.keys(MODE_TITLE) as Mode[]).map((value) => (
               <button
                 key={value}
                 className={mode === value ? 'mode on' : 'mode'}
                 onClick={() => changeMode(value)}
-                title={MODE_LABEL[value]}
-                aria-label={MODE_LABEL[value]}
+                title={MODE_TITLE[value]}
+                aria-label={MODE_TITLE[value]}
               >
                 {MODE_LETTER[value]}
               </button>
@@ -608,7 +602,11 @@ export default function App(): ReactElement {
               onKeyDown={onComposerKey}
               rows={2}
               spellCheck={false}
-              placeholder="Ask about the highlighted code — Enter sends, Shift+Enter adds a line"
+              placeholder={
+              mode === 'solve'
+                ? 'Ask about the highlighted code — Enter sends, Shift+Enter adds a line'
+                : 'Ask a question — Enter sends, Shift+Enter adds a line'
+            }
             />
             <div className="row-actions">
               <button

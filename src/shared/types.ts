@@ -28,6 +28,27 @@ export interface SettingsStatus {
   gitlabTokenSource: 'env' | 'stored' | 'none'
 }
 
+export interface PhoneStatus {
+  enabled: boolean
+  running: boolean
+  port: number | null
+  addresses: string[]
+  paired: number
+  clients: number
+  qrActive: boolean
+  error?: string
+}
+
+export interface PhonePairing {
+  ok: boolean
+  url?: string
+  qrDataUrl?: string
+  caUrl?: string
+  caQrDataUrl?: string
+  expiresAt?: number
+  error?: string
+}
+
 export interface SttStatus {
   localModel: string
   localReady: boolean
@@ -195,6 +216,74 @@ export interface TranscriptState {
   path: string
 }
 
+export interface ChatContext {
+  roots: string[]
+  activePath: string | null
+  activeName: string | null
+  dirty: boolean
+  snapshot: EditorSnapshot | null
+}
+
+export type ChatToolStatus = 'running' | 'done' | 'error'
+
+export interface ChatToolEvent {
+  id: string
+  name: string
+  label: string
+  status: ChatToolStatus
+  detail?: string
+}
+
+export interface ChatApprovalRequest {
+  id: string
+  command: string
+  cwd: string
+}
+
+export interface ChatUndoResult {
+  ok: boolean
+  path?: string
+  error?: string
+}
+
+export interface CollabGuest {
+  id: string
+  name: string
+  connectedAt: number
+}
+
+export interface CollabHostInfo {
+  url: string
+  invite: string
+  expiresAt: number
+  guests: CollabGuest[]
+}
+
+export interface CollabGuestInfo {
+  url: string
+  name: string
+  hostGuests: CollabGuest[]
+  reconnecting?: boolean
+}
+
+export interface CollabState {
+  role: 'none' | 'host' | 'guest'
+  host?: CollabHostInfo
+  guest?: CollabGuestInfo
+}
+
+export interface CollabActionResult {
+  ok: boolean
+  state: CollabState
+  error?: string
+}
+
+export interface CollabUpdate {
+  state: CollabState
+  projects?: ProjectTree[]
+  notice?: string
+}
+
 export interface SmartIdeApi {
   capture(mode: Mode): Promise<unknown>
   prompt(text: string, mode: Mode): Promise<unknown>
@@ -260,6 +349,10 @@ export interface SmartIdeApi {
       base: string
     ): Promise<PullRequestResult>
   }
+  phone: {
+    status(): Promise<PhoneStatus>
+    pairing(): Promise<PhonePairing>
+  }
   settings: {
     status(): Promise<SettingsStatus>
     saveKey(key: string): Promise<SaveResult>
@@ -276,6 +369,26 @@ export interface SmartIdeApi {
     append(input: TranscriptAppendInput): Promise<TranscriptEntry>
     markAnswered(id: number): Promise<TranscriptEntry | null>
     openFile(): Promise<unknown>
+  }
+  chat: {
+    send(text: string, context: ChatContext): Promise<unknown>
+    cancel(): Promise<unknown>
+    reset(): Promise<unknown>
+    undo(): Promise<ChatUndoResult>
+    approve(id: string, allow: boolean): Promise<unknown>
+    onDelta(cb: (text: string) => void): () => void
+    onTool(cb: (event: ChatToolEvent) => void): () => void
+    onApproval(cb: (request: ChatApprovalRequest) => void): () => void
+    onDone(cb: (info: { aborted: boolean }) => void): () => void
+    onError(cb: (message: string) => void): () => void
+  }
+  collab: {
+    status(): Promise<CollabState>
+    startShare(roots: string[]): Promise<CollabActionResult>
+    stopShare(): Promise<CollabActionResult>
+    join(invite: string, name: string): Promise<CollabActionResult>
+    leave(): Promise<CollabActionResult>
+    onUpdate(cb: (update: CollabUpdate) => void): () => void
   }
   onStarted(cb: (info: StartedInfo) => void): () => void
   onDelta(cb: (text: string) => void): () => void

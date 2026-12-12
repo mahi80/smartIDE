@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { ModelOption, Provider, SettingsStatus } from '../../shared/types'
+import type {
+  CollabState,
+  ModelOption,
+  PhonePairing,
+  PhoneStatus,
+  Provider,
+  SettingsStatus
+} from '../../shared/types'
+import { cleanError } from './errors'
 import { IS_MAC, MOD_ALT } from './platform'
 
 interface Props {
@@ -47,6 +55,21 @@ const PROVIDER_HINTS: Record<Provider, string> = {
     'Runs through the Qoder CLI signed in on this device, using your Qoder plan. No Anthropic key is needed.'
 }
 
+function readStoredRoots(): string[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem('smartide.projects') ?? '[]') as unknown
+    return Array.isArray(parsed)
+      ? parsed.filter((root): root is string => typeof root === 'string' && root.length > 0)
+      : []
+  } catch {
+    return []
+  }
+}
+
+function formatExpiry(timestamp: number): string {
+  return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
 export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElement {
   const [keyDraft, setKeyDraft] = useState('')
   const [openRouterDraft, setOpenRouterDraft] = useState('')
@@ -60,6 +83,51 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState<string | null>(null)
   const [selectedModel, setSelectedModel] = useState('')
+  const [phone, setPhone] = useState<PhoneStatus | null>(null)
+  const [pairing, setPairing] = useState<PhonePairing | null>(null)
+  const [pairingBusy, setPairingBusy] = useState(false)
+  const [collab, setCollab] = useState<CollabState>({ role: 'none' })
+  const [collabBusy, setCollabBusy] = useState(false)
+  const [collabError, setCollabError] = useState<string | null>(null)
+  const [collabCopied, setCollabCopied] = useState(false)
+  const [inviteDraft, setInviteDraft] = useState('')
+  const [nameDraft, setNameDraft] = useState('Guest')
+  const [roots, setRoots] = useState<string[]>(readStoredRoots)
+  const copiedTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    void window.smartide.collab
+      .status()
+      .then((state) => {
+        if (alive) setCollab(state)
+      })
+      .catch(() => undefined)
+    const off = window.smartide.collab.onUpdate((update) => setCollab(update.state))
+    return () => {
+      alive = false
+      off()
+      if (copiedTimer.current != null) window.clearTimeout(copiedTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    const refresh = async (): Promise<void> => {
+      try {
+        const next = await window.smartide.phone.status()
+        if (alive) setPhone(next)
+      } catch {
+        // the bridge is optional; keep the rest of Settings usable
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 5000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [])
 
   const activeProvider = status?.provider
 
@@ -189,6 +257,93 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const openLogs = async (): Promise<void> => {
     const error = await window.smartide.openLogs()
     if (error) setMessage(`Could not open the logs folder: ${error}`)
+  }
+
+  const showPairing = async (): Promise<void> => {
+    setPairingBusy(true)
+    try {
+      setPairing(await window.smartide.phone.pairing())
+    } catch (error) {
+      setPairing({
+        ok: false,
+        error: error instanceof Error ? error.message : String(error)
+      })
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  const startShare = async (): Promise<void> => {
+    const current = readStoredRoots()
+    setRoots(current)
+    if (!current.length) {
+      setCollabError('Open a project folder in the IDE first.')
+      return
+    }
+    setCollabBusy(true)
+    setCollabError(null)
+    try {
+      const result = await window.smartide.collab.startShare(current)
+      setCollab(result.state)
+      if (!result.ok) setCollabError(result.error ?? 'Could not start sharing.')
+    } catch (error) {
+      setCollabError(cleanError(error))
+    } finally {
+      setCollabBusy(false)
+    }
+  }
+
+  const stopShare = async (): Promise<void> => {
+    setCollabBusy(true)
+    setCollabError(null)
+    try {
+      const result = await window.smartide.collab.stopShare()
+      setCollab(result.state)
+      if (!result.ok) setCollabError(result.error ?? 'Could not stop sharing.')
+    } catch (error) {
+      setCollabError(cleanError(error))
+    } finally {
+      setCollabBusy(false)
+    }
+  }
+
+  const joinSession = async (): Promise<void> => {
+    if (!inviteDraft.trim()) {
+      setCollabError('Paste the invite link first.')
+      return
+    }
+    setCollabBusy(true)
+    setCollabError(null)
+    try {
+      const result = await window.smartide.collab.join(inviteDraft.trim(), nameDraft.trim() || 'Guest')
+      setCollab(result.state)
+      if (!result.ok) setCollabError(result.error ?? 'Could not join the session.')
+    } catch (error) {
+      setCollabError(cleanError(error))
+    } finally {
+      setCollabBusy(false)
+    }
+  }
+
+  const leaveSession = async (): Promise<void> => {
+    setCollabBusy(true)
+    setCollabError(null)
+    try {
+      const result = await window.smartide.collab.leave()
+      setCollab(result.state)
+      if (!result.ok) setCollabError(result.error ?? 'Could not leave the session.')
+    } catch (error) {
+      setCollabError(cleanError(error))
+    } finally {
+      setCollabBusy(false)
+    }
+  }
+
+  const copyInvite = (invite: string): void => {
+    void window.smartide.copy(invite)
+    setCollabCopied(true)
+    if (copiedTimer.current != null) window.clearTimeout(copiedTimer.current)
+    copiedTimer.current = window.setTimeout(() => setCollabCopied(false), 1800)
   }
 
   const chooseModel = async (modelId: string): Promise<void> => {
@@ -372,6 +527,178 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         <button className="ghost wide" onClick={saveGitlab} disabled={saving}>
           Save GitLab token
         </button>
+
+        <span className="field-label">Live sharing — internet workspace</span>
+        {collab.role === 'host' && collab.host ? (
+          <>
+            <label className="field">
+              <span>Invite link for other developers</span>
+              <div className="path-row">
+                <input
+                  value={collab.host.invite}
+                  readOnly
+                  spellCheck={false}
+                  onFocus={(event) => event.target.select()}
+                />
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => copyInvite(collab.host?.invite ?? '')}
+                  disabled={collabBusy}
+                >
+                  {collabCopied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </label>
+            <p className="hint">
+              {`Public address: ${collab.host.url} · invite expires at ${formatExpiry(collab.host.expiresAt)}. Guests paste it in their own SmartIDE.`}
+            </p>
+            <div className="collab-guests">
+              <span className="collab-guests-title">
+                {collab.host.guests.length
+                  ? `${collab.host.guests.length} connected`
+                  : 'No one connected yet'}
+              </span>
+              {collab.host.guests.map((person) => (
+                <span key={person.id} className="collab-guest">
+                  {person.name}
+                </span>
+              ))}
+            </div>
+            {collabError && <p className="hint warn">{collabError}</p>}
+            <button className="ghost wide" onClick={() => void stopShare()} disabled={collabBusy}>
+              {collabBusy ? 'Stopping…' : 'Stop sharing'}
+            </button>
+          </>
+        ) : collab.role === 'guest' && collab.guest ? (
+          <>
+            <p className="hint">
+              {collab.guest.reconnecting
+                ? `Connection lost. Reconnecting to ${collab.guest.url} — retries continue automatically for about a minute.`
+                : `Connected to ${collab.guest.url}. Opened files read and save straight to the host's workspace. The terminal, git panel and repository chat are host-only for now.`}
+            </p>
+            {collabError && <p className="hint warn">{collabError}</p>}
+            <button className="ghost wide" onClick={() => void leaveSession()} disabled={collabBusy}>
+              {collabBusy ? 'Leaving…' : 'Leave session'}
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="hint">
+              Shares the folders open in the IDE through a Cloudflare tunnel so another developer
+              can edit them live. API keys, the terminal and repository chat stay on this machine.
+            </p>
+            {roots.length ? (
+              <ul className="collab-roots">
+                {roots.map((root) => (
+                  <li key={root}>{root}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="hint warn">Open a project folder in the IDE first.</p>
+            )}
+            {collabError && <p className="hint warn">{collabError}</p>}
+            <button
+              className="primary wide"
+              onClick={() => void startShare()}
+              disabled={collabBusy || roots.length === 0}
+            >
+              {collabBusy ? 'Starting…' : 'Start sharing'}
+            </button>
+            <label className="field">
+              <span>Join a shared workspace</span>
+              <input
+                value={inviteDraft}
+                onChange={(event) => setInviteDraft(event.target.value)}
+                placeholder="https://….trycloudflare.com/#…"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Your name for the host</span>
+              <input
+                value={nameDraft}
+                onChange={(event) => setNameDraft(event.target.value)}
+                placeholder="Guest"
+                maxLength={48}
+                spellCheck={false}
+              />
+            </label>
+            <button
+              className="ghost wide"
+              onClick={() => void joinSession()}
+              disabled={collabBusy || !inviteDraft.trim()}
+            >
+              {collabBusy ? 'Joining…' : 'Join session'}
+            </button>
+          </>
+        )}
+
+        <span className="field-label">Phone mirror — LAN prototype</span>
+        {!phone ? (
+          <p className="hint">Checking the LAN bridge…</p>
+        ) : !phone.enabled ? (
+          <p className="hint">
+            Off. Launch SmartIDE with <code>SMARTIDE_PHONE=1</code> to mirror answers to a
+            phone on this Wi-Fi.
+          </p>
+        ) : !phone.running ? (
+          <p className="hint warn">{phone.error ?? 'Starting the LAN bridge…'}</p>
+        ) : (
+          <>
+            <p className="hint">
+              {`Listening on ${
+                phone.addresses.filter((address) => address !== '127.0.0.1').join(', ') ||
+                'this computer'
+              }:${phone.port}. ${
+                phone.paired === 0
+                  ? 'No phones paired yet.'
+                  : `${phone.paired} paired, ${phone.clients} connected.`
+              }`}
+            </p>
+            <button
+              className="ghost wide"
+              onClick={() => void showPairing()}
+              disabled={saving || pairingBusy}
+            >
+              {pairingBusy ? 'Preparing code…' : 'Show pairing code'}
+            </button>
+            {pairing?.ok && pairing.qrDataUrl && (
+              <div className="pair-card">
+                {pairing.caQrDataUrl && (
+                  <>
+                    <span className="pair-step">1 · Install the certificate (first time only)</span>
+                    <img
+                      className="qr"
+                      src={pairing.caQrDataUrl}
+                      alt="Certificate install QR code"
+                    />
+                    <p className="hint">
+                      Scan to open <code>{pairing.caUrl}</code>, then trust “SmartIDE Local CA”.
+                      Android: install as a CA certificate. iPhone: install the profile, then
+                      enable it in Certificate Trust Settings.
+                    </p>
+                  </>
+                )}
+                <span className="pair-step">
+                  {pairing.caQrDataUrl ? '2 · Pair this phone' : 'Pair this phone'}
+                </span>
+                <img className="qr" src={pairing.qrDataUrl} alt="Phone pairing QR code" />
+                <p className="hint">
+                  Scan within two minutes. If it expires while installing the certificate, press
+                  Show pairing code again.
+                </p>
+                <p className="hint pair-url">{pairing.url}</p>
+              </div>
+            )}
+            {pairing && !pairing.ok && <p className="hint warn">{pairing.error}</p>}
+            <p className="hint">
+              Mirrors answers only. The phone cannot ask questions, capture audio, or see your
+              screen. Traffic stays on this Wi-Fi.
+            </p>
+          </>
+        )}
 
         <button className="ghost wide" onClick={() => void openLogs()} disabled={saving}>
           Open logs
