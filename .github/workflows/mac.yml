@@ -39,8 +39,10 @@ jobs:
           APP_BIN=$(find release/mac-arm64 -path '*/SmartIDE.app/Contents/MacOS/SmartIDE' -type f | head -n 1)
           echo "Launching $APP_BIN"
           "$APP_BIN" --remote-debugging-port=9339 > /tmp/smartide-smoke.log 2>&1 &
-          for _ in $(seq 1 40); do
-            if curl -sf http://127.0.0.1:9339/json/list -o /tmp/targets.json; then
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:9339/json/list -o /tmp/targets.json \
+              && grep -q '#overlay' /tmp/targets.json \
+              && grep -q '#ide' /tmp/targets.json; then
               break
             fi
             sleep 1
