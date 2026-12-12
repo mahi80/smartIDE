@@ -15,7 +15,7 @@
   "build": {
     "appId": "com.smartide.app",
     "productName": "SmartIDE",
-    "artifactName": "SmartIDE-Setup-${version}.${ext}",
+    "artifactName": "SmartIDE-Setup.${ext}",
     "directories": {
       "output": "dist"
     },
