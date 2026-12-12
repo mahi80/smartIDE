@@ -31,7 +31,7 @@ jobs:
         run: npm run build
 
       - name: Package DMGs (ad-hoc signed)
-        run: npx electron-builder --mac dmg -c.npmRebuild=false
+        run: npx electron-builder --mac dmg -c.npmRebuild=false --publish never
 
       - name: Smoke test the packaged app
         run: |
