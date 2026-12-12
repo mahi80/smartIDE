@@ -23,6 +23,7 @@ export interface SettingsStatus {
   model: string
   qoderModel: string
   groqKeySource: 'env' | 'stored' | 'none'
+  openRouterKeySource: 'env' | 'stored' | 'none'
   githubTokenSource: 'env' | 'stored' | 'none'
   gitlabTokenSource: 'env' | 'stored' | 'none'
 }
@@ -265,6 +266,7 @@ export interface SmartIdeApi {
     saveProvider(provider: Provider): Promise<SaveResult>
     saveModel(model: string, provider: Provider): Promise<SaveResult>
     saveGroqKey(key: string): Promise<SaveResult>
+    saveOpenRouterKey(key: string): Promise<SaveResult>
     saveGithubToken(key: string): Promise<SaveResult>
     saveGitlabToken(key: string): Promise<SaveResult>
     listModels(provider: Provider, refresh?: boolean): Promise<ModelListResult>

@@ -32,6 +32,7 @@ export const IPC = {
   settingsSaveProvider: 'settings:save-provider',
   settingsSaveModel: 'settings:save-model',
   settingsSaveGroqKey: 'settings:save-groq-key',
+  settingsSaveOpenRouterKey: 'settings:save-openrouter-key',
   settingsSaveGithubToken: 'settings:save-github-token',
   settingsSaveGitlabToken: 'settings:save-gitlab-token',
   settingsListModels: 'settings:list-models',

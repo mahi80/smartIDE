@@ -20,6 +20,13 @@ const GROQ_HINTS: Record<SettingsStatus['groqKeySource'], string> = {
   none: 'Optional. Local Whisper runs first; Groq transcribes only if the local model fails.'
 }
 
+const OPENROUTER_HINTS: Record<SettingsStatus['openRouterKeySource'], string> = {
+  env: 'Using OPENROUTER_API_KEY from the environment. It overrides any saved key.',
+  stored: 'OpenRouter fallback is saved and encrypted for this Windows user.',
+  none:
+    'Optional. If a Claude request fails — or no Anthropic key is set — answers are retried through OpenRouter (openrouter/auto).'
+}
+
 const GITHUB_HINTS: Record<SettingsStatus['githubTokenSource'], string> = {
   env: 'Using GITHUB_TOKEN from the environment. It overrides any saved token.',
   stored: 'A GitHub token is saved and encrypted for this Windows user.',
@@ -40,6 +47,7 @@ const PROVIDER_HINTS: Record<Provider, string> = {
 
 export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElement {
   const [keyDraft, setKeyDraft] = useState('')
+  const [openRouterDraft, setOpenRouterDraft] = useState('')
   const [groqDraft, setGroqDraft] = useState('')
   const [githubDraft, setGithubDraft] = useState('')
   const [gitlabDraft, setGitlabDraft] = useState('')
@@ -92,6 +100,23 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setMessage('Key encrypted and saved.')
     } else {
       setMessage(result.error ?? 'Could not save the key.')
+    }
+  }
+
+  const saveOpenRouter = async (): Promise<void> => {
+    if (!openRouterDraft.trim()) {
+      setMessage('Paste an OpenRouter key first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveOpenRouterKey(openRouterDraft)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setOpenRouterDraft('')
+      setMessage('OpenRouter fallback key encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the OpenRouter key.')
     }
   }
 
@@ -264,6 +289,26 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         <p className="hint">{status ? KEY_HINTS[status.keySource] : 'Checking…'}</p>
         <button className="primary wide" onClick={saveKey} disabled={saving}>
           Save key
+        </button>
+
+        <label className="field">
+          <span>OpenRouter API key — answer fallback</span>
+          <input
+            type="password"
+            value={openRouterDraft}
+            onChange={(event) => setOpenRouterDraft(event.target.value)}
+            placeholder={
+              status && status.openRouterKeySource !== 'none'
+                ? 'Paste a new key to replace the saved one'
+                : 'sk-or-...'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">{status ? OPENROUTER_HINTS[status.openRouterKeySource] : 'Checking…'}</p>
+        <button className="ghost wide" onClick={saveOpenRouter} disabled={saving}>
+          Save OpenRouter key
         </button>
 
         <label className="field">

@@ -129,6 +129,8 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveModel, model, provider) as Promise<SaveResult>,
     saveGroqKey: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveGroqKey, key) as Promise<SaveResult>,
+    saveOpenRouterKey: (key: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveOpenRouterKey, key) as Promise<SaveResult>,
     saveGithubToken: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveGithubToken, key) as Promise<SaveResult>,
     saveGitlabToken: (key: string) =>

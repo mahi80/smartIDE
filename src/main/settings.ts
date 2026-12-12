@@ -5,9 +5,11 @@ import type { Provider, SettingsStatus } from '../shared/types'
 
 const DEFAULT_MODEL = 'claude-sonnet-5-5'
 const DEFAULT_QODER_MODEL = 'Auto'
+const DEFAULT_OPENROUTER_MODEL = 'openrouter/auto'
 
 interface StoredSettings {
   apiKeyEnc?: string
+  openRouterKeyEnc?: string
   groqKeyEnc?: string
   githubTokenEnc?: string
   gitlabTokenEnc?: string
@@ -85,6 +87,24 @@ export function resolveGroqKey(): string | null {
   }
 }
 
+export function resolveOpenRouterKey(): string | null {
+  const fromEnv = process.env.OPENROUTER_API_KEY?.trim()
+  if (fromEnv) return fromEnv
+
+  const encrypted = readSettings().openRouterKeyEnc
+  if (!encrypted) return null
+
+  try {
+    return safeStorage.decryptString(Buffer.from(encrypted, 'base64'))
+  } catch {
+    return null
+  }
+}
+
+export function resolveOpenRouterModel(): string {
+  return process.env.SMARTIDE_OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL
+}
+
 function resolveGitToken(envNames: string[], stored: string | undefined): string | null {
   for (const name of envNames) {
     const value = process.env[name]?.trim()
@@ -135,6 +155,8 @@ export function getSettingsStatus(): SettingsStatus {
   const hasStored = Boolean(readSettings().apiKeyEnc)
   const groqEnv = Boolean(process.env.GROQ_API_KEY?.trim())
   const groqStored = Boolean(readSettings().groqKeyEnc)
+  const openRouterEnv = Boolean(process.env.OPENROUTER_API_KEY?.trim())
+  const openRouterStored = Boolean(readSettings().openRouterKeyEnc)
   const githubStored = Boolean(readSettings().githubTokenEnc)
   const gitlabStored = Boolean(readSettings().gitlabTokenEnc)
   return {
@@ -144,6 +166,7 @@ export function getSettingsStatus(): SettingsStatus {
     model: resolveModel(),
     qoderModel: resolveQoderModel(),
     groqKeySource: groqEnv ? 'env' : groqStored ? 'stored' : 'none',
+    openRouterKeySource: openRouterEnv ? 'env' : openRouterStored ? 'stored' : 'none',
     githubTokenSource: hasGithubEnv ? 'env' : githubStored ? 'stored' : 'none',
     gitlabTokenSource: hasGitlabEnv ? 'env' : gitlabStored ? 'stored' : 'none'
   }
@@ -173,6 +196,20 @@ export function saveGroqKey(key: string): SettingsStatus {
   }
   const settings = readSettings()
   settings.groqKeyEnc = safeStorage.encryptString(trimmed).toString('base64')
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveOpenRouterKey(key: string): SettingsStatus {
+  const trimmed = key.trim()
+  if (trimmed.length < 10) {
+    throw new Error('That key looks too short.')
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Encrypted credential storage is unavailable on this system.')
+  }
+  const settings = readSettings()
+  settings.openRouterKeyEnc = safeStorage.encryptString(trimmed).toString('base64')
   writeSettings(settings)
   return getSettingsStatus()
 }

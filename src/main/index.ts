@@ -60,6 +60,7 @@ import {
   saveGitlabToken,
   saveGroqKey,
   saveModel,
+  saveOpenRouterKey,
   saveProvider
 } from './settings'
 import { SttService } from './stt'
@@ -811,6 +812,21 @@ function registerIpc(): void {
           ok: false,
           provider,
           models: [{ id: current, displayName: `${current} (current)` }],
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveOpenRouterKey,
+    (_event, key: string): SaveResult => {
+      try {
+        return { ok: true, status: saveOpenRouterKey(String(key ?? '')) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
           error: error instanceof Error ? error.message : String(error)
         }
       }
