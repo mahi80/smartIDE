@@ -5,6 +5,7 @@ import { CloneDialog } from './CloneDialog'
 import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 import { GitPanel } from './GitPanel'
+import { MOD } from './platform'
 
 function cleanError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
@@ -425,7 +426,7 @@ export function IdeApp(): ReactElement {
       <footer className="ide-foot">
         <span>
           {notice ??
-            'Ctrl+Enter runs · Git panel: commit, branches, merge/rebase, push, PR · Tab accepts AI completion'}
+            `${MOD}+Enter runs · Git panel: commit, branches, merge/rebase, push, PR · Tab accepts AI completion`}
         </span>
         <span>
           {projects.length

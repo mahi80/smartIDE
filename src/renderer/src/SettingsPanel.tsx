@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { ModelOption, Provider, SettingsStatus } from '../../shared/types'
+import { IS_MAC, MOD_ALT } from './platform'
 
 interface Props {
   status: SettingsStatus | null
@@ -10,39 +11,40 @@ interface Props {
 
 const KEY_HINTS: Record<SettingsStatus['keySource'], string> = {
   env: 'Using ANTHROPIC_API_KEY from the environment. It overrides any saved key.',
-  stored: 'A key is saved and encrypted for this Windows user.',
+  stored: 'A key is saved and encrypted for this user account.',
   none: 'No key set yet.'
 }
 
 const GROQ_HINTS: Record<SettingsStatus['groqKeySource'], string> = {
   env: 'Using GROQ_API_KEY from the environment. It overrides any saved key.',
-  stored: 'Groq fallback is saved and encrypted for this Windows user.',
+  stored: 'Groq fallback is saved and encrypted for this user account.',
   none: 'Optional. Local Whisper runs first; Groq transcribes only if the local model fails.'
 }
 
 const OPENROUTER_HINTS: Record<SettingsStatus['openRouterKeySource'], string> = {
   env: 'Using OPENROUTER_API_KEY from the environment. It overrides any saved key.',
-  stored: 'OpenRouter fallback is saved and encrypted for this Windows user.',
+  stored: 'OpenRouter fallback is saved and encrypted for this user account.',
   none:
     'Optional. If a Claude request fails — or no Anthropic key is set — answers are retried through OpenRouter (openrouter/auto).'
 }
 
 const GITHUB_HINTS: Record<SettingsStatus['githubTokenSource'], string> = {
   env: 'Using GITHUB_TOKEN from the environment. It overrides any saved token.',
-  stored: 'A GitHub token is saved and encrypted for this Windows user.',
+  stored: 'A GitHub token is saved and encrypted for this user account.',
   none: 'Optional. Needed to browse and clone private repos, push, and open pull requests.'
 }
 
 const GITLAB_HINTS: Record<SettingsStatus['gitlabTokenSource'], string> = {
   env: 'Using GITLAB_TOKEN from the environment. It overrides any saved token.',
-  stored: 'A GitLab token is saved and encrypted for this Windows user.',
+  stored: 'A GitLab token is saved and encrypted for this user account.',
   none: 'Optional. Needed to browse and clone private projects, push, and open merge requests.'
 }
 
 const PROVIDER_HINTS: Record<Provider, string> = {
-  anthropic: 'Claude models are read from your Anthropic key. The key stays encrypted on this PC.',
+  anthropic:
+    'Claude models are read from your Anthropic key. The key stays encrypted on this device.',
   qoder:
-    'Runs through the Qoder CLI signed in on this PC, using your Qoder plan. No Anthropic key is needed.'
+    'Runs through the Qoder CLI signed in on this device, using your Qoder plan. No Anthropic key is needed.'
 }
 
 export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElement {
@@ -375,7 +377,9 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           Open logs
         </button>
         <p className="hint">
-          Opens %APPDATA%\smartide\logs — main.log from the app and setup.log from the installer.
+          {IS_MAC
+            ? 'Opens ~/Library/Application Support/smartide/logs — main.log from the app.'
+            : 'Opens %APPDATA%\\smartide\\logs — main.log from the app and setup.log from the installer.'}
         </p>
 
         <button
@@ -395,7 +399,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
 
         <div className="sheet-foot">
           <span className="hint">
-            Ctrl+Alt+Shift+Space summon · Ctrl+Alt+Enter capture · Ctrl+Alt+M click-through
+            {`${MOD_ALT}+Shift+Space summon · ${MOD_ALT}+Enter capture · ${MOD_ALT}+M click-through`}
           </span>
           <button className="danger" onClick={() => void window.smartide.quit()}>
             Quit SmartIDE

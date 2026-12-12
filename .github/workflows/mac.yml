@@ -1,0 +1,59 @@
+name: macOS DMG
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Package DMGs (ad-hoc signed)
+        run: npx electron-builder --mac dmg -c.npmRebuild=false
+
+      - name: Smoke test the packaged app
+        run: |
+          set -euo pipefail
+          APP_BIN=$(find release/mac-arm64 -path '*/SmartIDE.app/Contents/MacOS/SmartIDE' -type f | head -n 1)
+          echo "Launching $APP_BIN"
+          "$APP_BIN" --remote-debugging-port=9339 > /tmp/smartide-smoke.log 2>&1 &
+          for _ in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:9339/json/list -o /tmp/targets.json; then
+              break
+            fi
+            sleep 1
+          done
+          cat /tmp/smartide-smoke.log
+          grep -q '#overlay' /tmp/targets.json
+          grep -q '#ide' /tmp/targets.json
+          echo "Both windows loaded"
+          pkill -f 'SmartIDE.app/Contents/MacOS/SmartIDE' || true
+
+      - name: Upload DMGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartide-macos-dmg
+          path: release/*.dmg
+          if-no-files-found: error

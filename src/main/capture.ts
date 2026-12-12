@@ -1,7 +1,13 @@
-import { desktopCapturer, screen } from 'electron'
+import { desktopCapturer, screen, systemPreferences } from 'electron'
 
 const MAX_EDGE = 1920
 const JPEG_QUALITY = 82
+
+function permissionHint(): string {
+  if (process.platform !== 'darwin') return ''
+  if (systemPreferences.getMediaAccessStatus('screen') === 'granted') return ''
+  return ' Allow SmartIDE under System Settings → Privacy & Security → Screen & System Audio Recording, then relaunch.'
+}
 
 export interface Screenshot {
   data: string
@@ -27,7 +33,7 @@ export async function captureActiveDisplay(): Promise<Screenshot> {
   })
 
   if (!sources.length) {
-    throw new Error('No screen capture sources are available.')
+    throw new Error(`No screen capture sources are available.${permissionHint()}`)
   }
 
   const displays = screen.getAllDisplays()
@@ -40,7 +46,7 @@ export async function captureActiveDisplay(): Promise<Screenshot> {
   const image = source.thumbnail
   const size = image.getSize()
   if (!size.width || !size.height) {
-    throw new Error('Screen capture returned an empty image.')
+    throw new Error(`Screen capture returned an empty image.${permissionHint()}`)
   }
 
   return {

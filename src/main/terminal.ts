@@ -22,20 +22,25 @@ function resolveCwd(cwd: unknown): string {
   return homedir()
 }
 
+function defaultShell(): string {
+  if (process.platform === 'win32') return process.env.ComSpec || 'cmd.exe'
+  return process.env.SHELL || '/bin/zsh'
+}
+
 export function startTerminal(
   cwd: unknown,
   emitData: (id: string, data: string) => void,
   emitExit: (id: string, exit: TerminalExit) => void
 ): TerminalSessionInfo {
   const id = `term-${++counter}`
-  const shell = process.env.ComSpec || 'cmd.exe'
+  const shell = defaultShell()
   const dir = resolveCwd(cwd)
   const pty = spawn(shell, [], {
     name: 'xterm-256color',
     cols: 80,
     rows: 24,
     cwd: dir,
-    env: { ...process.env }
+    env: { ...process.env, TERM: 'xterm-256color' }
   })
   sessions.set(id, { pty })
   logLine('terminal', `start ${id} pid=${pty.pid} cwd=${dir}`)

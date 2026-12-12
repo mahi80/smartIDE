@@ -16,6 +16,7 @@ import { SystemAudioListener } from './audio'
 import { highlightToHtml } from './highlight'
 import { InterviewerPanel } from './InterviewerPanel'
 import { MarkdownLite } from './MarkdownLite'
+import { MOD_ALT } from './platform'
 import { SettingsPanel } from './SettingsPanel'
 
 interface ChatItem {
@@ -195,7 +196,7 @@ export default function App(): ReactElement {
       }),
       window.smartide.onIgnoreMouse((ignored: boolean) => {
         setNotice(
-          ignored ? 'Click-through is on. Press Ctrl+Alt+M to interact again.' : null
+          ignored ? `Click-through is on. Press ${MOD_ALT}+M to interact again.` : null
         )
       }),
       window.smartide.onShown(() => {

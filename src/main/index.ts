@@ -12,6 +12,7 @@ import {
   shell
 } from 'electron'
 import Anthropic from '@anthropic-ai/sdk'
+import { execFileSync } from 'node:child_process'
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { unwatchFile, watchFile } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -123,7 +124,8 @@ if (!gotLock) {
       `starting v${app.getVersion()} (electron ${process.versions.electron}, ${process.platform}/${process.arch})`
     )
     app.setAppUserModelId('com.smartide.app')
-    Menu.setApplicationMenu(null)
+    ensureLoginShellPath()
+    configureMenu()
     registerDisplayMedia()
     await ensurePrep()
     stt = new SttService(sendOverlay)
@@ -157,6 +159,38 @@ function sendIde(channel: string, ...args: unknown[]): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, ...args)
   }
+}
+
+// Finder-launched apps get a minimal PATH; adopt the login shell's PATH so git,
+// node, python and the Qoder CLI resolve the way they do in Terminal.
+function ensureLoginShellPath(): void {
+  if (process.platform !== 'darwin') return
+  const shell = process.env.SHELL || '/bin/zsh'
+  let loginPath = ''
+  try {
+    loginPath = execFileSync(shell, ['-ilc', 'printf %s "$PATH"'], {
+      encoding: 'utf8',
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim()
+  } catch {
+    /* fall back to the usual Homebrew locations */
+  }
+  const prefix = [loginPath, '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin']
+    .filter(Boolean)
+    .join(':')
+  process.env.PATH = `${prefix}:${process.env.PATH ?? ''}`
+}
+
+function configureMenu(): void {
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null)
+    return
+  }
+  // macOS needs real menu roles for standard shortcuts (Cmd+C/V/Q, window zoom).
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+  )
 }
 
 const MAX_WATCH_BYTES = 2_000_000
@@ -269,6 +303,9 @@ function createOverlayWindow(): void {
 
   overlayWindow.setAlwaysOnTop(true, 'screen-saver')
   overlayWindow.setContentProtection(true)
+  if (process.platform === 'darwin') {
+    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  }
   overlayWindow.once('ready-to-show', () => overlayWindow?.showInactive())
   overlayWindow.on('maximize', () => sendOverlay(IPC.windowMaximized, true))
   overlayWindow.on('unmaximize', () => sendOverlay(IPC.windowMaximized, false))
@@ -318,6 +355,14 @@ function toggleOverlayMaximize(): boolean {
   return overlayWindow.isMaximized()
 }
 
+// System-audio loopback is available on Windows and on macOS 14.2+.
+function loopbackSupported(): boolean {
+  if (process.platform === 'win32') return true
+  if (process.platform !== 'darwin') return false
+  const [major = 0, minor = 0] = process.getSystemVersion().split('.').map(Number)
+  return major > 14 || (major === 14 && minor >= 2)
+}
+
 function registerDisplayMedia(): void {
   const ses = session.defaultSession
   ses.setDisplayMediaRequestHandler(async (_request, callback) => {
@@ -331,7 +376,7 @@ function registerDisplayMedia(): void {
       callback({})
       return
     }
-    callback({ video: source, audio: 'loopback' })
+    callback(loopbackSupported() ? { video: source, audio: 'loopback' } : { video: source })
   })
   ses.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(permission === 'media' || permission === 'display-capture')

@@ -45,7 +45,10 @@ export class SystemAudioListener {
     const audioTrack = stream.getAudioTracks()[0]
     if (!audioTrack) {
       stream.getTracks().forEach((track) => track.stop())
-      throw new Error('No system audio track. Desktop audio capture is unavailable.')
+      const macHint = navigator.userAgent.includes('Mac')
+        ? ' On macOS, system audio needs 14.2 or newer and SmartIDE allowed under Screen & System Audio Recording.'
+        : ''
+      throw new Error(`No system audio track. Desktop audio capture is unavailable.${macHint}`)
     }
 
     const context = new AudioContext()

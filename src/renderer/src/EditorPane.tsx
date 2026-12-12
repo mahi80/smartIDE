@@ -12,6 +12,7 @@ import { python, pythonLanguage } from '@codemirror/lang-python'
 import { oneDark } from '@codemirror/theme-one-dark'
 import type { EditorSnapshot, PythonResult } from '../../shared/types'
 import { aiCompletion } from './aiComplete'
+import { MOD } from './platform'
 import { TerminalPane } from './TerminalPane'
 
 export interface EditorStateInfo {
@@ -205,7 +206,7 @@ export function EditorPane({
           oneDark,
           theme,
           placeholder(
-            '# Write Python here. Ctrl+Enter runs the buffer. !pip install <pkg> installs a package.'
+            `# Write Python here. ${MOD}+Enter runs the buffer. !pip install <pkg> installs a package.`
           ),
           EditorView.updateListener.of((update) => {
             if (update.docChanged && !loadingRef.current) setDirty(true)
@@ -464,21 +465,21 @@ export function EditorPane({
           <button onClick={newFile} title="New scratch file">
             New
           </button>
-          <button onClick={() => void open()} title="Open file (Ctrl+O)">
+          <button onClick={() => void open()} title={`Open file (${MOD}+O)`}>
             Open
           </button>
-          <button onClick={() => void save()} title="Save (Ctrl+S)">
+          <button onClick={() => void save()} title={`Save (${MOD}+S)`}>
             Save
           </button>
           <button
             className="primary"
             onClick={() => void run()}
             disabled={running}
-            title="Run selection or whole buffer (Ctrl+Enter)"
+            title={`Run selection or whole buffer (${MOD}+Enter)`}
           >
             {running ? 'Running…' : 'Run'}
           </button>
-          <button onClick={openTerminal} title="Open terminal in the current workspace (Ctrl+`)">
+          <button onClick={openTerminal} title={`Open terminal in the current workspace (${MOD}+\`)`}>
             Terminal
           </button>
         </div>
@@ -561,7 +562,7 @@ export function EditorPane({
 
       <div className="editor-status">
         <span>{note ?? `Ln ${cursor}`}</span>
-        <span className="hint">Ctrl+Enter runs · Ctrl+S saves · Ctrl+` terminal</span>
+        <span className="hint">{`${MOD}+Enter runs · ${MOD}+S saves · ${MOD}+\` terminal`}</span>
       </div>
     </section>
   )
