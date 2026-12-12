@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import type {
   EditorSnapshot,
@@ -9,6 +9,7 @@ import type {
   TranscriptEntry
 } from '../../shared/types'
 import { SystemAudioListener } from './audio'
+import { highlightToHtml } from './highlight'
 import { InterviewerPanel } from './InterviewerPanel'
 import { MarkdownLite } from './MarkdownLite'
 import { SettingsPanel } from './SettingsPanel'
@@ -71,6 +72,8 @@ export default function App(): ReactElement {
   const [items, setItems] = useState<ChatItem[]>([])
   const [input, setInput] = useState('')
   const [mode, setMode] = useState<Mode>('solve')
+  const [mirrorSel, setMirrorSel] = useState('')
+  const mirrorRef = useRef<HTMLPreElement>(null)
   const [busy, setBusy] = useState(false)
   const [capturing, setCapturing] = useState(false)
   const [status, setStatus] = useState<SettingsStatus | null>(null)
@@ -85,6 +88,10 @@ export default function App(): ReactElement {
   const [listenNotice, setListenNotice] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorSnapshot | null>(null)
   const [codeOpen, setCodeOpen] = useState(false)
+  const mirrorHtml = useMemo(
+    () => highlightToHtml(editor?.selection?.text ?? editor?.windowText ?? ''),
+    [editor?.selection?.text, editor?.windowText]
+  )
   const listenerRef = useRef<SystemAudioListener | null>(null)
   const startingRef = useRef(false)
   const autoAnswerRef = useRef(false)
@@ -229,11 +236,28 @@ export default function App(): ReactElement {
     void window.smartide.capture(mode)
   }
 
+  const rememberMirrorSelection = (): void => {
+    const pre = mirrorRef.current
+    const selection = window.getSelection()
+    if (!pre || !selection || selection.isCollapsed || selection.rangeCount === 0) return
+    if (!pre.contains(selection.getRangeAt(0).commonAncestorContainer)) return
+    setMirrorSel(selection.toString().trim())
+  }
+
+  useEffect(() => {
+    setMirrorSel('')
+  }, [editor?.selection?.text, editor?.windowText])
+
   const send = (): void => {
     const text = input.trim()
-    if (!text || busy) return
+    if ((!text && !editor?.selection && !mirrorSel) || busy) return
+    const excerpt = mirrorSel
+      ? `\n\nThe code I highlighted in the editor pane:\n\`\`\`\n${mirrorSel.slice(0, 6000)}\n\`\`\``
+      : ''
+    const request = text || 'Explain the highlighted selection.'
     setBusy(true)
-    void window.smartide.prompt(text, mode)
+    setMirrorSel('')
+    void window.smartide.prompt(`${request}${excerpt}`, text ? mode : 'explain')
   }
 
   const stop = (): void => {
@@ -401,7 +425,8 @@ export default function App(): ReactElement {
   }, [])
 
   const onComposerKey = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    const canSend = Boolean(input.trim() || editor?.selection || mirrorSel)
+    if (event.key === 'Enter' && !event.shiftKey && canSend) {
       event.preventDefault()
       send()
     }
@@ -497,7 +522,12 @@ export default function App(): ReactElement {
               <span className="mirror-caret">{codeOpen ? '▾' : '▸'}</span>
             </button>
             {codeOpen && (
-              <pre className="mirror-code">{editor.selection?.text ?? editor.windowText}</pre>
+              <pre
+                className="mirror-code"
+                ref={mirrorRef}
+                onMouseUp={rememberMirrorSelection}
+                dangerouslySetInnerHTML={{ __html: mirrorHtml }}
+              />
             )}
           </div>
         )}
@@ -524,6 +554,7 @@ export default function App(): ReactElement {
               onKeyDown={onComposerKey}
               rows={2}
               spellCheck={false}
+              placeholder="Ask about the highlighted code — Enter sends, Shift+Enter adds a line"
             />
             <div className="row-actions">
               <button
@@ -539,7 +570,12 @@ export default function App(): ReactElement {
                   Stop
                 </button>
               ) : (
-                <button className="primary" onClick={send} disabled={!input.trim()} aria-label="Send">
+                <button
+                  className="primary"
+                  onClick={send}
+                  disabled={!input.trim() && !editor?.selection && !mirrorSel}
+                  aria-label="Send"
+                >
                   ↑
                 </button>
               )}

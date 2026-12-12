@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { PythonResult } from '../../shared/types'
+import { highlightToHtml } from './highlight'
 
 function CodeBlock({
   code,
@@ -17,6 +18,7 @@ function CodeBlock({
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<PythonResult | null>(null)
   const canRun = ['python', 'py', 'python3', ''].includes(lang.toLowerCase())
+  const html = useMemo(() => highlightToHtml(code), [code])
 
   const copy = (): void => {
     void window.smartide.copy(code)
@@ -68,7 +70,7 @@ function CodeBlock({
         </div>
       </div>
       <pre>
-        <code>{code}</code>
+        <code dangerouslySetInnerHTML={{ __html: html }} />
       </pre>
       {result && (
         <div className="run-output">

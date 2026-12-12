@@ -70,6 +70,7 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 | `Ctrl+Alt+Shift+Q` | Quit |
 
 - Open **Settings** in the overlay, paste an Anthropic API key (stored encrypted for your Windows user). An optional Groq key speeds up speech-to-text.
+- Highlight code in the editor or the overlay's mirror pane: with the composer empty, `Enter` explains that selection. Typed requests carry the editor buffer and selection as context.
 - Edit `%APPDATA%\smartide\prep.md` to change the cached interview answers; it is seeded from `resources/prep.md` on first run.
 - Install Python packages from a console cell with `!pip install <pkg>`; they land in the interpreter the kernel runs. The editor autocompletes imports and module members, and shows AI suggestions you accept with `Tab`.
 - The overlay starts listening on launch; the mic button pauses/resumes. Every transcript line has **×** to hide it and **R** restores hidden lines.

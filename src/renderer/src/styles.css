@@ -330,7 +330,7 @@ button:disabled {
   font-family: var(--mono);
   font-size: 11.8px;
   line-height: 1.5;
-  color: #d6dbe7;
+  color: #abb2bf;
   white-space: pre;
 }
 
@@ -404,7 +404,7 @@ button:disabled {
   font-family: var(--mono);
   font-size: 11px;
   line-height: 1.45;
-  color: #c7cedd;
+  color: #abb2bf;
   background: rgba(7, 9, 13, 0.7);
   border-top: 1px solid var(--line);
   white-space: pre;

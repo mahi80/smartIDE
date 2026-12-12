@@ -82,18 +82,28 @@ export class AgentRunner {
     }
   }
 
-  async prompt(text: string, mode: Mode): Promise<void> {
+  async prompt(text: string, mode: Mode, includeEditor = true): Promise<void> {
     if (!this.begin()) return
     try {
       const trimmed = text.trim()
-      if (!trimmed) throw new Error('Type a request or use Capture.')
+      const snapshot = includeEditor ? this.getEditor() : null
+      const editorBlock = formatEditorContext(snapshot)
+      const selected = snapshot?.selection?.text.trim()
+      const hasSelection = Boolean(selected && selected.length >= 12)
+      if (!trimmed && !hasSelection) {
+        throw new Error('Type a request or select code in the editor.')
+      }
 
       const provider = resolveProvider()
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
       if (provider === 'anthropic' && !apiKey) throw new Error(NO_KEY)
 
-      this.send(IPC.agentStarted, { kind: 'text', mode, text: trimmed })
-      const prompt = `[MODE: ${mode}] ${trimmed}`
+      const request = trimmed || 'Explain the highlighted selection.'
+      this.send(IPC.agentStarted, { kind: 'text', mode, text: request })
+      const focus = hasSelection
+        ? 'The request refers to the highlighted selection; use it as the primary code.\n\n'
+        : ''
+      const prompt = `[MODE: ${mode}] ${editorBlock}${focus}${request}`
       if (provider === 'qoder') {
         await this.qoderTurn(prompt)
       } else {

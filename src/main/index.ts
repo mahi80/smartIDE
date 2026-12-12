@@ -382,7 +382,7 @@ function registerIpc(): void {
       } else {
         prompt = `[MODE: plan] This is what I have in my editor. Give at most three one-line bullets. Don't write the full implementation.\n\n${text}`
       }
-      void runner?.prompt(prompt, chosen)
+      void runner?.prompt(prompt, chosen, false)
     }
   )
 
