@@ -12,15 +12,6 @@ Screen-aware AI interview copilot and mini IDE for Windows. A normal editing win
 
 > The build is not code-signed, so SmartScreen may show "Windows protected your PC" the first time. Choose **More info → Run anyway**.
 
-## What it does
-
-- **Interview copilot** — captures system audio (the interviewer's voice), transcribes it, and auto-answers detected questions as 2–4 one-line bullets.
-- **Grounded answers** — every answer can use your cached architecture notes in `%APPDATA%\smartide\prep.md` and the code currently in the editor. Debug questions also include the last run's stderr.
-- **Editor mirror** — the overlay shows the active file and the code around the cursor; expand it to read the snippet while you talk.
-- **Patch back** — highlight code in the IDE and ask for a change. The answer gets a **Replace sel** button that rewrites the highlighted code in place (falls back to loading it as a snippet if the text no longer matches).
-- **Multi-project sidebar** — add any number of folders, collapse or close each project, and they are restored on the next launch.
-- **Mini IDE** — CodeMirror editor, file tree, local Python kernel with plot output, and Plan / Solve / Explain modes.
-
 ## Using it
 
 | Shortcut | Action |
