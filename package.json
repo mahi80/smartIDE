@@ -1,6 +1,6 @@
 {
   "name": "smartide",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Screen-aware AI coding overlay",
   "main": "./out/main/index.js",
@@ -17,7 +17,7 @@
     "productName": "SmartIDE",
     "artifactName": "SmartIDE-Setup.${ext}",
     "directories": {
-      "output": "dist"
+      "output": "release"
     },
     "files": [
       "out/**/*",
@@ -41,6 +41,7 @@
       "oneClick": true,
       "perMachine": false,
       "allowElevation": true,
+      "include": "build/installer.nsh",
       "deleteAppDataOnUninstall": false
     }
   },

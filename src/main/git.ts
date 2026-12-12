@@ -7,6 +7,7 @@ import type {
   GitStatusInfo,
   PullRequestResult
 } from '../shared/types'
+import { gitBinary } from './binaries'
 import { createPullRequest, gitAuthEnv } from './cloud'
 
 const execFileAsync = promisify(execFile)
@@ -67,7 +68,7 @@ async function git(
   timeout = READ_TIMEOUT_MS,
   env?: NodeJS.ProcessEnv
 ): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execFileAsync(gitBinary(), args, {
     cwd: root,
     env: env ?? { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     windowsHide: true,

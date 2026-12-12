@@ -13,6 +13,7 @@
 ## On a new Windows PC
 
 - Windows 10/11 (x64).
+- The installer checks for Git and Python and offers to install what is missing: Git via winget (Windows asks for administrator approval) and Python 3.12 for your user (no admin needed). Decline both to use the manual steps below.
 - **Git for Windows** on `PATH` — needed for Clone, Push and Pull. Editing, the assistant and the Python console run without it.
 - **Python 3 with pip** — the IDE looks for `SMARTIDE_PYTHON`, a Microsoft Store Python, the `py` launcher, then `python` on `PATH`. Running cells and `!pip install` need it.
 - Keys stay on the machine where you saved them: Anthropic/Groq keys and GitHub/GitLab tokens are encrypted per Windows user (DPAPI). Add them in **Settings** on each PC, or set `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `GITHUB_TOKEN` / `GITLAB_TOKEN` as environment variables before launch.
@@ -77,7 +78,7 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 npm install
 npm run dev        # development app
 npm run build      # bundle main/preload/renderer into out/
-npm run dist:win   # NSIS one-click installer in dist/
+npm run dist:win   # NSIS one-click installer in release/
 ```
 
 ## Platforms

@@ -9,6 +9,7 @@ import type {
   CloudRepo,
   PullRequestResult
 } from '../shared/types'
+import { gitBinary } from './binaries'
 import { resolveGithubToken, resolveGitlabToken } from './settings'
 
 const execFileAsync = promisify(execFile)
@@ -210,7 +211,7 @@ export async function cloneCloudRepo(
   }
   await mkdir(parentDir, { recursive: true })
   try {
-    await execFileAsync('git', ['clone', '--', url, dest], {
+    await execFileAsync(gitBinary(), ['clone', '--', url, dest], {
       env: gitAuthEnv(new URL(url).hostname),
       windowsHide: true,
       timeout: CLONE_TIMEOUT_MS,
