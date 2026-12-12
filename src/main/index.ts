@@ -15,6 +15,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { IPC } from '../shared/ipc'
 import type {
+  EditorSnapshot,
   Mode,
   ModelListResult,
   OpenedFile,
@@ -52,6 +53,8 @@ let stt: SttService | null = null
 let mode: Mode = 'solve'
 let ignoringMouse = false
 let injectNonce = 0
+let editorSnapshot: EditorSnapshot | null = null
+let lastRun: { ok: boolean; stdout: string; stderr: string } | null = null
 
 const PROJECT_SKIP = new Set([
   'node_modules',
@@ -87,7 +90,11 @@ if (!gotLock) {
     stt = new SttService(sendOverlay)
     createMainWindow()
     createOverlayWindow()
-    runner = new AgentRunner(sendOverlay)
+    runner = new AgentRunner(
+      sendOverlay,
+      () => editorSnapshot,
+      () => lastRun
+    )
     registerIpc()
     registerShortcuts()
   })
@@ -347,6 +354,27 @@ function registerIpc(): void {
     }
   )
 
+  ipcMain.handle(IPC.editorSync, (_event, snapshot: EditorSnapshot | null) => {
+    if (snapshot && typeof snapshot === 'object') {
+      editorSnapshot = snapshot
+      sendOverlay(IPC.editorContext, snapshot)
+    }
+  })
+
+  ipcMain.handle(IPC.editorGet, () => editorSnapshot)
+
+  ipcMain.handle(IPC.ideReplace, (_event, code: unknown) => {
+    const text = String(code ?? '').trim()
+    if (!text) return { ok: false, reason: 'Nothing to replace.' }
+    const selection = editorSnapshot?.selection
+    if (!selection?.text.trim()) {
+      return { ok: false, reason: 'Select the code in the IDE first, then ask again.' }
+    }
+    sendIde(IPC.ideReplaceRequest, { find: selection.text, replaceWith: text })
+    showIde()
+    return { ok: true }
+  })
+
   ipcMain.handle(IPC.windowToggleIgnoreMouse, () => {
     toggleClickThrough()
     return ignoringMouse
@@ -364,14 +392,22 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.pythonRun, async (_event, code: string): Promise<PythonResult> => {
     try {
-      return await pythonKernel.execute(String(code ?? ''))
+      const result = await pythonKernel.execute(String(code ?? ''))
+      lastRun = {
+        ok: result.ok,
+        stdout: result.stdout.slice(0, 3000),
+        stderr: result.stderr.slice(0, 3000)
+      }
+      return result
     } catch (error) {
-      return {
+      const result: PythonResult = {
         ok: false,
         stdout: '',
         stderr: error instanceof Error ? error.message : String(error),
         images: []
       }
+      lastRun = { ok: false, stdout: '', stderr: result.stderr.slice(0, 3000) }
+      return result
     }
   })
 

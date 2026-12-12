@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/ipc'
 import type {
+  EditorSnapshot,
   IdeInjectInfo,
   Mode,
   ModelListResult,
@@ -43,6 +44,10 @@ contextBridge.exposeInMainWorld('smartide', {
   openInIde: (code: string) => ipcRenderer.invoke(IPC.ideOpen, code),
   ideQuery: (code: string, mode: Mode, selected: boolean) =>
     ipcRenderer.invoke(IPC.ideQuery, code, mode, selected),
+  editorSync: (snapshot: EditorSnapshot) => ipcRenderer.invoke(IPC.editorSync, snapshot),
+  editorContext: () => ipcRenderer.invoke(IPC.editorGet) as Promise<EditorSnapshot | null>,
+  replaceSelection: (code: string) =>
+    ipcRenderer.invoke(IPC.ideReplace, code) as Promise<{ ok: boolean; reason?: string }>,
   setMode: (mode: Mode) => ipcRenderer.invoke(IPC.uiMode, mode),
   toggleClickThrough: () => ipcRenderer.invoke(IPC.windowToggleIgnoreMouse) as Promise<boolean>,
   copy: (text: string) => ipcRenderer.invoke(IPC.clipboardWrite, text),
@@ -91,5 +96,9 @@ contextBridge.exposeInMainWorld('smartide', {
     subscribe(IPC.sttState, callback),
   onIdeInject: (callback: (info: IdeInjectInfo) => void) =>
     subscribe(IPC.ideInject, callback),
+  onIdeReplace: (callback: (info: { find: string; replaceWith: string }) => void) =>
+    subscribe(IPC.ideReplaceRequest, callback),
+  onEditorContext: (callback: (snapshot: EditorSnapshot | null) => void) =>
+    subscribe(IPC.editorContext, callback),
   onUiMode: (callback: (mode: Mode) => void) => subscribe(IPC.uiMode, callback)
 })

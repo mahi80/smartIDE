@@ -5,7 +5,7 @@ import { EditorState } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
 import { python } from '@codemirror/lang-python'
 import { oneDark } from '@codemirror/theme-one-dark'
-import type { PythonResult } from '../../shared/types'
+import type { EditorSnapshot, PythonResult } from '../../shared/types'
 
 export interface EditorStateInfo {
   name: string
@@ -29,6 +29,8 @@ interface EditorPaneProps {
   load: EditorLoad | null
   onStateChange?: (state: EditorStateInfo) => void
   readCodeRef?: MutableRefObject<(() => EditorRead) | null>
+  contextRef?: MutableRefObject<(() => EditorSnapshot | null) | null>
+  replaceRef?: MutableRefObject<((find: string, replacement: string) => boolean) | null>
 }
 
 const theme = EditorView.theme(
@@ -52,7 +54,13 @@ function cleanError(error: unknown): string {
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 
-export function EditorPane({ load, onStateChange, readCodeRef }: EditorPaneProps): ReactElement {
+export function EditorPane({
+  load,
+  onStateChange,
+  readCodeRef,
+  contextRef,
+  replaceRef
+}: EditorPaneProps): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const loadingRef = useRef(false)
@@ -163,6 +171,66 @@ export function EditorPane({ load, onStateChange, readCodeRef }: EditorPaneProps
       readCodeRef.current = null
     }
   }, [readCodeRef])
+
+  useEffect(() => {
+    if (!contextRef) return
+    contextRef.current = () => {
+      const view = viewRef.current
+      if (!view) return null
+      const doc = view.state.doc
+      const selection = view.state.selection.main
+      const headLine = doc.lineAt(selection.head)
+      const start = Math.max(1, headLine.number - 100)
+      const end = Math.min(doc.lines, headLine.number + 100)
+      const windowText = doc.sliceString(doc.line(start).from, doc.line(end).to)
+      const outline: string[] = []
+      for (const line of doc.iterLines()) {
+        if (outline.length >= 60) break
+        const trimmed = line.trim()
+        if (/^(class |def |async def |function |export (default )?(class |function )|interface |type )/.test(trimmed)) {
+          outline.push(trimmed.slice(0, 120))
+        }
+      }
+      return {
+        name: nameRef.current,
+        path: pathRef.current,
+        cursorLine: headLine.number,
+        totalLines: doc.lines,
+        windowText: windowText.slice(0, 12000),
+        windowStartLine: start,
+        selection: selection.empty
+          ? null
+          : {
+              fromLine: doc.lineAt(selection.from).number,
+              toLine: doc.lineAt(selection.to).number,
+              text: view.state.sliceDoc(selection.from, selection.to).slice(0, 9000)
+            },
+        outline,
+        at: Date.now()
+      }
+    }
+    return () => {
+      contextRef.current = null
+    }
+  }, [contextRef])
+
+  useEffect(() => {
+    if (!replaceRef) return
+    replaceRef.current = (find: string, replacement: string) => {
+      const view = viewRef.current
+      if (!view || !find.trim()) return false
+      const doc = view.state.doc.toString()
+      const index = doc.indexOf(find)
+      if (index < 0) return false
+      if (doc.indexOf(find, index + find.length) >= 0) return false
+      view.dispatch({ changes: { from: index, to: index + find.length, insert: replacement } })
+      view.focus()
+      return true
+    }
+    return () => {
+      replaceRef.current = null
+    }
+  }, [replaceRef])
 
   useEffect(() => {
     if (!ready || load == null) return

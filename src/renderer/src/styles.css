@@ -344,6 +344,72 @@ button:disabled {
   animation: blink 1s steps(2) infinite;
 }
 
+.editor-mirror {
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.24);
+}
+
+.mirror-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  text-align: left;
+}
+
+.mirror-head:hover {
+  color: #d6dbe7;
+}
+
+.mirror-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5f7cf7;
+  flex: none;
+}
+
+.mirror-file {
+  font-family: var(--mono);
+  color: #c9d3ff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mirror-meta {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mirror-caret {
+  margin-left: auto;
+  flex: none;
+}
+
+.mirror-code {
+  margin: 0;
+  padding: 8px 12px 10px;
+  max-height: 210px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: #c7cedd;
+  background: rgba(7, 9, 13, 0.7);
+  border-top: 1px solid var(--line);
+  white-space: pre;
+}
+
 .composer {
   flex: none;
   display: flex;

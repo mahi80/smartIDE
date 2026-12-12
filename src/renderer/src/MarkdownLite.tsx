@@ -5,11 +5,13 @@ import type { PythonResult } from '../../shared/types'
 function CodeBlock({
   code,
   lang,
-  onEdit
+  onEdit,
+  onReplace
 }: {
   code: string
   lang: string
   onEdit?: (code: string) => void
+  onReplace?: (code: string) => void
 }): ReactElement {
   const [copied, setCopied] = useState(false)
   const [running, setRunning] = useState(false)
@@ -43,6 +45,11 @@ function CodeBlock({
       <div className="code-head">
         <span>{lang || 'code'}</span>
         <div className="code-actions">
+          {onReplace && (
+            <button onClick={() => onReplace(code)} title="Replace the highlighted code in the IDE">
+              Replace sel
+            </button>
+          )}
           {onEdit && (
             <button onClick={() => onEdit(code)} title="Open this code in the IDE">
               Open in IDE
@@ -103,10 +110,12 @@ function Prose({ text }: { text: string }): ReactElement {
 
 export function MarkdownLite({
   text,
-  onEdit
+  onEdit,
+  onReplace
 }: {
   text: string
   onEdit?: (code: string) => void
+  onReplace?: (code: string) => void
 }): ReactElement {
   const blocks = useMemo(() => {
     return text.split('```').map((chunk, index) => {
@@ -120,12 +129,13 @@ export function MarkdownLite({
             code={code.replace(/\n$/, '')}
             lang={lang}
             onEdit={onEdit}
+            onReplace={onReplace}
           />
         )
       }
       return chunk ? <Prose key={`prose-${index}`} text={chunk} /> : null
     })
-  }, [text, onEdit])
+  }, [text, onEdit, onReplace])
 
   return <div className="md">{blocks}</div>
 }

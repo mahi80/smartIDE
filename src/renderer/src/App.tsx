@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import type {
+  EditorSnapshot,
   Mode,
   SettingsStatus,
   StartedInfo,
@@ -82,6 +83,8 @@ export default function App(): ReactElement {
   const [level, setLevel] = useState(0)
   const [autoAnswer, setAutoAnswer] = useState(true)
   const [listenNotice, setListenNotice] = useState<string | null>(null)
+  const [editor, setEditor] = useState<EditorSnapshot | null>(null)
+  const [codeOpen, setCodeOpen] = useState(false)
   const listenerRef = useRef<SystemAudioListener | null>(null)
   const startingRef = useRef(false)
   const autoAnswerRef = useRef(false)
@@ -196,6 +199,8 @@ export default function App(): ReactElement {
 
   useEffect(() => {
     void window.smartide.settings.status().then(setStatus)
+    void window.smartide.editorContext().then(setEditor).catch(() => undefined)
+    return window.smartide.onEditorContext((snapshot) => setEditor(snapshot))
   }, [])
 
   useEffect(() => {
@@ -242,6 +247,12 @@ export default function App(): ReactElement {
 
   const openInIde = (code: string): void => {
     void window.smartide.openInIde(code)
+  }
+
+  const replaceInIde = (code: string): void => {
+    void window.smartide.replaceSelection(code).then((result) => {
+      if (!result.ok) setNotice(result.reason ?? 'Could not replace the highlighted code.')
+    })
   }
 
   const answerFromCall = (item: TranscriptEntry, override?: Mode): void => {
@@ -456,13 +467,40 @@ export default function App(): ReactElement {
                   </div>
                 ) : (
                   <>
-                    <MarkdownLite text={item.text} onEdit={openInIde} />
+                    <MarkdownLite
+                      text={item.text}
+                      onEdit={openInIde}
+                      onReplace={editor?.selection ? replaceInIde : undefined}
+                    />
                     {item.streaming && <span className="caret" />}
                   </>
                 )}
               </div>
             ))}
         </div>
+
+        {editor && (
+          <div className="editor-mirror">
+            <button
+              className="mirror-head"
+              onClick={() => setCodeOpen((value) => !value)}
+              title={editor.path ?? 'Unsaved scratch file'}
+            >
+              <span className="mirror-dot" />
+              <span className="mirror-file">{editor.name}</span>
+              <span className="mirror-meta">
+                Ln {editor.cursorLine}/{editor.totalLines}
+                {editor.selection
+                  ? ` · sel ${editor.selection.fromLine}–${editor.selection.toLine}`
+                  : ''}
+              </span>
+              <span className="mirror-caret">{codeOpen ? '▾' : '▸'}</span>
+            </button>
+            {codeOpen && (
+              <pre className="mirror-code">{editor.selection?.text ?? editor.windowText}</pre>
+            )}
+          </div>
+        )}
 
         <div className="composer">
           <div className="modes">

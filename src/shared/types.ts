@@ -78,6 +78,24 @@ export interface IdeInjectInfo {
   nonce: number
 }
 
+export interface EditorSelection {
+  fromLine: number
+  toLine: number
+  text: string
+}
+
+export interface EditorSnapshot {
+  name: string
+  path: string | null
+  cursorLine: number
+  totalLines: number
+  windowText: string
+  windowStartLine: number
+  selection: EditorSelection | null
+  outline: string[]
+  at: number
+}
+
 export interface ProjectEntry {
   name: string
   path: string
@@ -121,6 +139,9 @@ export interface SmartIdeApi {
   showOverlay(): Promise<unknown>
   openInIde(code: string): Promise<unknown>
   ideQuery(code: string, mode: Mode, selected: boolean): Promise<unknown>
+  editorSync(snapshot: EditorSnapshot): Promise<unknown>
+  editorContext(): Promise<EditorSnapshot | null>
+  replaceSelection(code: string): Promise<{ ok: boolean; reason?: string }>
   setMode(mode: Mode): Promise<unknown>
   toggleClickThrough(): Promise<boolean>
   copy(text: string): Promise<unknown>
@@ -159,5 +180,7 @@ export interface SmartIdeApi {
   onShown(cb: () => void): () => void
   onSttState(cb: (info: SttStateInfo) => void): () => void
   onIdeInject(cb: (info: IdeInjectInfo) => void): () => void
+  onIdeReplace(cb: (info: { find: string; replaceWith: string }) => void): () => void
+  onEditorContext(cb: (snapshot: EditorSnapshot | null) => void): () => void
   onUiMode(cb: (mode: Mode) => void): () => void
 }

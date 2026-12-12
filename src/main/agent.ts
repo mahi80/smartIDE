@@ -3,7 +3,7 @@ import { unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { IPC } from '../shared/ipc'
-import type { Mode } from '../shared/types'
+import type { EditorSnapshot, Mode } from '../shared/types'
 import { captureActiveDisplay } from './capture'
 import { getPrepContext } from './prep'
 import { startQoderRun, type QoderRun } from './qoder'
@@ -39,7 +39,12 @@ export class AgentRunner {
   private activeStream: ReturnType<Anthropic['messages']['stream']> | null = null
   private activeQoder: QoderRun | null = null
 
-  constructor(private readonly send: (channel: string, ...args: unknown[]) => void) {}
+  constructor(
+    private readonly send: (channel: string, ...args: unknown[]) => void,
+    private readonly getEditor: () => EditorSnapshot | null = () => null,
+    private readonly getLastRun: () => { ok: boolean; stdout: string; stderr: string } | null = () =>
+      null
+  ) {}
 
   async capture(mode: Mode): Promise<void> {
     if (!this.begin()) return
@@ -124,11 +129,13 @@ export class AgentRunner {
       const contextBlock = transcript
         ? `Interviewer transcript so far, oldest first:\n${transcript}\n\n`
         : ''
+      const editorBlock = formatEditorContext(this.getEditor())
+      const runBlock = formatRunContext(trimmed, this.getLastRun())
       const instruction =
         mode === 'explain'
-          ? `The interviewer's line: "${trimmed}"\nWork out which code or idea this refers to and explain it in two or three one-line bullets — what it does and any bug or risk. Bullets only, not a paragraph. Use the attached screenshot when it shows the code; otherwise use the wording and transcript alone.`
-          : `The interviewer said: "${trimmed}"\nAnswer what they actually want — code on my screen explained, a design choice justified, or a problem solved — directly, as if speaking to them. Use two to four short one-line bullets; use a code block only when they ask for code. Bullets only, not a paragraph; use the attached screenshot when it is relevant.`
-      const prompt = `[MODE: ${mode}] ${contextBlock}${instruction}`
+          ? `The interviewer's line: "${trimmed}"\nWork out which code or idea this refers to and explain it in two or three one-line bullets — what it does and any bug or risk. Bullets only, not a paragraph. Prefer the editor context for my code; the screenshot may show the interviewer's shared screen instead.`
+          : `The interviewer said: "${trimmed}"\nAnswer what they actually want — code in my editor explained, a design choice justified, or a problem solved — directly, as if speaking to them. Use two to four short one-line bullets; use a code block only when they ask for code. If they ask to change or debug my code, use the editor context (not the screenshot alone) and return the complete replacement function/class with the same signature in one code block, plus at most one short bullet. Bullets only, not a paragraph.`
+      const prompt = `[MODE: ${mode}] ${contextBlock}${editorBlock}${runBlock}${instruction}`
       if (provider === 'qoder') {
         await this.qoderTurn(prompt, data)
         return
@@ -254,8 +261,46 @@ export class AgentRunner {
   }
 }
 
-function stripImages(history: MessageParam[]): MessageParam[] {
-  return history.map((message) => {
+const EDITOR_CAP = 11000
+
+function formatEditorContext(snapshot: EditorSnapshot | null): string {
+  if (!snapshot) return ''
+  const where = snapshot.path ? `${snapshot.name} (${snapshot.path})` : snapshot.name
+  const parts: string[] = [
+    `Editor context — my live editor buffer, file ${where}, cursor line ${snapshot.cursorLine} of ${snapshot.totalLines}. The screenshot may show a different (shared) screen; when the question is about my code, use this buffer.`
+  ]
+  const selection = snapshot.selection?.text.trim()
+  if (selection && selection.length >= 12) {
+    parts.push(
+      `Highlighted selection (lines ${snapshot.selection?.fromLine}–${snapshot.selection?.toLine}):\n\`\`\`\n${selection.slice(0, EDITOR_CAP)}\n\`\`\``
+    )
+  } else if (snapshot.windowText.trim()) {
+    parts.push(
+      `Code around the cursor (from line ${snapshot.windowStartLine}):\n\`\`\`\n${snapshot.windowText.slice(0, EDITOR_CAP)}\n\`\`\``
+    )
+  } else {
+    return `${parts[0]}\n\n`
+  }
+  if (snapshot.outline.length) {
+    parts.push(`File outline:\n${snapshot.outline.slice(0, 40).join('\n')}`)
+  }
+  return `${parts.join('\n\n')}\n\n`
+}
+
+function formatRunContext(
+  question: string,
+  lastRun: { ok: boolean; stdout: string; stderr: string } | null
+): string {
+  if (!lastRun) return ''
+  if (!/\b(debug|error|bug|fail|failing|traceback|exception|wrong|broken|output)\b/i.test(question)) {
+    return ''
+  }
+  const body = lastRun.stderr.trim() || lastRun.stdout.trim()
+  if (!body) return ''
+  return `Last run of my code (${lastRun.ok ? 'exit ok' : 'failed'}):\n\`\`\`\n${body.slice(0, 2500)}\n\`\`\`\n\n`
+}
+
+function stripImages(history: MessageParam[]): MessageParam[] {  return history.map((message) => {
     if (typeof message.content === 'string') return message
     return {
       ...message,

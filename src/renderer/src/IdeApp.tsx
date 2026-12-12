@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { Mode, ProjectTree } from '../../shared/types'
+import type { EditorSnapshot, Mode, ProjectTree } from '../../shared/types'
 import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 
@@ -23,6 +23,8 @@ export function IdeApp(): ReactElement {
   const [sideOpen, setSideOpen] = useState(true)
   const loadNonceRef = useRef(0)
   const readCodeRef = useRef<(() => EditorRead) | null>(null)
+  const contextRef = useRef<(() => EditorSnapshot | null) | null>(null)
+  const replaceRef = useRef<((find: string, replacement: string) => boolean) | null>(null)
 
   useEffect(() => {
     return window.smartide.onIdeInject((info) => {
@@ -34,6 +36,36 @@ export function IdeApp(): ReactElement {
         nonce: loadNonceRef.current
       })
       setNotice('Snippet from the assistant loaded. Save it to keep it.')
+    })
+  }, [])
+
+  useEffect(() => {
+    let lastKey = ''
+    const timer = window.setInterval(() => {
+      const snapshot = contextRef.current?.() ?? null
+      if (!snapshot) return
+      const key = JSON.stringify({ ...snapshot, at: 0 })
+      if (key === lastKey) return
+      lastKey = key
+      void window.smartide.editorSync(snapshot).catch(() => undefined)
+    }, 900)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
+    return window.smartide.onIdeReplace(({ find, replaceWith }) => {
+      if (replaceRef.current?.(find, replaceWith)) {
+        setNotice('Replaced the highlighted code in the editor.')
+        return
+      }
+      loadNonceRef.current += 1
+      setLoad({
+        text: replaceWith,
+        path: null,
+        name: 'replacement.py',
+        nonce: loadNonceRef.current
+      })
+      setNotice('Could not match the original code; the replacement was loaded as a snippet.')
     })
   }, [])
 
@@ -218,7 +250,13 @@ export function IdeApp(): ReactElement {
               ))}
             </div>
           </div>
-          <EditorPane load={load} onStateChange={setEditor} readCodeRef={readCodeRef} />
+          <EditorPane
+            load={load}
+            onStateChange={setEditor}
+            readCodeRef={readCodeRef}
+            contextRef={contextRef}
+            replaceRef={replaceRef}
+          />
         </main>
       </div>
 
