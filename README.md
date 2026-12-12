@@ -1,7 +1,5 @@
 # SmartIDE
 
-Screen-aware AI interview copilot and mini IDE for Windows. A normal editing window plus an invisible, always-on-top assistant that hears the interviewer, keeps a live transcript and answers in short bullets — grounded in your prep notes and the code in your editor.
-
 ## Install (one click)
 
 [![Download SmartIDE for Windows](https://img.shields.io/badge/Download-Windows%20installer-5f7cf7?logo=windows&logoColor=white)](https://github.com/mahi80/smartIDE/releases/latest/download/SmartIDE-Setup.exe)
