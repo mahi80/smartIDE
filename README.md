@@ -5,7 +5,7 @@
 [![Download SmartIDE for Windows](https://img.shields.io/badge/Download-Windows%20installer-5f7cf7?logo=windows&logoColor=white)](https://github.com/mahi80/smartIDE/releases/latest/download/SmartIDE-Setup.exe)
 
 1. Click the button above, then double-click `SmartIDE-Setup.exe`.
-2. It installs only for your Windows user — no admin rights, no UAC prompt.
+2. The app installs only for your Windows user. If Git or Python is missing, setup asks whether to install it: Git shows the normal Windows administrator (UAC) prompt, Python installs for your user without admin rights. Decline both to install them yourself later.
 3. Launch **SmartIDE** from the Start menu.
 
 > The build is not code-signed, so SmartScreen may show "Windows protected your PC" the first time. Choose **More info → Run anyway**.
@@ -13,12 +13,21 @@
 ## On a new Windows PC
 
 - Windows 10/11 (x64).
-- The installer checks for Git and Python and offers to install what is missing: Git via winget (Windows asks for administrator approval) and Python 3.12 for your user (no admin needed). Decline both to use the manual steps below.
+- Keep the installer open when it offers Git and Python — accepting both gives a working Clone/Push and Python console without extra steps. The Git install is the only part that asks for administrator approval.
 - **Git for Windows** on `PATH` — needed for Clone, Push and Pull. Editing, the assistant and the Python console run without it.
 - **Python 3 with pip** — the IDE looks for `SMARTIDE_PYTHON`, a Microsoft Store Python, the `py` launcher, then `python` on `PATH`. Running cells and `!pip install` need it.
 - Keys stay on the machine where you saved them: Anthropic/Groq keys and GitHub/GitLab tokens are encrypted per Windows user (DPAPI). Add them in **Settings** on each PC, or set `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `GITHUB_TOKEN` / `GITLAB_TOKEN` as environment variables before launch.
 
-### Check Git and Python
+### First test on the laptop
+
+1. Install, accept the Git and Python prompts, and confirm the UAC prompt appears only for Git.
+2. Open **Settings** and save an Anthropic key; the warning banner in the overlay disappears.
+3. Press `Ctrl+Alt+Enter` on any window and check that the answer streams back.
+4. Click **Clone**, pick a public repository, and confirm it opens in the sidebar.
+5. Run a cell in the console (`print("ok")`), then try `!pip install requests`.
+6. Open **Git**, make a change, commit, and push a scratch branch; create a pull/merge request if you added a token.
+
+### If you declined the installer prompts
 
 Open PowerShell (Win+X → Terminal) and run:
 
