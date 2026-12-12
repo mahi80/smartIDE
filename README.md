@@ -10,6 +10,13 @@
 
 > The build is not code-signed, so SmartScreen may show "Windows protected your PC" the first time. Choose **More info → Run anyway**.
 
+## On a new Windows PC
+
+- Windows 10/11 (x64).
+- **Git for Windows** on `PATH` — needed for Clone, Push and Pull. Editing, the assistant and the Python console run without it.
+- **Python 3 with pip** — the IDE looks for `SMARTIDE_PYTHON`, a Microsoft Store Python, the `py` launcher, then `python` on `PATH`. Running cells and `!pip install` need it.
+- Keys stay on the machine where you saved them: Anthropic/Groq keys and GitHub/GitLab tokens are encrypted per Windows user (DPAPI). Add them in **Settings** on each PC, or set `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `GITHUB_TOKEN` / `GITLAB_TOKEN` as environment variables before launch.
+
 ## Using it
 
 | Shortcut | Action |
@@ -30,7 +37,7 @@
 - **Clone**: click **Clone** in the IDE header, choose GitHub or GitLab, pick from your repositories (or paste `owner/repo` or an https URL), choose a folder, and Clone. Public repositories clone without a token.
 - **Git panel**: click **Git** for the change list, commit (stages everything), push/pull, switch or create branches, merge or rebase, and open a pull request (GitHub) or merge request (GitLab).
 - **Tokens**: add a GitHub PAT (contents read/write plus pull requests read/write) or a GitLab PAT in **Settings**. Tokens are encrypted with Windows DPAPI and passed to git through a temporary config header — never stored in remotes or URLs.
-- Token-based API actions cover `github.com` and `gitlab.com` remotes. Git for Windows must be on `PATH` for clone and networking.
+- Token-based API actions cover `github.com` and `gitlab.com` remotes.
 
 ## Build from source
 
