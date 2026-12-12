@@ -265,6 +265,7 @@ export class AgentRunner {
         }
       }
 
+      if (directError && text) throw directError
       if (!apiKey || directError) {
         const fallbackKey = resolveOpenRouterKey()
         if (!fallbackKey) {
