@@ -178,6 +178,7 @@ function collabState(): CollabState {
 
 function pushCollab(update: CollabUpdate): void {
   sendIde(IPC.collabUpdate, update)
+  sendOverlay(IPC.collabUpdate, update)
 }
 
 function errorText(error: unknown): string {
