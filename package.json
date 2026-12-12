@@ -24,7 +24,10 @@
       "package.json"
     ],
     "extraResources": [
-      "resources/prep.md",
+      {
+        "from": "resources/prep.md",
+        "to": "prep.md"
+      },
       "python/**"
     ],
     "asarUnpack": [
