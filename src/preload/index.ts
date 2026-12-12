@@ -4,6 +4,7 @@ import type {
   CloudCloneResult,
   CloudProvider,
   CloudRepo,
+  EditorFileChanged,
   EditorSnapshot,
   GitActionResult,
   GitStatusInfo,
@@ -22,6 +23,8 @@ import type {
   SttResult,
   SttStateInfo,
   SttStatus,
+  TerminalExit,
+  TerminalSessionInfo,
   TranscriptAppendInput,
   TranscriptEntry,
   TranscriptState
@@ -63,6 +66,21 @@ contextBridge.exposeInMainWorld('smartide', {
   completePython: (expr: string) =>
     ipcRenderer.invoke(IPC.pythonComplete, expr) as Promise<string[]>,
   aiComplete: (prefix: string) => ipcRenderer.invoke(IPC.aiComplete, prefix) as Promise<string>,
+  terminal: {
+    start: (cwd: string | null) =>
+      ipcRenderer.invoke(IPC.terminalStart, cwd) as Promise<TerminalSessionInfo>,
+    write: (id: string, data: string) => {
+      ipcRenderer.send(IPC.terminalWrite, id, data)
+    },
+    resize: (id: string, cols: number, rows: number) => {
+      ipcRenderer.send(IPC.terminalResize, id, cols, rows)
+    },
+    kill: (id: string) => ipcRenderer.invoke(IPC.terminalKill, id),
+    onData: (callback: (id: string, data: string) => void) =>
+      subscribe(IPC.terminalData, callback),
+    onExit: (callback: (id: string, exit: TerminalExit) => void) =>
+      subscribe(IPC.terminalExit, callback)
+  },
   openFile: () => ipcRenderer.invoke(IPC.fileOpen) as Promise<OpenedFile | null>,
   readFile: (path: string) => ipcRenderer.invoke(IPC.fileRead, path) as Promise<OpenedFile | null>,
   openFolder: () => ipcRenderer.invoke(IPC.projectOpen) as Promise<ProjectTree | null>,
@@ -142,5 +160,7 @@ contextBridge.exposeInMainWorld('smartide', {
     subscribe(IPC.ideReplaceRequest, callback),
   onEditorContext: (callback: (snapshot: EditorSnapshot | null) => void) =>
     subscribe(IPC.editorContext, callback),
+  onFileChanged: (callback: (info: EditorFileChanged) => void) =>
+    subscribe(IPC.editorFileChanged, callback),
   onUiMode: (callback: (mode: Mode) => void) => subscribe(IPC.uiMode, callback)
 })

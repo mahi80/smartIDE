@@ -13,6 +13,7 @@ import {
 } from 'electron'
 import Anthropic from '@anthropic-ai/sdk'
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { unwatchFile, watchFile } from 'node:fs'
 import { basename, join } from 'node:path'
 import { IPC } from '../shared/ipc'
 import type {
@@ -63,6 +64,13 @@ import {
 } from './settings'
 import { SttService } from './stt'
 import {
+  disposeTerminals,
+  killTerminal,
+  resizeTerminal,
+  startTerminal,
+  writeTerminal
+} from './terminal'
+import {
   appendTranscript,
   getTranscriptContext,
   loadTranscript,
@@ -77,6 +85,7 @@ let mode: Mode = 'solve'
 let ignoringMouse = false
 let injectNonce = 0
 let editorSnapshot: EditorSnapshot | null = null
+let watchedEditorPath: string | null = null
 let lastRun: { ok: boolean; stdout: string; stderr: string } | null = null
 
 const PROJECT_SKIP = new Set([
@@ -132,6 +141,8 @@ if (!gotLock) {
   app.on('will-quit', () => {
     globalShortcut.unregisterAll()
     pythonKernel.dispose()
+    disposeTerminals()
+    if (watchedEditorPath) unwatchFile(watchedEditorPath)
   })
 }
 
@@ -145,6 +156,26 @@ function sendIde(channel: string, ...args: unknown[]): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, ...args)
   }
+}
+
+const MAX_WATCH_BYTES = 2_000_000
+
+function watchEditorFile(path: string | null): void {
+  if (path === watchedEditorPath) return
+  if (watchedEditorPath) unwatchFile(watchedEditorPath)
+  watchedEditorPath = path
+  if (!path) return
+  watchFile(path, { interval: 800, persistent: false }, (current) => {
+    if (!current.mtimeMs) return
+    readFile(path, 'utf8')
+      .then((content) => {
+        if (content.length > MAX_WATCH_BYTES) return
+        sendIde(IPC.editorFileChanged, { path, content })
+      })
+      .catch(() => {
+        /* file may be mid-rename or gone */
+      })
+  })
 }
 
 function loadRenderer(target: BrowserWindow, page: 'ide' | 'overlay'): void {
@@ -390,6 +421,7 @@ function registerIpc(): void {
     if (snapshot && typeof snapshot === 'object') {
       editorSnapshot = snapshot
       sendOverlay(IPC.editorContext, snapshot)
+      watchEditorFile(typeof snapshot.path === 'string' ? snapshot.path : null)
     }
   })
 
@@ -425,6 +457,26 @@ function registerIpc(): void {
   ipcMain.handle(IPC.logsOpen, async () => {
     logLine('app', 'opening logs folder')
     return shell.openPath(logsDir())
+  })
+
+  ipcMain.handle(IPC.terminalStart, (_event, cwd: unknown) =>
+    startTerminal(
+      cwd,
+      (id, data) => sendIde(IPC.terminalData, id, data),
+      (id, exit) => sendIde(IPC.terminalExit, id, exit)
+    )
+  )
+
+  ipcMain.on(IPC.terminalWrite, (_event, id: unknown, data: unknown) => {
+    writeTerminal(id, data)
+  })
+
+  ipcMain.on(IPC.terminalResize, (_event, id: unknown, cols: unknown, rows: unknown) => {
+    resizeTerminal(id, cols, rows)
+  })
+
+  ipcMain.handle(IPC.terminalKill, (_event, id: unknown) => {
+    killTerminal(id)
   })
 
   ipcMain.handle(IPC.pythonRun, async (_event, code: string): Promise<PythonResult> => {

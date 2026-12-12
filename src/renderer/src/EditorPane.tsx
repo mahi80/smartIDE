@@ -12,6 +12,7 @@ import { python, pythonLanguage } from '@codemirror/lang-python'
 import { oneDark } from '@codemirror/theme-one-dark'
 import type { EditorSnapshot, PythonResult } from '../../shared/types'
 import { aiCompletion } from './aiComplete'
+import { TerminalPane } from './TerminalPane'
 
 export interface EditorStateInfo {
   name: string
@@ -33,6 +34,7 @@ export interface EditorRead {
 
 interface EditorPaneProps {
   load: EditorLoad | null
+  workspace?: string | null
   onStateChange?: (state: EditorStateInfo) => void
   readCodeRef?: MutableRefObject<(() => EditorRead) | null>
   contextRef?: MutableRefObject<(() => EditorSnapshot | null) | null>
@@ -110,6 +112,7 @@ function cleanError(error: unknown): string {
 
 export function EditorPane({
   load,
+  workspace = null,
   onStateChange,
   readCodeRef,
   contextRef,
@@ -120,6 +123,7 @@ export function EditorPane({
   const loadingRef = useRef(false)
   const pathRef = useRef<string | null>(null)
   const nameRef = useRef('untitled.py')
+  const dirtyRef = useRef(false)
   const noteTimer = useRef<number | null>(null)
 
   const [fileName, setFileName] = useState('untitled.py')
@@ -129,16 +133,21 @@ export function EditorPane({
   const [cursor, setCursor] = useState('1:1')
   const [note, setNote] = useState<string | null>(null)
   const [output, setOutput] = useState<PythonResult | null>(null)
-  const [outputOpen, setOutputOpen] = useState(false)
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [panelTab, setPanelTab] = useState<'output' | 'terminal'>('output')
+  const [termMounted, setTermMounted] = useState(false)
+  const [termKey, setTermKey] = useState(0)
   const [running, setRunning] = useState(false)
 
   const runRef = useRef<() => void>(() => {})
   const saveRef = useRef<() => void>(() => {})
   const openRef = useRef<() => void>(() => {})
+  const terminalRef = useRef<() => void>(() => {})
   const runningRef = useRef(false)
 
   nameRef.current = fileName
   pathRef.current = filePath
+  dirtyRef.current = dirty
 
   const flash = (message: string): void => {
     setNote(message)
@@ -178,6 +187,13 @@ export function EditorPane({
               key: 'Mod-o',
               run: () => {
                 openRef.current()
+                return true
+              }
+            },
+            {
+              key: 'Mod-`',
+              run: () => {
+                terminalRef.current()
                 return true
               }
             }
@@ -310,6 +326,27 @@ export function EditorPane({
     view.focus()
   }, [load?.nonce, ready])
 
+  useEffect(() => {
+    return window.smartide.onFileChanged((info) => {
+      const view = viewRef.current
+      if (!view || pathRef.current !== info.path) return
+      if (view.state.doc.toString() === info.content) return
+      if (dirtyRef.current) {
+        flash('This file changed on disk — saving now would overwrite that change.')
+        return
+      }
+      const head = Math.min(view.state.selection.main.head, info.content.length)
+      loadingRef.current = true
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: info.content },
+        selection: { anchor: head }
+      })
+      loadingRef.current = false
+      setDirty(false)
+      flash('Reloaded after an external edit')
+    })
+  }, [])
+
   const run = async (): Promise<void> => {
     const view = viewRef.current
     if (!view || runningRef.current) return
@@ -323,7 +360,8 @@ export function EditorPane({
     }
     runningRef.current = true
     setRunning(true)
-    setOutputOpen(true)
+    setPanelTab('output')
+    setPanelOpen(true)
     try {
       setOutput(await window.smartide.runPython(code))
     } catch (error) {
@@ -394,9 +432,26 @@ export function EditorPane({
     }
   }
 
+  const openTerminal = (): void => {
+    setPanelOpen(true)
+    setPanelTab('terminal')
+    setTermMounted(true)
+  }
+
+  const restartTerminal = (): void => {
+    if (!window.confirm('Stop the running terminal and start a new session?')) return
+    setTermMounted(true)
+    setPanelTab('terminal')
+    setPanelOpen(true)
+    setTermKey((key) => key + 1)
+  }
+
   runRef.current = () => void run()
   saveRef.current = () => void save()
   openRef.current = () => void open()
+  terminalRef.current = openTerminal
+
+  const terminalCwd = workspace ?? (filePath ? filePath.replace(/[\\/][^\\/]+$/, '') : null)
 
   return (
     <section className="editor-pane">
@@ -423,26 +478,59 @@ export function EditorPane({
           >
             {running ? 'Running…' : 'Run'}
           </button>
+          <button onClick={openTerminal} title="Open terminal in the current workspace (Ctrl+`)">
+            Terminal
+          </button>
         </div>
       </div>
 
       <div className="editor-host" ref={hostRef} />
 
-      {outputOpen && (
-        <div className="editor-output">
+      <div
+        className={`editor-output ${panelTab === 'terminal' ? 'with-terminal' : ''} ${
+          panelOpen ? '' : 'panel-closed'
+        }`}
+      >
           <div className="editor-output-head">
-            <span>Output</span>
-            <button
-              onClick={() => {
-                setOutput(null)
-                setOutputOpen(false)
-              }}
-              disabled={running}
-            >
-              Clear
-            </button>
+            <div className="output-tabs">
+              <button
+                className={panelTab === 'output' ? 'selected' : ''}
+                onClick={() => setPanelTab('output')}
+              >
+                Output
+              </button>
+              <button
+                className={panelTab === 'terminal' ? 'selected' : ''}
+                onClick={openTerminal}
+              >
+                Terminal
+              </button>
+            </div>
+            <div className="output-actions">
+              {panelTab === 'output' ? (
+                <button
+                  onClick={() => {
+                    setOutput(null)
+                    setPanelOpen(false)
+                  }}
+                  disabled={running}
+                >
+                  Clear
+                </button>
+              ) : (
+                <button onClick={restartTerminal} title="Stop this shell and start a new one">
+                  Restart
+                </button>
+              )}
+              <button
+                onClick={() => setPanelOpen(false)}
+                title="Hide the panel (the terminal keeps running)"
+              >
+                Hide
+              </button>
+            </div>
           </div>
-          <div className="editor-output-body">
+          <div className={`editor-output-body ${panelTab === 'output' ? '' : 'pane-hidden'}`}>
             {running && <span className="hint">Running…</span>}
             {output?.stdout && <pre className="out">{output.stdout}</pre>}
             {output?.stderr && <pre className="err">{output.stderr}</pre>}
@@ -460,12 +548,20 @@ export function EditorPane({
               !output.stderr &&
               output.images.length === 0 && <span className="hint">No output.</span>}
           </div>
+          {termMounted && (
+            <div className={`terminal-pane ${panelTab === 'terminal' ? '' : 'pane-hidden'}`}>
+              <TerminalPane
+                key={termKey}
+                workspace={terminalCwd}
+                active={panelTab === 'terminal' && panelOpen}
+              />
+            </div>
+          )}
         </div>
-      )}
 
       <div className="editor-status">
         <span>{note ?? `Ln ${cursor}`}</span>
-        <span className="hint">Ctrl+Enter runs · Ctrl+S saves</span>
+        <span className="hint">Ctrl+Enter runs · Ctrl+S saves · Ctrl+` terminal</span>
       </div>
     </section>
   )

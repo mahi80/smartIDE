@@ -413,6 +413,7 @@ export function IdeApp(): ReactElement {
           </div>
           <EditorPane
             load={load}
+            workspace={gitRootForEditor()}
             onStateChange={setEditor}
             readCodeRef={readCodeRef}
             contextRef={contextRef}

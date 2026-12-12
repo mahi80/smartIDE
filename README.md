@@ -73,6 +73,7 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 - Highlight code in the editor or the overlay's mirror pane: with the composer empty, `Enter` explains that selection. Typed requests carry the editor buffer and selection as context.
 - Edit `%APPDATA%\smartide\prep.md` to change the cached interview answers; it is seeded from `resources/prep.md` on first run.
 - Install Python packages from a console cell with `!pip install <pkg>`; they land in the interpreter the kernel runs. The editor autocompletes imports and module members, and shows AI suggestions you accept with `Tab`.
+- **Terminal** (the Terminal button, or `Ctrl` plus the backtick key) opens a real `cmd.exe` in the output panel, started in the current project folder. Run `claude` there and it edits the same workspace you have open; the session keeps running when you switch tabs or hide the panel. **Restart** starts a fresh shell in the current folder. When a tool in the terminal changes the open file on disk, the editor reloads it automatically; if you have unsaved edits, you get a warning instead so your save cannot silently overwrite the change.
 - The overlay starts listening on launch; the mic button pauses/resumes. Every transcript line has **×** to hide it and **R** restores hidden lines.
 
 ## Git, GitHub and GitLab

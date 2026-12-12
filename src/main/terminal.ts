@@ -1,0 +1,98 @@
+import { statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { spawn, type IPty } from 'node-pty'
+import type { TerminalExit, TerminalSessionInfo } from '../shared/types'
+import { logError, logLine } from './log'
+
+interface Session {
+  pty: IPty
+}
+
+const sessions = new Map<string, Session>()
+let counter = 0
+
+function resolveCwd(cwd: unknown): string {
+  if (typeof cwd === 'string' && cwd.trim()) {
+    try {
+      if (statSync(cwd).isDirectory()) return cwd
+    } catch {
+      /* fall back to home */
+    }
+  }
+  return homedir()
+}
+
+export function startTerminal(
+  cwd: unknown,
+  emitData: (id: string, data: string) => void,
+  emitExit: (id: string, exit: TerminalExit) => void
+): TerminalSessionInfo {
+  const id = `term-${++counter}`
+  const shell = process.env.ComSpec || 'cmd.exe'
+  const dir = resolveCwd(cwd)
+  const pty = spawn(shell, [], {
+    name: 'xterm-256color',
+    cols: 80,
+    rows: 24,
+    cwd: dir,
+    env: { ...process.env }
+  })
+  sessions.set(id, { pty })
+  logLine('terminal', `start ${id} pid=${pty.pid} cwd=${dir}`)
+  pty.onData((data) => emitData(id, data))
+  pty.onExit(({ exitCode, signal }) => {
+    sessions.delete(id)
+    logLine('terminal', `exit ${id} code=${exitCode}`)
+    emitExit(id, { code: exitCode, signal })
+  })
+  return { id, pid: pty.pid }
+}
+
+export function writeTerminal(id: unknown, data: unknown): void {
+  if (typeof id !== 'string' || typeof data !== 'string') return
+  const session = sessions.get(id)
+  if (!session) return
+  try {
+    session.pty.write(data.slice(0, 1_000_000))
+  } catch (error) {
+    logError('terminal', error)
+  }
+}
+
+export function resizeTerminal(id: unknown, cols: unknown, rows: unknown): void {
+  if (typeof id !== 'string') return
+  const session = sessions.get(id)
+  if (!session) return
+  const width = Math.min(400, Math.max(2, Math.floor(Number(cols) || 80)))
+  const height = Math.min(200, Math.max(2, Math.floor(Number(rows) || 24)))
+  try {
+    session.pty.resize(width, height)
+  } catch {
+    /* terminal may have exited between events */
+  }
+}
+
+export function killTerminal(id: unknown): void {
+  if (typeof id !== 'string') return
+  const session = sessions.get(id)
+  if (!session) return
+  sessions.delete(id)
+  try {
+    session.pty.kill()
+  } catch (error) {
+    logError('terminal', error)
+  }
+  logLine('terminal', `killed ${id}`)
+}
+
+export function disposeTerminals(): void {
+  for (const [id, session] of sessions) {
+    try {
+      session.pty.kill()
+    } catch {
+      /* shutting down */
+    }
+    logLine('terminal', `dispose ${id}`)
+  }
+  sessions.clear()
+}

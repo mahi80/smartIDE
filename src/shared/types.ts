@@ -64,6 +64,16 @@ export interface PythonResult {
   images: string[]
 }
 
+export interface TerminalSessionInfo {
+  id: string
+  pid: number
+}
+
+export interface TerminalExit {
+  code: number
+  signal?: number
+}
+
 export interface OpenedFile {
   path: string
   name: string
@@ -96,6 +106,11 @@ export interface EditorSnapshot {
   selection: EditorSelection | null
   outline: string[]
   at: number
+}
+
+export interface EditorFileChanged {
+  path: string
+  content: string
 }
 
 export interface ProjectEntry {
@@ -196,6 +211,14 @@ export interface SmartIdeApi {
   setMode(mode: Mode): Promise<unknown>
   toggleClickThrough(): Promise<boolean>
   copy(text: string): Promise<unknown>
+  terminal: {
+    start(cwd: string | null): Promise<TerminalSessionInfo>
+    write(id: string, data: string): void
+    resize(id: string, cols: number, rows: number): void
+    kill(id: string): Promise<unknown>
+    onData(cb: (id: string, data: string) => void): () => void
+    onExit(cb: (id: string, exit: TerminalExit) => void): () => void
+  }
   runPython(code: string): Promise<PythonResult>
   restartPython(): Promise<unknown>
   openLogs(): Promise<string>
@@ -261,5 +284,6 @@ export interface SmartIdeApi {
   onIdeInject(cb: (info: IdeInjectInfo) => void): () => void
   onIdeReplace(cb: (info: { find: string; replaceWith: string }) => void): () => void
   onEditorContext(cb: (snapshot: EditorSnapshot | null) => void): () => void
+  onFileChanged(cb: (info: EditorFileChanged) => void): () => void
   onUiMode(cb: (mode: Mode) => void): () => void
 }

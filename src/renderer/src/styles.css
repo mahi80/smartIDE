@@ -558,6 +558,57 @@ button:disabled {
   background: #0a0c11;
 }
 
+.editor-output.with-terminal {
+  flex: 0 0 46%;
+  max-height: 62%;
+}
+
+.output-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.output-tabs button {
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.output-tabs button.selected {
+  color: #dbe4ff;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.output-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.pane-hidden {
+  display: none !important;
+}
+
+.panel-closed {
+  display: none !important;
+}
+
+.terminal-pane {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 8px 8px;
+  background: #07090d;
+}
+
+.terminal-host {
+  width: 100%;
+  height: 100%;
+}
+
+.terminal-host .xterm {
+  height: 100%;
+}
+
 .editor-output-head {
   flex: none;
   display: flex;
