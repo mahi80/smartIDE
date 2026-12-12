@@ -10,6 +10,7 @@ import type {
   PullRequestResult
 } from '../shared/types'
 import { gitBinary } from './binaries'
+import { logError } from './log'
 import { resolveGithubToken, resolveGitlabToken } from './settings'
 
 const execFileAsync = promisify(execFile)
@@ -219,6 +220,7 @@ export async function cloneCloudRepo(
     })
   } catch (error) {
     const detail = gitDetail(error)
+    logError('cloud', new Error(`clone ${provider} ${url}: ${detail || String(error)}`))
     throw new Error(
       detail
         ? `git clone failed: ${detail}`

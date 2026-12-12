@@ -159,6 +159,11 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     }
   }
 
+  const openLogs = async (): Promise<void> => {
+    const error = await window.smartide.openLogs()
+    if (error) setMessage(`Could not open the logs folder: ${error}`)
+  }
+
   const chooseModel = async (modelId: string): Promise<void> => {
     if (!modelId || saving) return
     setSelectedModel(modelId)
@@ -320,6 +325,13 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         <button className="ghost wide" onClick={saveGitlab} disabled={saving}>
           Save GitLab token
         </button>
+
+        <button className="ghost wide" onClick={() => void openLogs()} disabled={saving}>
+          Open logs
+        </button>
+        <p className="hint">
+          Opens %APPDATA%\smartide\logs — main.log from the app and setup.log from the installer.
+        </p>
 
         <button
           className="ghost wide"

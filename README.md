@@ -81,6 +81,14 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 - **Tokens**: add a GitHub PAT (contents read/write plus pull requests read/write) or a GitLab PAT in **Settings**. Tokens are encrypted with Windows DPAPI and passed to git through a temporary config header — never stored in remotes or URLs.
 - Token-based API actions cover `github.com` and `gitlab.com` remotes.
 
+## Logs
+
+**Open logs** in Settings opens `%APPDATA%\smartide\logs`:
+
+- `main.log` — app startup, assistant errors, git and clone failures. Rotates to `main.log.1` past 1 MB.
+- `setup.log` — installer Git/Python detection, your Yes/No choices, and winget/Python exit codes and output. If that folder cannot be written during setup, check `%TEMP%\smartide-setup.log`.
+- Keys and tokens are never written to these files; anything matching a key pattern is redacted.
+
 ## Build from source
 
 ```bash

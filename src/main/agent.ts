@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { IPC } from '../shared/ipc'
 import type { EditorSnapshot, Mode } from '../shared/types'
 import { captureActiveDisplay } from './capture'
+import { logError } from './log'
 import { getPrepContext } from './prep'
 import { startQoderRun, type QoderRun } from './qoder'
 import { resolveApiKey, resolveModel, resolveProvider, resolveQoderModel } from './settings'
@@ -314,6 +315,7 @@ function stripImages(history: MessageParam[]): MessageParam[] {  return history.
 }
 
 function friendlyError(error: unknown): string {
+  logError('agent', error)
   if (!(error instanceof Error)) return String(error)
   if (error.message === NO_KEY) return NO_KEY
   if (error.message.includes('Qoder CLI not found')) return error.message

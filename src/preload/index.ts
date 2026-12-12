@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld('smartide', {
   copy: (text: string) => ipcRenderer.invoke(IPC.clipboardWrite, text),
   runPython: (code: string) => ipcRenderer.invoke(IPC.pythonRun, code) as Promise<PythonResult>,
   restartPython: () => ipcRenderer.invoke(IPC.pythonRestart),
+  openLogs: () => ipcRenderer.invoke(IPC.logsOpen) as Promise<string>,
   completePython: (expr: string) =>
     ipcRenderer.invoke(IPC.pythonComplete, expr) as Promise<string[]>,
   aiComplete: (prefix: string) => ipcRenderer.invoke(IPC.aiComplete, prefix) as Promise<string>,

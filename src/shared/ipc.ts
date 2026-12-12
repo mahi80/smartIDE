@@ -32,6 +32,7 @@ export const IPC = {
   settingsSaveGithubToken: 'settings:save-github-token',
   settingsSaveGitlabToken: 'settings:save-gitlab-token',
   settingsListModels: 'settings:list-models',
+  logsOpen: 'logs:open',
   cloudRepos: 'cloud:repos',
   cloudClone: 'cloud:clone',
   cloudPickDir: 'cloud:pick-dir',

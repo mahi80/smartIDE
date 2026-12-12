@@ -9,6 +9,7 @@ import type {
 } from '../shared/types'
 import { gitBinary } from './binaries'
 import { createPullRequest, gitAuthEnv } from './cloud'
+import { logError } from './log'
 
 const execFileAsync = promisify(execFile)
 const READ_TIMEOUT_MS = 20_000
@@ -68,14 +69,19 @@ async function git(
   timeout = READ_TIMEOUT_MS,
   env?: NodeJS.ProcessEnv
 ): Promise<string> {
-  const { stdout } = await execFileAsync(gitBinary(), args, {
-    cwd: root,
-    env: env ?? { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    windowsHide: true,
-    timeout,
-    maxBuffer: 16 * 1024 * 1024
-  })
-  return stdout
+  try {
+    const { stdout } = await execFileAsync(gitBinary(), args, {
+      cwd: root,
+      env: env ?? { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      windowsHide: true,
+      timeout,
+      maxBuffer: 16 * 1024 * 1024
+    })
+    return stdout
+  } catch (error) {
+    logError('git', new Error(`${args.join(' ')} (cwd ${root}): ${describe(error)}`))
+    throw error
+  }
 }
 
 const NOT_A_REPO: GitStatusInfo = {

@@ -44,6 +44,7 @@ import {
   gitRebase,
   gitStatus
 } from './git'
+import { logError, logLine, logsDir } from './log'
 import { listAnthropicModels } from './models'
 import { ensurePrep } from './prep'
 import { PythonKernel } from './python'
@@ -97,6 +98,8 @@ const MAX_PROJECT_ENTRIES = 3000
 
 const pythonKernel = new PythonKernel()
 
+process.on('uncaughtExceptionMonitor', (error) => logError('uncaught', error))
+
 const gotLock = app.requestSingleInstanceLock()
 
 if (!gotLock) {
@@ -105,6 +108,10 @@ if (!gotLock) {
   app.on('second-instance', () => showIde())
 
   app.whenReady().then(async () => {
+    logLine(
+      'app',
+      `starting v${app.getVersion()} (electron ${process.versions.electron}, ${process.platform}/${process.arch})`
+    )
     app.setAppUserModelId('com.smartide.app')
     Menu.setApplicationMenu(null)
     registerDisplayMedia()
@@ -157,7 +164,10 @@ function lockNavigation(target: BrowserWindow, label: string): void {
     if (!allowed) event.preventDefault()
   })
   target.webContents.on('did-fail-load', (_event, code, description) => {
-    console.error(`${label} failed to load (${code}): ${description}`)
+    logError(label, new Error(`failed to load (${code}): ${description}`))
+  })
+  target.webContents.on('render-process-gone', (_event, details) => {
+    logError(label, new Error(`renderer gone: ${details.reason} (exit ${details.exitCode})`))
   })
 }
 
@@ -412,6 +422,11 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.settingsStatus, () => getSettingsStatus())
 
+  ipcMain.handle(IPC.logsOpen, async () => {
+    logLine('app', 'opening logs folder')
+    return shell.openPath(logsDir())
+  })
+
   ipcMain.handle(IPC.pythonRun, async (_event, code: string): Promise<PythonResult> => {
     try {
       const result = await pythonKernel.execute(String(code ?? ''))
@@ -422,6 +437,7 @@ function registerIpc(): void {
       }
       return result
     } catch (error) {
+      logError('python', error)
       const result: PythonResult = {
         ok: false,
         stdout: '',
