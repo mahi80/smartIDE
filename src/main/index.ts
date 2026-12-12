@@ -168,11 +168,13 @@ function ensureLoginShellPath(): void {
   const shell = process.env.SHELL || '/bin/zsh'
   let loginPath = ''
   try {
-    loginPath = execFileSync(shell, ['-ilc', 'printf %s "$PATH"'], {
+    const output = execFileSync(shell, ['-ilc', 'printf %s "$PATH"'], {
       encoding: 'utf8',
       timeout: 4000,
       stdio: ['ignore', 'pipe', 'ignore']
     }).trim()
+    const lastLine = output.split('\n').pop()?.trim() ?? ''
+    if (lastLine.includes('/')) loginPath = lastLine
   } catch {
     /* fall back to the usual Homebrew locations */
   }

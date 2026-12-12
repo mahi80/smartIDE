@@ -112,6 +112,11 @@ export class SttService {
   }
 
   private async localTranscribe(audio: Float32Array): Promise<string> {
+    if (process.platform === 'darwin' && process.arch === 'x64') {
+      throw new Error(
+        'Local Whisper is bundled for Apple Silicon only. Add a Groq API key in Settings to transcribe on an Intel Mac.'
+      )
+    }
     let transcriber = this.transcriber
     if (!transcriber) {
       this.emit('loading', 'local')
