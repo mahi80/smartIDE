@@ -959,6 +959,7 @@ button:disabled {
 
 .ide {
   height: 100%;
+  position: relative;
   display: flex;
   flex-direction: column;
   background: #0b0e14;
@@ -1280,4 +1281,245 @@ button:disabled {
   50% {
     opacity: 0;
   }
+}
+
+.ide-sheet {
+  max-width: 680px;
+}
+
+.path-row {
+  display: flex;
+  gap: 6px;
+}
+
+.path-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.repo-list {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.repo-list .hint {
+  padding: 3px 5px;
+}
+
+.repo-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 100%;
+  padding: 6px 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.repo-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.repo-row.on {
+  background: rgba(95, 124, 247, 0.16);
+  border-color: rgba(95, 124, 247, 0.45);
+}
+
+.repo-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-private {
+  flex: none;
+  padding: 0 6px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ffcf7a;
+  border: 1px solid rgba(255, 207, 122, 0.35);
+  border-radius: 999px;
+}
+
+.repo-desc {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 10.5px;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-branch-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.git-branch {
+  flex: none;
+  padding: 2px 9px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: #cfe0ff;
+  background: rgba(95, 124, 247, 0.16);
+  border: 1px solid rgba(95, 124, 247, 0.3);
+  border-radius: 999px;
+}
+
+.git-chip {
+  flex: none;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.git-remote {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-sync {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.git-changes {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.git-changes-head {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 9px;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.git-changes > .hint {
+  padding: 0 9px 8px;
+}
+
+.git-changes-list {
+  max-height: 168px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.git-change {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 5px;
+  border-radius: 5px;
+}
+
+.git-change:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.git-kind {
+  flex: none;
+  width: 62px;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9fb0c9;
+}
+
+.git-kind.modified {
+  color: #ffd479;
+}
+
+.git-kind.added,
+.git-kind.new {
+  color: #7ddca4;
+}
+
+.git-kind.deleted,
+.git-kind.conflict {
+  color: #ff8f8f;
+}
+
+.git-kind.renamed,
+.git-kind.copied {
+  color: #b6a5ff;
+}
+
+.git-file {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #c9d3e3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.git-section .hint {
+  margin: 0;
+}
+
+.git-row {
+  display: flex;
+  gap: 6px;
+}
+
+.git-row input,
+.git-row select {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  outline: none;
+}
+
+.git-row input.git-base {
+  flex: 0 0 92px;
+}
+
+.git-row input:focus,
+.git-row select:focus {
+  border-color: rgba(95, 124, 247, 0.55);
 }

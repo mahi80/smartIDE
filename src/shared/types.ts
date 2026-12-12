@@ -23,6 +23,8 @@ export interface SettingsStatus {
   model: string
   qoderModel: string
   groqKeySource: 'env' | 'stored' | 'none'
+  githubTokenSource: 'env' | 'stored' | 'none'
+  gitlabTokenSource: 'env' | 'stored' | 'none'
 }
 
 export interface SttStatus {
@@ -110,6 +112,55 @@ export interface ProjectTree {
   entries: ProjectEntry[]
 }
 
+export type CloudProvider = 'github' | 'gitlab'
+
+export interface CloudRepo {
+  id: string
+  name: string
+  fullName: string
+  url: string
+  private: boolean
+  description: string
+  defaultBranch: string
+}
+
+export interface CloudCloneResult {
+  ok: boolean
+  path?: string
+  name?: string
+  error?: string
+}
+
+export interface GitChange {
+  path: string
+  status: string
+  staged: boolean
+}
+
+export interface GitStatusInfo {
+  isRepo: boolean
+  branch: string
+  remote: string | null
+  host: CloudProvider | null
+  owner: string | null
+  repo: string | null
+  changes: GitChange[]
+  ahead: number
+  behind: number
+  branches: string[]
+}
+
+export interface GitActionResult {
+  ok: boolean
+  message: string
+}
+
+export interface PullRequestResult {
+  ok: boolean
+  url?: string
+  error?: string
+}
+
 export interface TranscriptEntry {
   id: number
   at: string
@@ -160,12 +211,36 @@ export interface SmartIdeApi {
   ): Promise<SavedFile | null>
   transcribe(samples: Float32Array): Promise<SttResult>
   sttStatus(): Promise<SttStatus>
+  cloud: {
+    listRepos(provider: CloudProvider, search: string): Promise<CloudRepo[]>
+    cloneRepo(provider: CloudProvider, repoUrl: string, parentDir: string): Promise<CloudCloneResult>
+    pickDirectory(): Promise<string | null>
+    defaultDirectory(): Promise<string>
+    openUrl(url: string): Promise<unknown>
+  }
+  git: {
+    status(root: string): Promise<GitStatusInfo>
+    commit(root: string, message: string): Promise<GitActionResult>
+    push(root: string): Promise<GitActionResult>
+    pull(root: string): Promise<GitActionResult>
+    createBranch(root: string, name: string): Promise<GitActionResult>
+    checkout(root: string, name: string): Promise<GitActionResult>
+    merge(root: string, branch: string): Promise<GitActionResult>
+    rebase(root: string, branch: string): Promise<GitActionResult>
+    createPullRequest(
+      root: string,
+      title: string,
+      base: string
+    ): Promise<PullRequestResult>
+  }
   settings: {
     status(): Promise<SettingsStatus>
     saveKey(key: string): Promise<SaveResult>
     saveProvider(provider: Provider): Promise<SaveResult>
     saveModel(model: string, provider: Provider): Promise<SaveResult>
     saveGroqKey(key: string): Promise<SaveResult>
+    saveGithubToken(key: string): Promise<SaveResult>
+    saveGitlabToken(key: string): Promise<SaveResult>
     listModels(provider: Provider, refresh?: boolean): Promise<ModelListResult>
   }
   transcript: {

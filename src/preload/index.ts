@@ -1,13 +1,19 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/ipc'
 import type {
+  CloudCloneResult,
+  CloudProvider,
+  CloudRepo,
   EditorSnapshot,
+  GitActionResult,
+  GitStatusInfo,
   IdeInjectInfo,
   Mode,
   ModelListResult,
   OpenedFile,
   ProjectTree,
   Provider,
+  PullRequestResult,
   PythonResult,
   SaveResult,
   SavedFile,
@@ -66,6 +72,32 @@ contextBridge.exposeInMainWorld('smartide', {
   transcribe: (samples: Float32Array) =>
     ipcRenderer.invoke(IPC.sttTranscribe, samples) as Promise<SttResult>,
   sttStatus: () => ipcRenderer.invoke(IPC.sttStatus) as Promise<SttStatus>,
+  cloud: {
+    listRepos: (provider: CloudProvider, search: string) =>
+      ipcRenderer.invoke(IPC.cloudRepos, provider, search) as Promise<CloudRepo[]>,
+    cloneRepo: (provider: CloudProvider, repoUrl: string, parentDir: string) =>
+      ipcRenderer.invoke(IPC.cloudClone, provider, repoUrl, parentDir) as Promise<CloudCloneResult>,
+    pickDirectory: () => ipcRenderer.invoke(IPC.cloudPickDir) as Promise<string | null>,
+    defaultDirectory: () => ipcRenderer.invoke(IPC.cloudDefaultDir) as Promise<string>,
+    openUrl: (url: string) => ipcRenderer.invoke(IPC.cloudOpenUrl, url)
+  },
+  git: {
+    status: (root: string) => ipcRenderer.invoke(IPC.gitStatus, root) as Promise<GitStatusInfo>,
+    commit: (root: string, message: string) =>
+      ipcRenderer.invoke(IPC.gitCommit, root, message) as Promise<GitActionResult>,
+    push: (root: string) => ipcRenderer.invoke(IPC.gitPush, root) as Promise<GitActionResult>,
+    pull: (root: string) => ipcRenderer.invoke(IPC.gitPull, root) as Promise<GitActionResult>,
+    createBranch: (root: string, name: string) =>
+      ipcRenderer.invoke(IPC.gitCreateBranch, root, name) as Promise<GitActionResult>,
+    checkout: (root: string, name: string) =>
+      ipcRenderer.invoke(IPC.gitCheckout, root, name) as Promise<GitActionResult>,
+    merge: (root: string, branch: string) =>
+      ipcRenderer.invoke(IPC.gitMerge, root, branch) as Promise<GitActionResult>,
+    rebase: (root: string, branch: string) =>
+      ipcRenderer.invoke(IPC.gitRebase, root, branch) as Promise<GitActionResult>,
+    createPullRequest: (root: string, title: string, base: string) =>
+      ipcRenderer.invoke(IPC.gitCreatePr, root, title, base) as Promise<PullRequestResult>
+  },
   settings: {
     status: () => ipcRenderer.invoke(IPC.settingsStatus) as Promise<SettingsStatus>,
     saveKey: (key: string) => ipcRenderer.invoke(IPC.settingsSaveKey, key) as Promise<SaveResult>,
@@ -75,6 +107,10 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveModel, model, provider) as Promise<SaveResult>,
     saveGroqKey: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveGroqKey, key) as Promise<SaveResult>,
+    saveGithubToken: (key: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveGithubToken, key) as Promise<SaveResult>,
+    saveGitlabToken: (key: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveGitlabToken, key) as Promise<SaveResult>,
     listModels: (provider: Provider, refresh = false) =>
       ipcRenderer.invoke(IPC.settingsListModels, provider, refresh) as Promise<ModelListResult>
   },

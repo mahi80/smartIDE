@@ -16,18 +16,34 @@ import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { IPC } from '../shared/ipc'
 import type {
+  CloudCloneResult,
+  CloudProvider,
   EditorSnapshot,
+  GitStatusInfo,
   Mode,
   ModelListResult,
   OpenedFile,
   ProjectEntry,
   ProjectTree,
   Provider,
+  PullRequestResult,
   PythonResult,
   SaveResult,
   SavedFile
 } from '../shared/types'
 import { AgentRunner } from './agent'
+import { cloneCloudRepo, listCloudRepos } from './cloud'
+import {
+  gitCheckout,
+  gitCommit,
+  gitCreateBranch,
+  gitCreatePullRequest,
+  gitMerge,
+  gitPull,
+  gitPush,
+  gitRebase,
+  gitStatus
+} from './git'
 import { listAnthropicModels } from './models'
 import { ensurePrep } from './prep'
 import { PythonKernel } from './python'
@@ -38,6 +54,8 @@ import {
   resolveModel,
   resolveProvider,
   saveApiKey,
+  saveGithubToken,
+  saveGitlabToken,
   saveGroqKey,
   saveModel,
   saveProvider
@@ -565,6 +583,99 @@ function registerIpc(): void {
         }
       }
     }
+  )
+
+  const saveCloudToken = (
+    key: unknown,
+    save: (value: string) => ReturnType<typeof getSettingsStatus>
+  ): SaveResult => {
+    try {
+      return { ok: true, status: save(String(key ?? '')) }
+    } catch (error) {
+      return {
+        ok: false,
+        status: getSettingsStatus(),
+        error: error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+
+  ipcMain.handle(IPC.settingsSaveGithubToken, (_event, key: unknown) =>
+    saveCloudToken(key, saveGithubToken)
+  )
+
+  ipcMain.handle(IPC.settingsSaveGitlabToken, (_event, key: unknown) =>
+    saveCloudToken(key, saveGitlabToken)
+  )
+
+  ipcMain.handle(IPC.cloudRepos, (_event, provider: unknown, search: unknown) => {
+    if (provider !== 'github' && provider !== 'gitlab') {
+      throw new Error('Unknown repository host.')
+    }
+    return listCloudRepos(provider as CloudProvider, String(search ?? ''))
+  })
+
+  ipcMain.handle(
+    IPC.cloudClone,
+    (_event, provider: unknown, repoUrl: unknown, parentDir: unknown): Promise<CloudCloneResult> => {
+      if (provider !== 'github' && provider !== 'gitlab') {
+        throw new Error('Unknown repository host.')
+      }
+      return cloneCloudRepo(provider as CloudProvider, String(repoUrl ?? ''), String(parentDir ?? ''))
+    }
+  )
+
+  ipcMain.handle(IPC.cloudPickDir, async (): Promise<string | null> => {
+    const parent = dialogParent()
+    if (!parent) return null
+    const picked = await dialog.showOpenDialog(parent, {
+      title: 'Choose where to clone',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (picked.canceled) return null
+    return picked.filePaths[0] ?? null
+  })
+
+  ipcMain.handle(IPC.cloudDefaultDir, () => app.getPath('documents'))
+
+  ipcMain.handle(IPC.cloudOpenUrl, async (_event, url: unknown) => {
+    const value = String(url ?? '')
+    if (!/^https:\/\//i.test(value)) throw new Error('Only https links can be opened.')
+    await shell.openExternal(value)
+  })
+
+  ipcMain.handle(IPC.gitStatus, (_event, root: unknown): Promise<GitStatusInfo> =>
+    gitStatus(String(root ?? ''))
+  )
+
+  ipcMain.handle(IPC.gitCommit, (_event, root: unknown, message: unknown) =>
+    gitCommit(String(root ?? ''), String(message ?? ''))
+  )
+
+  ipcMain.handle(IPC.gitPush, (_event, root: unknown) => gitPush(String(root ?? '')))
+
+  ipcMain.handle(IPC.gitPull, (_event, root: unknown) => gitPull(String(root ?? '')))
+
+  ipcMain.handle(IPC.gitCreateBranch, (_event, root: unknown, name: unknown) =>
+    gitCreateBranch(String(root ?? ''), String(name ?? ''))
+  )
+
+  ipcMain.handle(IPC.gitCheckout, (_event, root: unknown, name: unknown) =>
+    gitCheckout(String(root ?? ''), String(name ?? ''))
+  )
+
+  ipcMain.handle(IPC.gitMerge, (_event, root: unknown, branch: unknown) =>
+    gitMerge(String(root ?? ''), String(branch ?? ''))
+  )
+
+  ipcMain.handle(IPC.gitRebase, (_event, root: unknown, branch: unknown) =>
+    gitRebase(String(root ?? ''), String(branch ?? ''))
+  )
+
+  ipcMain.handle(
+    IPC.gitCreatePr,
+    (_event, root: unknown, title: unknown, base: unknown): Promise<PullRequestResult> =>
+      gitCreatePullRequest(String(root ?? ''), String(title ?? ''), String(base ?? ''))
   )
 
   ipcMain.handle(

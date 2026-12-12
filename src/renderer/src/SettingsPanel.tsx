@@ -20,6 +20,18 @@ const GROQ_HINTS: Record<SettingsStatus['groqKeySource'], string> = {
   none: 'Optional. Local Whisper runs first; Groq transcribes only if the local model fails.'
 }
 
+const GITHUB_HINTS: Record<SettingsStatus['githubTokenSource'], string> = {
+  env: 'Using GITHUB_TOKEN from the environment. It overrides any saved token.',
+  stored: 'A GitHub token is saved and encrypted for this Windows user.',
+  none: 'Optional. Needed to browse and clone private repos, push, and open pull requests.'
+}
+
+const GITLAB_HINTS: Record<SettingsStatus['gitlabTokenSource'], string> = {
+  env: 'Using GITLAB_TOKEN from the environment. It overrides any saved token.',
+  stored: 'A GitLab token is saved and encrypted for this Windows user.',
+  none: 'Optional. Needed to browse and clone private projects, push, and open merge requests.'
+}
+
 const PROVIDER_HINTS: Record<Provider, string> = {
   anthropic: 'Claude models are read from your Anthropic key. The key stays encrypted on this PC.',
   qoder:
@@ -29,6 +41,8 @@ const PROVIDER_HINTS: Record<Provider, string> = {
 export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElement {
   const [keyDraft, setKeyDraft] = useState('')
   const [groqDraft, setGroqDraft] = useState('')
+  const [githubDraft, setGithubDraft] = useState('')
+  const [gitlabDraft, setGitlabDraft] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [provider, setProvider] = useState<Provider>('anthropic')
@@ -95,6 +109,40 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setMessage('Groq fallback key encrypted and saved.')
     } else {
       setMessage(result.error ?? 'Could not save the Groq key.')
+    }
+  }
+
+  const saveGithub = async (): Promise<void> => {
+    if (!githubDraft.trim()) {
+      setMessage('Paste a GitHub token first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveGithubToken(githubDraft)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setGithubDraft('')
+      setMessage('GitHub token encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the GitHub token.')
+    }
+  }
+
+  const saveGitlab = async (): Promise<void> => {
+    if (!gitlabDraft.trim()) {
+      setMessage('Paste a GitLab token first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveGitlabToken(gitlabDraft)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setGitlabDraft('')
+      setMessage('GitLab token encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the GitLab token.')
     }
   }
 
@@ -232,6 +280,47 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         <button className="ghost wide" onClick={saveGroq} disabled={saving}>
           Save Groq key
         </button>
+
+        <label className="field">
+          <span>GitHub token — repos, push and pull requests</span>
+          <input
+            type="password"
+            value={githubDraft}
+            onChange={(event) => setGithubDraft(event.target.value)}
+            placeholder={
+              status && status.githubTokenSource !== 'none'
+                ? 'Paste a new token to replace the saved one'
+                : 'ghp_… or github_pat_…'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">{status ? GITHUB_HINTS[status.githubTokenSource] : 'Checking…'}</p>
+        <button className="ghost wide" onClick={saveGithub} disabled={saving}>
+          Save GitHub token
+        </button>
+
+        <label className="field">
+          <span>GitLab token — projects, push and merge requests</span>
+          <input
+            type="password"
+            value={gitlabDraft}
+            onChange={(event) => setGitlabDraft(event.target.value)}
+            placeholder={
+              status && status.gitlabTokenSource !== 'none'
+                ? 'Paste a new token to replace the saved one'
+                : 'glpat-…'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">{status ? GITLAB_HINTS[status.gitlabTokenSource] : 'Checking…'}</p>
+        <button className="ghost wide" onClick={saveGitlab} disabled={saving}>
+          Save GitLab token
+        </button>
+
         <button
           className="ghost wide"
           onClick={() => void window.smartide.restartPython()}

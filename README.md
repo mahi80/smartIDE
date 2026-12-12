@@ -25,6 +25,13 @@
 - Install Python packages from a console cell with `!pip install <pkg>`; they land in the interpreter the kernel runs. The editor autocompletes imports and module members, and shows AI suggestions you accept with `Tab`.
 - The overlay starts listening on launch; the mic button pauses/resumes. Every transcript line has **×** to hide it and **R** restores hidden lines.
 
+## Git, GitHub and GitLab
+
+- **Clone**: click **Clone** in the IDE header, choose GitHub or GitLab, pick from your repositories (or paste `owner/repo` or an https URL), choose a folder, and Clone. Public repositories clone without a token.
+- **Git panel**: click **Git** for the change list, commit (stages everything), push/pull, switch or create branches, merge or rebase, and open a pull request (GitHub) or merge request (GitLab).
+- **Tokens**: add a GitHub PAT (contents read/write plus pull requests read/write) or a GitLab PAT in **Settings**. Tokens are encrypted with Windows DPAPI and passed to git through a temporary config header — never stored in remotes or URLs.
+- Token-based API actions cover `github.com` and `gitlab.com` remotes. Git for Windows must be on `PATH` for clone and networking.
+
 ## Build from source
 
 ```bash

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { EditorSnapshot, Mode, ProjectEntry, ProjectTree } from '../../shared/types'
+import { CloneDialog } from './CloneDialog'
 import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
+import { GitPanel } from './GitPanel'
 
 function cleanError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
@@ -22,6 +24,8 @@ export function IdeApp(): ReactElement {
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [sideOpen, setSideOpen] = useState(true)
+  const [cloneOpen, setCloneOpen] = useState(false)
+  const [gitOpen, setGitOpen] = useState<string | null>(null)
   const loadNonceRef = useRef(0)
   const readCodeRef = useRef<(() => EditorRead) | null>(null)
   const contextRef = useRef<(() => EditorSnapshot | null) | null>(null)
@@ -141,25 +145,30 @@ export function IdeApp(): ReactElement {
     persist(next)
   }
 
+  const addProjectTree = (tree: ProjectTree, note: string): void => {
+    if (projects.some((entry) => entry.root === tree.root)) {
+      setCollapsedProjects((previous) => {
+        const next = new Set(previous)
+        next.delete(tree.root)
+        return next
+      })
+      setNotice(`${tree.name} is already open.`)
+      return
+    }
+    const next = [...projects, tree]
+    setProjects(next)
+    persist(next)
+    setNotice(note)
+  }
+
   const openFolder = async (): Promise<void> => {
     if (busy) return
     setBusy(true)
     try {
       const tree = await window.smartide.openFolder()
       if (!tree) return
-      if (projects.some((entry) => entry.root === tree.root)) {
-        setCollapsedProjects((previous) => {
-          const next = new Set(previous)
-          next.delete(tree.root)
-          return next
-        })
-        setNotice(`${tree.name} is already open.`)
-        return
-      }
-      const next = [...projects, tree]
-      setProjects(next)
-      persist(next)
-      setNotice(
+      addProjectTree(
+        tree,
         tree.entries.length >= 3000
           ? `${tree.name} opened (list truncated at 3000 entries).`
           : `${tree.name} opened.`
@@ -169,6 +178,37 @@ export function IdeApp(): ReactElement {
     } finally {
       setBusy(false)
     }
+  }
+
+  const handleCloned = async (path: string, name: string): Promise<void> => {
+    setCloneOpen(false)
+    setBusy(true)
+    try {
+      const tree = await window.smartide.scanProject(path)
+      if (!tree) {
+        setNotice(`Cloned ${name}, but the folder could not be scanned.`)
+        return
+      }
+      addProjectTree(tree, `${tree.name} cloned and opened.`)
+    } catch (error) {
+      setNotice(`Cloned ${name}, but opening it failed: ${cleanError(error)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const gitRootForEditor = (): string | null => {
+    const current = editor.path
+    if (current) {
+      const match = projects.find(
+        (tree) =>
+          current === tree.root ||
+          current.startsWith(`${tree.root}\\`) ||
+          current.startsWith(`${tree.root}/`)
+      )
+      if (match) return match.root
+    }
+    return projects[0]?.root ?? null
   }
 
   const askAssistant = (askMode: Mode): void => {
@@ -236,6 +276,20 @@ export function IdeApp(): ReactElement {
         <div className="ide-actions">
           <button onClick={() => void openFolder()} disabled={busy} title="Add another project folder">
             Add Project
+          </button>
+          <button
+            onClick={() => setCloneOpen(true)}
+            disabled={busy}
+            title="Clone a GitHub or GitLab repository"
+          >
+            Clone
+          </button>
+          <button
+            onClick={() => setGitOpen(gitRootForEditor())}
+            disabled={busy || projects.length === 0}
+            title="Branches, commits, push, pull, merge, rebase and pull requests"
+          >
+            Git
           </button>
           <button onClick={() => void window.smartide.restartPython()} title="Restart the Python kernel">
             Restart Kernel
@@ -370,7 +424,7 @@ export function IdeApp(): ReactElement {
       <footer className="ide-foot">
         <span>
           {notice ??
-            'Ctrl+Enter runs · !pip install <pkg> in a cell · Tab accepts AI completion · Ctrl+S saves'}
+            'Ctrl+Enter runs · Git panel: commit, branches, merge/rebase, push, PR · Tab accepts AI completion'}
         </span>
         <span>
           {projects.length
@@ -381,6 +435,20 @@ export function IdeApp(): ReactElement {
             : 'No folder'}
         </span>
       </footer>
+
+      {cloneOpen && (
+        <CloneDialog
+          onClose={() => setCloneOpen(false)}
+          onCloned={(path, name) => void handleCloned(path, name)}
+        />
+      )}
+      {gitOpen && (
+        <GitPanel
+          projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
+          initialRoot={gitOpen}
+          onClose={() => setGitOpen(null)}
+        />
+      )}
     </div>
   )
 }

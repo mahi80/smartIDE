@@ -9,6 +9,8 @@ const DEFAULT_QODER_MODEL = 'Auto'
 interface StoredSettings {
   apiKeyEnc?: string
   groqKeyEnc?: string
+  githubTokenEnc?: string
+  gitlabTokenEnc?: string
   provider?: Provider
   model?: string
   qoderModel?: string
@@ -83,18 +85,67 @@ export function resolveGroqKey(): string | null {
   }
 }
 
+function resolveGitToken(envNames: string[], stored: string | undefined): string | null {
+  for (const name of envNames) {
+    const value = process.env[name]?.trim()
+    if (value) return value
+  }
+  if (!stored) return null
+  try {
+    return safeStorage.decryptString(Buffer.from(stored, 'base64'))
+  } catch {
+    return null
+  }
+}
+
+export function resolveGithubToken(): string | null {
+  return resolveGitToken(['GITHUB_TOKEN', 'GH_TOKEN'], readSettings().githubTokenEnc)
+}
+
+export function resolveGitlabToken(): string | null {
+  return resolveGitToken(['GITLAB_TOKEN', 'GL_TOKEN'], readSettings().gitlabTokenEnc)
+}
+
+function saveGitToken(field: 'githubTokenEnc' | 'gitlabTokenEnc', key: string): SettingsStatus {
+  const trimmed = key.trim()
+  if (trimmed.length < 10) {
+    throw new Error('That token looks too short.')
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Encrypted credential storage is unavailable on this system.')
+  }
+  const settings = readSettings()
+  settings[field] = safeStorage.encryptString(trimmed).toString('base64')
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveGithubToken(token: string): SettingsStatus {
+  return saveGitToken('githubTokenEnc', token)
+}
+
+export function saveGitlabToken(token: string): SettingsStatus {
+  return saveGitToken('gitlabTokenEnc', token)
+}
+
 export function getSettingsStatus(): SettingsStatus {
+  const hasGithubEnv = Boolean(process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim())
+  const hasGitlabEnv = Boolean(process.env.GITLAB_TOKEN?.trim() || process.env.GL_TOKEN?.trim())
   const hasEnv = Boolean(process.env.ANTHROPIC_API_KEY?.trim())
   const hasStored = Boolean(readSettings().apiKeyEnc)
   const groqEnv = Boolean(process.env.GROQ_API_KEY?.trim())
   const groqStored = Boolean(readSettings().groqKeyEnc)
+  const githubStored = Boolean(readSettings().githubTokenEnc)
+  const gitlabStored = Boolean(readSettings().gitlabTokenEnc)
   return {
     hasKey: hasEnv || hasStored,
     keySource: hasEnv ? 'env' : hasStored ? 'stored' : 'none',
     provider: resolveProvider(),
     model: resolveModel(),
     qoderModel: resolveQoderModel(),
-    groqKeySource: groqEnv ? 'env' : groqStored ? 'stored' : 'none'
+    groqKeySource: groqEnv ? 'env' : groqStored ? 'stored' : 'none',
+    githubTokenSource: hasGithubEnv ? 'env' : githubStored ? 'stored' : 'none',
+    gitlabTokenSource: hasGitlabEnv ? 'env' : gitlabStored ? 'stored' : 'none'
   }
 }
 

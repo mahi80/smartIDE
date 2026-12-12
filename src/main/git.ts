@@ -1,0 +1,310 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import type {
+  CloudProvider,
+  GitActionResult,
+  GitChange,
+  GitStatusInfo,
+  PullRequestResult
+} from '../shared/types'
+import { createPullRequest, gitAuthEnv } from './cloud'
+
+const execFileAsync = promisify(execFile)
+const READ_TIMEOUT_MS = 20_000
+const NETWORK_TIMEOUT_MS = 300_000
+
+interface ParsedRemote {
+  host: CloudProvider | null
+  hostName: string
+  owner: string
+  repo: string
+  url: string
+}
+
+function parseRemote(url: string | null): ParsedRemote | null {
+  if (!url) return null
+  const trimmed = url.trim()
+  let host = ''
+  let path = ''
+  const https = /^https?:\/\/([^/]+)\/(.+)$/i.exec(trimmed)
+  if (https) {
+    host = https[1]
+    path = https[2]
+  } else {
+    const scp = /^(?:ssh:\/\/)?(?:[^@/]+@)?([^/:]+)[:/](.+)$/i.exec(trimmed)
+    if (!scp) return null
+    host = scp[1]
+    path = scp[2]
+  }
+  host = host.toLowerCase()
+  path = path.replace(/^\/+/, '').replace(/\.git$/, '').replace(/\/+$/, '')
+  const parts = path.split('/').filter(Boolean)
+  if (parts.length < 2) return null
+  const hostProvider: CloudProvider | null =
+    host === 'github.com' ? 'github' : host === 'gitlab.com' ? 'gitlab' : null
+  return {
+    host: hostProvider,
+    owner: parts.slice(0, -1).join('/'),
+    repo: parts[parts.length - 1],
+    hostName: host,
+    url: trimmed
+  }
+}
+
+function describe(error: unknown): string {
+  const stderr = (error as { stderr?: unknown })?.stderr
+  const text = typeof stderr === 'string' ? stderr : error instanceof Error ? error.message : ''
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  return (lines.slice(-4).join(' ') || 'git failed.').slice(0, 400)
+}
+
+async function git(
+  root: string,
+  args: string[],
+  timeout = READ_TIMEOUT_MS,
+  env?: NodeJS.ProcessEnv
+): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd: root,
+    env: env ?? { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    windowsHide: true,
+    timeout,
+    maxBuffer: 16 * 1024 * 1024
+  })
+  return stdout
+}
+
+const NOT_A_REPO: GitStatusInfo = {
+  isRepo: false,
+  branch: '',
+  remote: null,
+  host: null,
+  owner: null,
+  repo: null,
+  changes: [],
+  ahead: 0,
+  behind: 0,
+  branches: []
+}
+
+function changeKind(xy: string): string {
+  if (xy.includes('U')) return 'conflict'
+  const letter = xy[1] !== '.' ? xy[1] : xy[0]
+  switch (letter) {
+    case 'A':
+      return 'added'
+    case 'M':
+      return 'modified'
+    case 'D':
+      return 'deleted'
+    case 'R':
+      return 'renamed'
+    case 'C':
+      return 'copied'
+    case 'T':
+      return 'typechange'
+    default:
+      return letter && letter !== '.' ? letter : 'changed'
+  }
+}
+
+function parseStatus(out: string): Pick<GitStatusInfo, 'branch' | 'ahead' | 'behind' | 'changes'> {
+  let branch = ''
+  let ahead = 0
+  let behind = 0
+  const changes: GitChange[] = []
+  for (const line of out.split('\n')) {
+    if (!line) continue
+    if (line.startsWith('# branch.head ')) {
+      const value = line.slice('# branch.head '.length).trim()
+      branch = value === '(detached)' ? 'detached HEAD' : value
+      continue
+    }
+    if (line.startsWith('# branch.ab ')) {
+      const match = /\+(\d+) -(\d+)/.exec(line)
+      if (match) {
+        ahead = Number(match[1])
+        behind = Number(match[2])
+      }
+      continue
+    }
+    if (line.startsWith('1 ') || line.startsWith('2 ') || line.startsWith('u ')) {
+      const [metaPart] = line.split('\t')
+      const tokens = metaPart.split(' ')
+      const xy = tokens[1] ?? '..'
+      const width = line.startsWith('1 ') ? 8 : line.startsWith('2 ') ? 9 : 11
+      const path = tokens.slice(width).join(' ').trim()
+      changes.push({
+        path: path.trim(),
+        status: line.startsWith('u ') ? 'conflict' : changeKind(xy),
+        staged: xy[0] !== '.' && xy[0] !== '?'
+      })
+      continue
+    }
+    if (line.startsWith('? ')) {
+      changes.push({ path: line.slice(2).trim(), status: 'new', staged: false })
+    }
+  }
+  return { branch, ahead, behind, changes: changes.slice(0, 500) }
+}
+
+export async function gitStatus(root: string): Promise<GitStatusInfo> {
+  try {
+    await git(root, ['rev-parse', '--is-inside-work-tree'])
+  } catch {
+    return { ...NOT_A_REPO, changes: [], branches: [] }
+  }
+  const [statusOut, branchOut, remoteOut] = await Promise.all([
+    git(root, ['-c', 'core.quotepath=false', 'status', '--porcelain=v2', '--branch']),
+    git(root, ['branch', '--format=%(refname:short)']).catch(() => ''),
+    git(root, ['remote', 'get-url', 'origin']).catch(() => '')
+  ])
+  const parsed = parseStatus(statusOut)
+  const remote = parseRemote(remoteOut.trim() || null)
+  return {
+    isRepo: true,
+    branch: parsed.branch,
+    ahead: parsed.ahead,
+    behind: parsed.behind,
+    changes: parsed.changes,
+    branches: branchOut
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean),
+    remote: remoteOut.trim() || null,
+    host: remote?.host ?? null,
+    owner: remote?.owner ?? null,
+    repo: remote?.repo ?? null
+  }
+}
+
+async function remoteInfo(root: string): Promise<ParsedRemote> {
+  const url = (await git(root, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
+  const remote = parseRemote(url || null)
+  if (!remote) throw new Error('This repository has no usable origin remote.')
+  return remote
+}
+
+function safeBranch(name: string): string {
+  const trimmed = name.trim()
+  if (
+    !trimmed ||
+    trimmed.length > 120 ||
+    !/^[A-Za-z0-9._/-]+$/.test(trimmed) ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/') ||
+    trimmed.includes('..')
+  ) {
+    throw new Error('Use a valid branch name (letters, digits, . _ / -).')
+  }
+  return trimmed
+}
+
+export async function gitCommit(root: string, message: string): Promise<GitActionResult> {
+  const text = message.trim()
+  if (!text) throw new Error('Write a commit message first.')
+  try {
+    await git(root, ['add', '-A'], READ_TIMEOUT_MS)
+    await git(root, ['commit', '-m', text], READ_TIMEOUT_MS)
+  } catch (error) {
+    throw new Error(describe(error))
+  }
+  return { ok: true, message: 'Committed all changes.' }
+}
+
+export async function gitPush(root: string): Promise<GitActionResult> {
+  const remote = await remoteInfo(root)
+  try {
+    await git(root, ['push', '-u', 'origin', 'HEAD'], NETWORK_TIMEOUT_MS, gitAuthEnv(remote.hostName))
+  } catch (error) {
+    throw new Error(describe(error))
+  }
+  return { ok: true, message: 'Pushed the current branch to origin.' }
+}
+
+export async function gitPull(root: string): Promise<GitActionResult> {
+  const remote = await remoteInfo(root)
+  try {
+    await git(root, ['pull', '--ff-only'], NETWORK_TIMEOUT_MS, gitAuthEnv(remote.hostName))
+  } catch (error) {
+    throw new Error(describe(error))
+  }
+  return { ok: true, message: 'Pulled the latest commits.' }
+}
+
+export async function gitCreateBranch(root: string, name: string): Promise<GitActionResult> {
+  const branch = safeBranch(name)
+  try {
+    await git(root, ['checkout', '-b', branch], READ_TIMEOUT_MS)
+  } catch (error) {
+    throw new Error(describe(error))
+  }
+  return { ok: true, message: `Switched to new branch ${branch}.` }
+}
+
+export async function gitCheckout(root: string, name: string): Promise<GitActionResult> {
+  const branch = safeBranch(name)
+  try {
+    await git(root, ['checkout', branch], READ_TIMEOUT_MS)
+  } catch (error) {
+    throw new Error(describe(error))
+  }
+  return { ok: true, message: `Switched to ${branch}.` }
+}
+
+export async function gitMerge(root: string, branch: string): Promise<GitActionResult> {
+  const target = safeBranch(branch)
+  try {
+    await git(root, ['merge', '--no-edit', target], NETWORK_TIMEOUT_MS)
+  } catch (error) {
+    const detail = describe(error)
+    throw new Error(
+      /conflict/i.test(detail)
+        ? `Merge stopped with conflicts. Resolve them, then commit. ${detail}`
+        : detail
+    )
+  }
+  return { ok: true, message: `Merged ${target}.` }
+}
+
+export async function gitRebase(root: string, branch: string): Promise<GitActionResult> {
+  const target = safeBranch(branch)
+  try {
+    await git(root, ['rebase', target], NETWORK_TIMEOUT_MS)
+  } catch (error) {
+    const detail = describe(error)
+    throw new Error(
+      /conflict/i.test(detail)
+        ? `Rebase stopped with conflicts. Resolve them, then run git rebase --continue. ${detail}`
+        : detail
+    )
+  }
+  return { ok: true, message: `Rebased onto ${target}.` }
+}
+
+export async function gitCreatePullRequest(
+  root: string,
+  title: string,
+  base: string
+): Promise<PullRequestResult> {
+  if (!title.trim()) return { ok: false, error: 'Give the change a title first.' }
+  const status = await gitStatus(root)
+  if (!status.isRepo) return { ok: false, error: 'This folder is not a Git repository.' }
+  if (!status.host || !status.owner || !status.repo) {
+    return { ok: false, error: 'Set origin to a GitHub or GitLab repository first.' }
+  }
+  if (!status.branch || status.branch === 'detached HEAD') {
+    return { ok: false, error: 'Check out a branch before opening a pull request.' }
+  }
+  return createPullRequest(
+    { host: status.host, owner: status.owner, repo: status.repo },
+    status.branch,
+    base.trim() || 'main',
+    title.trim(),
+    ''
+  )
+}
