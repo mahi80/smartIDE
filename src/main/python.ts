@@ -6,10 +6,17 @@ import { app } from 'electron'
 import type { PythonResult } from '../shared/types'
 
 const TIMEOUT_MS = 60_000
+const PIP_TIMEOUT_MS = 300_000
+const PIP_COMMAND = /^\s*(?:[!%]\s*)(?:pip3?\b|python3?\s+-m\s+pip\b|py(?:\s+-\S+)?\s+-m\s+pip\b)/m
 
 interface Pending {
   resolve: (result: PythonResult) => void
   reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
+
+interface PendingCompletion {
+  resolve: (items: string[]) => void
   timer: NodeJS.Timeout
 }
 
@@ -18,6 +25,7 @@ export class PythonKernel {
   private rl: Interface | null = null
   private starting: Promise<void> | null = null
   private pending = new Map<number, Pending>()
+  private completions = new Map<number, PendingCompletion>()
   private nextId = 1
   private lastError = ''
 
@@ -27,13 +35,15 @@ export class PythonKernel {
     if (!proc) throw new Error('Python kernel is not running.')
 
     const id = this.nextId++
+    const timeoutMs = PIP_COMMAND.test(code) ? PIP_TIMEOUT_MS : TIMEOUT_MS
     return new Promise<PythonResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        const reason = 'Python cell timed out after 60 seconds; the kernel restarted.'
+        const seconds = Math.round(timeoutMs / 1000)
+        const reason = `Python cell timed out after ${seconds} seconds; the kernel restarted.`
         this.stop(reason)
         reject(new Error(reason))
-      }, TIMEOUT_MS)
+      }, timeoutMs)
 
       this.pending.set(id, { resolve, reject, timer })
       proc.stdin?.write(`${JSON.stringify({ id, code })}\n`, (error) => {
@@ -42,6 +52,28 @@ export class PythonKernel {
         clearTimeout(timer)
         reject(error)
       })
+    })
+  }
+
+  async complete(expr: string): Promise<string[]> {
+    if (!expr.trim()) return []
+    try {
+      await this.ensureStarted()
+    } catch {
+      return []
+    }
+    const proc = this.proc
+    if (!proc) return []
+
+    const id = this.nextId++
+    return new Promise<string[]>((resolve) => {
+      const timer = setTimeout(() => {
+        this.completions.delete(id)
+        resolve([])
+      }, 4000)
+
+      this.completions.set(id, { resolve, timer })
+      proc.stdin?.write(`${JSON.stringify({ type: 'complete', id, expr })}\n`, () => undefined)
     })
   }
 
@@ -121,7 +153,9 @@ export class PythonKernel {
 
   private handleLine(line: string): void {
     let message: {
+      type?: unknown
       id?: unknown
+      items?: unknown
       ok?: unknown
       stdout?: unknown
       stderr?: unknown
@@ -134,6 +168,20 @@ export class PythonKernel {
     }
 
     if (typeof message.id !== 'number') return
+
+    if (message.type === 'complete') {
+      const pending = this.completions.get(message.id)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      this.completions.delete(message.id)
+      pending.resolve(
+        Array.isArray(message.items)
+          ? message.items.filter((item): item is string => typeof item === 'string')
+          : []
+      )
+      return
+    }
+
     const pending = this.pending.get(message.id)
     if (!pending) return
 
@@ -164,6 +212,11 @@ export class PythonKernel {
       pending.reject(new Error(reason))
     }
     this.pending.clear()
+    for (const pending of this.completions.values()) {
+      clearTimeout(pending.timer)
+      pending.resolve([])
+    }
+    this.completions.clear()
   }
 }
 

@@ -3,6 +3,9 @@ import builtins
 import contextlib
 import io
 import json
+import re
+import shlex
+import subprocess
 import sys
 import traceback
 
@@ -10,6 +13,9 @@ protocol_in = sys.stdin
 sys.stdin = io.StringIO("")
 
 _namespace = {"__name__": "__main__"}
+
+_IDENTIFIER_CHAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_PIP_LAUNCHERS = ("pip", "pip3")
 
 
 def _no_input(*_args, **_kwargs):
@@ -53,6 +59,97 @@ def _execute(code):
     return ok, out.getvalue(), err.getvalue(), _collect_images()
 
 
+def _command_line(code):
+    stripped = code.strip()
+    if not stripped:
+        return None
+    if stripped.startswith("!"):
+        return stripped[1:].strip()
+    if stripped == "%pip" or stripped.startswith("%pip "):
+        return "pip " + stripped[len("%pip"):].strip()
+    if stripped.startswith("%"):
+        raise ValueError("Only %pip is supported as a magic command, e.g. %pip install requests.")
+    return None
+
+
+def _pip_argv(command):
+    try:
+        parts = shlex.split(command)
+    except ValueError as exc:
+        raise ValueError(f"Could not parse the command: {exc}") from exc
+    if not parts:
+        raise ValueError("Empty command after '!'.")
+    head = parts[0].lower()
+    if head in _PIP_LAUNCHERS:
+        return [sys.executable, "-m", "pip", *parts[1:]]
+    if head in ("python", "python3", "py") and len(parts) >= 3 and parts[1] == "-m" and parts[2].lower() == "pip":
+        return [sys.executable, "-m", "pip", *parts[3:]]
+    raise ValueError(
+        "SmartIDE cells only run pip here, e.g. !pip install requests "
+        "(anything else goes in normal Python code)."
+    )
+
+
+def _run_command(command):
+    out = io.StringIO()
+    err = io.StringIO()
+    try:
+        argv = _pip_argv(command)
+    except ValueError as exc:
+        err.write(f"{exc}\n")
+        return False, "", err.getvalue(), []
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=280,
+        )
+        out.write(completed.stdout or "")
+        err.write(completed.stderr or "")
+        return completed.returncode == 0, out.getvalue(), err.getvalue(), []
+    except subprocess.TimeoutExpired:
+        err.write("pip timed out after 280 seconds.\n")
+    except Exception:
+        traceback.print_exc(file=err)
+    return False, out.getvalue(), err.getvalue(), []
+
+
+def _complete(expr):
+    expr = str(expr or "").strip()
+    if not expr or not _IDENTIFIER_CHAIN.match(expr):
+        return []
+    try:
+        value = eval(expr, _namespace)  # noqa: S307 — the user's own kernel namespace
+    except Exception:
+        value = _resolve_import(expr)
+        if value is None:
+            return []
+    try:
+        names = dir(value)
+    except Exception:
+        return []
+    return [name for name in names if not name.startswith("_")][:400]
+
+
+def _resolve_import(expr):
+    import importlib
+
+    parts = expr.split(".")
+    try:
+        value = importlib.import_module(parts[0])
+    except Exception:
+        return None
+    for part in parts[1:]:
+        try:
+            value = getattr(value, part)
+        except Exception:
+            return None
+    return value
+
+
 for raw in protocol_in:
     raw = raw.strip()
     if not raw:
@@ -63,7 +160,29 @@ for raw in protocol_in:
         continue
     if request.get("type") == "shutdown":
         break
-    ok, out, err, images = _execute(str(request.get("code", "")))
+    if request.get("type") == "complete":
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "type": "complete",
+                    "id": request.get("id"),
+                    "items": _complete(request.get("expr")),
+                }
+            )
+            + "\n"
+        )
+        sys.stdout.flush()
+        continue
+    code = str(request.get("code", ""))
+    try:
+        command = _command_line(code)
+    except ValueError as exc:
+        ok, out, err, images = False, "", f"{exc}\n", []
+    else:
+        if command is None:
+            ok, out, err, images = _execute(code)
+        else:
+            ok, out, err, images = _run_command(command)
     sys.stdout.write(
         json.dumps(
             {

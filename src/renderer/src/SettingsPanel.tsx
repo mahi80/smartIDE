@@ -240,8 +240,9 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           Restart Python kernel
         </button>
         <p className="hint">
-          The IDE's Run button executes code in a persistent local Python process with your Windows
-          user privileges.
+          The IDE runs code in a persistent local Python process with your Windows user privileges.
+          Install packages from a cell with <code>!pip install &lt;pkg&gt;</code>; they land in the
+          same interpreter the kernel uses.
         </p>
 
         {message && <p className="hint">{message}</p>}

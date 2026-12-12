@@ -11,6 +11,7 @@ import {
   session,
   shell
 } from 'electron'
+import Anthropic from '@anthropic-ai/sdk'
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { IPC } from '../shared/ipc'
@@ -33,6 +34,9 @@ import { PythonKernel } from './python'
 import { listQoderModels } from './qoder'
 import {
   getSettingsStatus,
+  resolveApiKey,
+  resolveModel,
+  resolveProvider,
   saveApiKey,
   saveGroqKey,
   saveModel,
@@ -415,6 +419,33 @@ function registerIpc(): void {
     pythonKernel.restart()
   })
 
+  ipcMain.handle(IPC.pythonComplete, (_event, expr: unknown) =>
+    pythonKernel.complete(String(expr ?? ''))
+  )
+
+  ipcMain.handle(IPC.aiComplete, async (_event, prefix: unknown): Promise<string> => {
+    if (resolveProvider() !== 'anthropic') return ''
+    const apiKey = resolveApiKey()
+    if (!apiKey) return ''
+    const code = String(prefix ?? '').slice(-6000)
+    if (!code.trim()) return ''
+    try {
+      const client = new Anthropic({ apiKey })
+      const response = await client.messages.create({
+        model: resolveModel(),
+        max_tokens: 90,
+        system: AI_COMPLETE_PROMPT,
+        messages: [{ role: 'user', content: `Code before the cursor:\n\n${code}` }]
+      })
+      const raw = response.content
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('')
+      return cleanCompletion(raw)
+    } catch {
+      return ''
+    }
+  })
+
   ipcMain.handle(IPC.transcriptLoad, () => loadTranscript())
 
   ipcMain.handle(IPC.transcriptAppend, (_event, input: unknown) => {
@@ -653,4 +684,15 @@ async function scanProject(root: string): Promise<ProjectTree> {
 
 function isMode(value: unknown): value is Mode {
   return value === 'plan' || value === 'solve' || value === 'explain'
+}
+
+const AI_COMPLETE_PROMPT = `You are an inline autocomplete engine for Python inside a code editor.
+Continue the user's code exactly at the cursor. Return only the raw completion text: no markdown fences, no quotes, no explanation, and never repeat text that is already before the cursor. Keep it short — the rest of the current line, or one short following line when clearly useful. If there is no obviously useful continuation, return an empty string.`
+
+function cleanCompletion(raw: string): string {
+  let text = raw.replace(/^```[a-zA-Z]*\s*/, '').replace(/```\s*$/, '')
+  text = text.split('\n')[0].trimEnd()
+  if (!text || /^\s*$/.test(text)) return ''
+  if (text.length > 160) return ''
+  return text
 }

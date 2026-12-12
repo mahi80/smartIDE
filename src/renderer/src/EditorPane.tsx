@@ -3,9 +3,15 @@ import type { MutableRefObject, ReactElement } from 'react'
 import { basicSetup } from 'codemirror'
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
-import { python } from '@codemirror/lang-python'
+import {
+  completeFromList,
+  snippetCompletion,
+  type CompletionSource
+} from '@codemirror/autocomplete'
+import { python, pythonLanguage } from '@codemirror/lang-python'
 import { oneDark } from '@codemirror/theme-one-dark'
 import type { EditorSnapshot, PythonResult } from '../../shared/types'
+import { aiCompletion } from './aiComplete'
 
 export interface EditorStateInfo {
   name: string
@@ -32,6 +38,54 @@ interface EditorPaneProps {
   contextRef?: MutableRefObject<(() => EditorSnapshot | null) | null>
   replaceRef?: MutableRefObject<((find: string, replacement: string) => boolean) | null>
 }
+
+const kernelCompletions: CompletionSource = async (context) => {
+  const match = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\.?/)
+  if (!match || !match.text.includes('.')) return null
+  const dot = match.text.lastIndexOf('.')
+  const expr = match.text.slice(0, dot)
+  if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(expr)) return null
+  const items = await window.smartide.completePython(expr)
+  if (!items.length) return null
+  return {
+    from: match.from + dot + 1,
+    options: items.map((label) => ({ label, type: 'property' })),
+    validFor: /^[A-Za-z_][A-Za-z0-9_]*$/
+  }
+}
+
+const pythonSnippets = completeFromList([
+  snippetCompletion('async def ${name}(${params}):\n\t${}', {
+    label: 'async def',
+    detail: 'async function',
+    type: 'keyword'
+  }),
+  snippetCompletion('with ${expr} as ${name}:\n\t${}', {
+    label: 'with',
+    detail: 'context manager',
+    type: 'keyword'
+  }),
+  snippetCompletion('if __name__ == "__main__":\n\t${}', {
+    label: '__main__',
+    detail: 'script entry',
+    type: 'keyword'
+  }),
+  snippetCompletion('match ${}:\n\tcase ${}:\n\t\t${}', {
+    label: 'match',
+    detail: 'case block',
+    type: 'keyword'
+  }),
+  snippetCompletion('@dataclass\nclass ${name}:\n\t${}', {
+    label: 'dataclass',
+    detail: 'dataclass',
+    type: 'keyword'
+  })
+])
+
+const smartCompletion = [
+  pythonLanguage.data.of({ autocomplete: pythonSnippets }),
+  pythonLanguage.data.of({ autocomplete: kernelCompletions })
+]
 
 const theme = EditorView.theme(
   {
@@ -130,9 +184,13 @@ export function EditorPane({
           ]),
           basicSetup,
           python(),
+          smartCompletion,
+          aiCompletion(),
           oneDark,
           theme,
-          placeholder('# Write Python here. Ctrl+Enter runs the selection or the whole buffer.'),
+          placeholder(
+            '# Write Python here. Ctrl+Enter runs the buffer. !pip install <pkg> installs a package.'
+          ),
           EditorView.updateListener.of((update) => {
             if (update.docChanged && !loadingRef.current) setDirty(true)
             if (update.docChanged || update.selectionSet) {

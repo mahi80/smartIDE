@@ -32,6 +32,8 @@ export const IPC = {
   settingsListModels: 'settings:list-models',
   pythonRun: 'python:run',
   pythonRestart: 'python:restart',
+  pythonComplete: 'python:complete',
+  aiComplete: 'ai:complete',
   fileOpen: 'file:open',
   fileRead: 'file:read',
   fileSave: 'file:save',

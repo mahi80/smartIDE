@@ -147,6 +147,8 @@ export interface SmartIdeApi {
   copy(text: string): Promise<unknown>
   runPython(code: string): Promise<PythonResult>
   restartPython(): Promise<unknown>
+  completePython(expr: string): Promise<string[]>
+  aiComplete(prefix: string): Promise<string>
   openFile(): Promise<OpenedFile | null>
   readFile(path: string): Promise<OpenedFile | null>
   openFolder(): Promise<ProjectTree | null>

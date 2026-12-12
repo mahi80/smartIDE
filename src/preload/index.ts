@@ -53,6 +53,9 @@ contextBridge.exposeInMainWorld('smartide', {
   copy: (text: string) => ipcRenderer.invoke(IPC.clipboardWrite, text),
   runPython: (code: string) => ipcRenderer.invoke(IPC.pythonRun, code) as Promise<PythonResult>,
   restartPython: () => ipcRenderer.invoke(IPC.pythonRestart),
+  completePython: (expr: string) =>
+    ipcRenderer.invoke(IPC.pythonComplete, expr) as Promise<string[]>,
+  aiComplete: (prefix: string) => ipcRenderer.invoke(IPC.aiComplete, prefix) as Promise<string>,
   openFile: () => ipcRenderer.invoke(IPC.fileOpen) as Promise<OpenedFile | null>,
   readFile: (path: string) => ipcRenderer.invoke(IPC.fileRead, path) as Promise<OpenedFile | null>,
   openFolder: () => ipcRenderer.invoke(IPC.projectOpen) as Promise<ProjectTree | null>,

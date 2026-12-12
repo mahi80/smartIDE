@@ -542,6 +542,13 @@ button:disabled {
   font-size: 12px;
 }
 
+.cm-ai-ghost {
+  color: rgba(214, 219, 231, 0.38);
+  font-style: italic;
+  white-space: pre-wrap;
+  pointer-events: none;
+}
+
 .editor-output {
   flex: none;
   max-height: 38%;

@@ -368,7 +368,10 @@ export function IdeApp(): ReactElement {
       </div>
 
       <footer className="ide-foot">
-        <span>{notice ?? 'Python · Ctrl+Enter runs selection or buffer · Ctrl+S saves'}</span>
+        <span>
+          {notice ??
+            'Ctrl+Enter runs · !pip install <pkg> in a cell · Tab accepts AI completion · Ctrl+S saves'}
+        </span>
         <span>
           {projects.length
             ? `${projects.length} project${projects.length > 1 ? 's' : ''} · ${projects.reduce(

@@ -22,6 +22,7 @@
 
 - Open **Settings** in the overlay, paste an Anthropic API key (stored encrypted for your Windows user). An optional Groq key speeds up speech-to-text.
 - Edit `%APPDATA%\smartide\prep.md` to change the cached interview answers; it is seeded from `resources/prep.md` on first run.
+- Install Python packages from a console cell with `!pip install <pkg>`; they land in the interpreter the kernel runs. The editor autocompletes imports and module members, and shows AI suggestions you accept with `Tab`.
 - The overlay starts listening on launch; the mic button pauses/resumes. Every transcript line has **×** to hide it and **R** restores hidden lines.
 
 ## Build from source
