@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactElement
+} from 'react'
 import type {
   EditorSnapshot,
   Mode,
@@ -88,6 +92,9 @@ export default function App(): ReactElement {
   const [listenNotice, setListenNotice] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorSnapshot | null>(null)
   const [codeOpen, setCodeOpen] = useState(false)
+  const [maxed, setMaxed] = useState(false)
+  const [mirrorHeight, setMirrorHeight] = useState<number | null>(null)
+  const mirrorDragRef = useRef<{ startY: number; startH: number } | null>(null)
   const mirrorHtml = useMemo(
     () => highlightToHtml(editor?.selection?.text ?? editor?.windowText ?? ''),
     [editor?.selection?.text, editor?.windowText]
@@ -196,6 +203,9 @@ export default function App(): ReactElement {
       }),
       window.smartide.onUiMode((next: Mode) => {
         setMode(next)
+      }),
+      window.smartide.onMaximized((maximized: boolean) => {
+        setMaxed(maximized)
       })
     ]
 
@@ -432,14 +442,44 @@ export default function App(): ReactElement {
     }
   }
 
+  const toggleMaximize = async (): Promise<void> => {
+    setMaxed(await window.smartide.toggleMaximize())
+  }
+
+  const startMirrorDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    mirrorDragRef.current = {
+      startY: event.clientY,
+      startH: mirrorRef.current?.clientHeight ?? 150
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  const moveMirrorDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = mirrorDragRef.current
+    if (!drag) return
+    const next = drag.startH - (event.clientY - drag.startY)
+    setMirrorHeight(Math.max(64, Math.min(window.innerHeight * 0.7, next)))
+  }
+
+  const endMirrorDrag = (): void => {
+    mirrorDragRef.current = null
+  }
+
   return (
-    <div className="app">
+    <div className={`app ${maxed ? 'maxed' : ''}`}>
       <header className="titlebar">
         <div className="brand">
           <span className={`dot ${busy || capturing || listening ? 'live' : ''}`} />
           SmartIDE
         </div>
         <div className="win-actions">
+          <button
+            className="ghost"
+            onClick={() => void toggleMaximize()}
+            title={maxed ? 'Restore the overlay size' : 'Maximize the overlay'}
+          >
+            {maxed ? 'Restore' : 'Max'}
+          </button>
           <button className="ghost" onClick={() => void window.smartide.showIde()}>
             IDE
           </button>
@@ -504,6 +544,16 @@ export default function App(): ReactElement {
             ))}
         </div>
 
+        {editor && codeOpen && (
+          <div
+            className="split-handle"
+            title="Drag to resize the code pane"
+            onPointerDown={startMirrorDrag}
+            onPointerMove={moveMirrorDrag}
+            onPointerUp={endMirrorDrag}
+            onPointerCancel={endMirrorDrag}
+          />
+        )}
         {editor && (
           <div className="editor-mirror">
             <button
@@ -526,6 +576,9 @@ export default function App(): ReactElement {
                 className="mirror-code"
                 ref={mirrorRef}
                 onMouseUp={rememberMirrorSelection}
+                style={
+                  mirrorHeight != null ? { height: mirrorHeight, maxHeight: 'none' } : undefined
+                }
                 dangerouslySetInnerHTML={{ __html: mirrorHtml }}
               />
             )}

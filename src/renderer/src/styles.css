@@ -96,6 +96,11 @@ button:disabled {
   backdrop-filter: blur(24px) saturate(140%);
 }
 
+.app.maxed {
+  border-radius: 0;
+  border-color: transparent;
+}
+
 .titlebar {
   -webkit-app-region: drag;
   display: flex;
@@ -342,6 +347,29 @@ button:disabled {
   vertical-align: -2px;
   background: var(--accent);
   animation: blink 1s steps(2) infinite;
+}
+
+.split-handle {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  height: 9px;
+  margin: 0;
+  cursor: row-resize;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+  background: linear-gradient(
+    180deg,
+    transparent 4px,
+    rgba(255, 255, 255, 0.09) 4px,
+    rgba(255, 255, 255, 0.09) 5px,
+    transparent 5px
+  );
+  transition: background 0.12s ease;
+}
+
+.split-handle:hover {
+  background: rgba(95, 124, 247, 0.4);
 }
 
 .editor-mirror {

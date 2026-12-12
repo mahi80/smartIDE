@@ -254,7 +254,7 @@ function createOverlayWindow(): void {
     hasShadow: false,
     resizable: true,
     minimizable: false,
-    maximizable: false,
+    maximizable: true,
     fullscreenable: false,
     title: 'SmartIDE Assistant',
     webPreferences: {
@@ -269,6 +269,8 @@ function createOverlayWindow(): void {
   overlayWindow.setAlwaysOnTop(true, 'screen-saver')
   overlayWindow.setContentProtection(true)
   overlayWindow.once('ready-to-show', () => overlayWindow?.showInactive())
+  overlayWindow.on('maximize', () => sendOverlay(IPC.windowMaximized, true))
+  overlayWindow.on('unmaximize', () => sendOverlay(IPC.windowMaximized, false))
   overlayWindow.on('closed', () => {
     overlayWindow = null
   })
@@ -306,6 +308,13 @@ function toggleClickThrough(): void {
   ignoringMouse = !ignoringMouse
   overlayWindow.setIgnoreMouseEvents(ignoringMouse, { forward: true })
   sendOverlay(IPC.windowIgnoreMouseChanged, ignoringMouse)
+}
+
+function toggleOverlayMaximize(): boolean {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return false
+  if (overlayWindow.isMaximized()) overlayWindow.unmaximize()
+  else overlayWindow.maximize()
+  return overlayWindow.isMaximized()
 }
 
 function registerDisplayMedia(): void {
@@ -447,6 +456,8 @@ function registerIpc(): void {
   ipcMain.handle(IPC.uiMode, (_event, requestedMode: Mode) => {
     if (isMode(requestedMode)) mode = requestedMode
   })
+
+  ipcMain.handle(IPC.windowToggleMaximize, () => toggleOverlayMaximize())
 
   ipcMain.handle(IPC.clipboardWrite, (_event, text: string) => {
     clipboard.writeText(String(text ?? ''))

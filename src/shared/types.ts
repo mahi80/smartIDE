@@ -203,6 +203,8 @@ export interface SmartIdeApi {
   quit(): Promise<unknown>
   showIde(): Promise<unknown>
   showOverlay(): Promise<unknown>
+  toggleMaximize(): Promise<boolean>
+  onMaximized(cb: (maximized: boolean) => void): () => void
   openInIde(code: string): Promise<unknown>
   ideQuery(code: string, mode: Mode, selected: boolean): Promise<unknown>
   editorSync(snapshot: EditorSnapshot): Promise<unknown>

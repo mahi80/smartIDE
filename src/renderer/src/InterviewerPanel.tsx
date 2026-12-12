@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ReactElement } from 'react'
+import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { TranscriptEntry } from '../../shared/types'
 
 interface Props {
@@ -34,6 +34,27 @@ export function InterviewerPanel({
   const linesRef = useRef<HTMLDivElement>(null)
   const [hidden, setHidden] = useState<Set<number>>(new Set())
   const visible = items.filter((item) => !hidden.has(item.id))
+  const [linesHeight, setLinesHeight] = useState<number | null>(null)
+  const dragRef = useRef<{ startY: number; startH: number } | null>(null)
+
+  const startDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    dragRef.current = {
+      startY: event.clientY,
+      startH: linesRef.current?.clientHeight ?? 160
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  const moveDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = dragRef.current
+    if (!drag) return
+    const next = drag.startH - (event.clientY - drag.startY)
+    setLinesHeight(Math.max(48, Math.min(window.innerHeight * 0.6, next)))
+  }
+
+  const endDrag = (): void => {
+    dragRef.current = null
+  }
 
   useEffect(() => {
     const lines = linesRef.current
@@ -95,7 +116,11 @@ export function InterviewerPanel({
               </button>
             </div>
           </div>
-          <div className="interview-lines" ref={linesRef}>
+          <div
+            className="interview-lines"
+            ref={linesRef}
+            style={linesHeight != null ? { height: linesHeight, maxHeight: 'none' } : undefined}
+          >
             {visible.map((item) => (
               <div
                 key={item.id}
@@ -134,6 +159,14 @@ export function InterviewerPanel({
               </div>
             ))}
           </div>
+          <div
+            className="split-handle"
+            title="Drag to resize the transcript"
+            onPointerDown={startDrag}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+          />
         </div>
       )}
     </section>
