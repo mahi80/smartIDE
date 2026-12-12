@@ -1091,6 +1091,61 @@ button:disabled {
   padding: 4px 0 10px;
 }
 
+.ide-project-group {
+  padding-bottom: 4px;
+}
+
+.ide-project-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 8px;
+  color: #d6dbe7;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ide-project-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.ide-project-row.closed .ide-project-title {
+  color: var(--muted);
+}
+
+.ide-project-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide-project-count {
+  color: var(--muted);
+  font-size: 10px;
+  font-family: var(--mono);
+}
+
+.ide-project-x {
+  margin-left: auto;
+  opacity: 0;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 4px;
+}
+
+.ide-project-row:hover .ide-project-x {
+  opacity: 1;
+}
+
+.ide-project-x:hover {
+  color: #ff8a8a;
+}
+
 .ide-row {
   display: flex;
   align-items: center;

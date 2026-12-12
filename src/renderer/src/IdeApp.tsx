@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { EditorSnapshot, Mode, ProjectTree } from '../../shared/types'
+import type { EditorSnapshot, Mode, ProjectEntry, ProjectTree } from '../../shared/types'
 import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 
@@ -10,8 +10,9 @@ function cleanError(error: unknown): string {
 }
 
 export function IdeApp(): ReactElement {
-  const [project, setProject] = useState<ProjectTree | null>(null)
+  const [projects, setProjects] = useState<ProjectTree[]>([])
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set())
   const [load, setLoad] = useState<EditorLoad | null>(null)
   const [editor, setEditor] = useState<EditorStateInfo>({
     name: 'untitled.py',
@@ -69,24 +70,75 @@ export function IdeApp(): ReactElement {
     })
   }, [])
 
-  const visible = useMemo(() => {
-    if (!project) return []
-    return project.entries.filter((entry) => {
+  const dirKey = (root: string, relative: string): string => `${root}|${relative}`
+
+  const visibleFor = (tree: ProjectTree): ProjectEntry[] =>
+    tree.entries.filter((entry) => {
       const parts = entry.relative.split('/')
       for (let i = 1; i < parts.length; i += 1) {
-        if (collapsed.has(parts.slice(0, i).join('/'))) return false
+        if (collapsed.has(dirKey(tree.root, parts.slice(0, i).join('/')))) return false
       }
       return true
     })
-  }, [project, collapsed])
 
-  const toggleDir = (relative: string): void => {
+  const persist = (list: ProjectTree[]): void => {
+    try {
+      window.localStorage.setItem(
+        'smartide.projects',
+        JSON.stringify(list.map((tree) => tree.root))
+      )
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  useEffect(() => {
+    let stored: unknown = []
+    try {
+      stored = JSON.parse(window.localStorage.getItem('smartide.projects') ?? '[]')
+    } catch {
+      stored = []
+    }
+    if (!Array.isArray(stored)) return
+    let cancelled = false
+    void (async () => {
+      for (const root of stored) {
+        if (typeof root !== 'string' || !root) continue
+        const tree = await window.smartide.scanProject(root).catch(() => null)
+        if (cancelled || !tree) continue
+        setProjects((previous) =>
+          previous.some((entry) => entry.root === tree.root) ? previous : [...previous, tree]
+        )
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const toggleDir = (root: string, relative: string): void => {
+    const key = dirKey(root, relative)
     setCollapsed((previous) => {
       const next = new Set(previous)
-      if (next.has(relative)) next.delete(relative)
-      else next.add(relative)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
       return next
     })
+  }
+
+  const toggleProject = (root: string): void => {
+    setCollapsedProjects((previous) => {
+      const next = new Set(previous)
+      if (next.has(root)) next.delete(root)
+      else next.add(root)
+      return next
+    })
+  }
+
+  const closeProject = (root: string): void => {
+    const next = projects.filter((tree) => tree.root !== root)
+    setProjects(next)
+    persist(next)
   }
 
   const openFolder = async (): Promise<void> => {
@@ -94,15 +146,24 @@ export function IdeApp(): ReactElement {
     setBusy(true)
     try {
       const tree = await window.smartide.openFolder()
-      if (tree) {
-        setProject(tree)
-        setCollapsed(new Set())
-        setNotice(
-          tree.entries.length >= 3000
-            ? `${tree.name} opened (list truncated at 3000 entries).`
-            : `${tree.name} opened.`
-        )
+      if (!tree) return
+      if (projects.some((entry) => entry.root === tree.root)) {
+        setCollapsedProjects((previous) => {
+          const next = new Set(previous)
+          next.delete(tree.root)
+          return next
+        })
+        setNotice(`${tree.name} is already open.`)
+        return
       }
+      const next = [...projects, tree]
+      setProjects(next)
+      persist(next)
+      setNotice(
+        tree.entries.length >= 3000
+          ? `${tree.name} opened (list truncated at 3000 entries).`
+          : `${tree.name} opened.`
+      )
     } catch (error) {
       setNotice(`Could not open folder: ${cleanError(error)}`)
     } finally {
@@ -124,22 +185,23 @@ export function IdeApp(): ReactElement {
     void window.smartide.ideQuery(read.text, askMode, read.selected)
   }
 
-  const openEntry = async (path: string, isDir: boolean, relative: string): Promise<void> => {    if (isDir) {
-      toggleDir(relative)
+  const openEntry = async (tree: ProjectTree, entry: ProjectEntry): Promise<void> => {
+    if (entry.isDir) {
+      toggleDir(tree.root, entry.relative)
       return
     }
     if (busy) return
     if (editor.dirty && !window.confirm(`Discard unsaved changes to ${editor.name}?`)) return
     setBusy(true)
     try {
-      const file = await window.smartide.readFile(path)
+      const file = await window.smartide.readFile(entry.path)
       if (file) {
         loadNonceRef.current += 1
         setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current })
         setNotice(null)
       }
     } catch (error) {
-      setNotice(`Could not open ${relative}: ${cleanError(error)}`)
+      setNotice(`Could not open ${entry.relative}: ${cleanError(error)}`)
     } finally {
       setBusy(false)
     }
@@ -153,11 +215,18 @@ export function IdeApp(): ReactElement {
           SmartIDE
         </div>
         <div className="ide-project">
-          {project ? (
+          {projects.length ? (
             <>
-              <span className="ide-project-name">{project.name}</span>
-              <span className="ide-path" title={project.root}>
-                {project.root}
+              <span className="ide-project-name">
+                {projects.length === 1 ? projects[0].name : `${projects.length} projects`}
+              </span>
+              <span
+                className="ide-path"
+                title={projects.map((tree) => tree.root).join('\n')}
+              >
+                {projects.length === 1
+                  ? projects[0].root
+                  : projects.map((tree) => tree.name).join(' · ')}
               </span>
             </>
           ) : (
@@ -165,8 +234,8 @@ export function IdeApp(): ReactElement {
           )}
         </div>
         <div className="ide-actions">
-          <button onClick={() => void openFolder()} disabled={busy}>
-            Open Folder
+          <button onClick={() => void openFolder()} disabled={busy} title="Add another project folder">
+            Add Project
           </button>
           <button onClick={() => void window.smartide.restartPython()} title="Restart the Python kernel">
             Restart Kernel
@@ -180,7 +249,7 @@ export function IdeApp(): ReactElement {
       <div className="ide-body">
         <aside className={sideOpen ? 'ide-side' : 'ide-side collapsed'}>
           <div className="ide-side-head">
-            {sideOpen && <span>Project</span>}
+            {sideOpen && <span>Projects</span>}
             <div className="ide-side-tools">
               {sideOpen && (
                 <button className="ide-mini" onClick={() => void openFolder()} disabled={busy}>
@@ -196,32 +265,70 @@ export function IdeApp(): ReactElement {
               </button>
             </div>
           </div>
-          {sideOpen && (!project ? (
+          {sideOpen && (projects.length === 0 ? (
             <div className="ide-side-empty">
-              <p>Open a folder to browse and edit files.</p>
+              <p>Open a folder to browse and edit files. Add as many projects as you need.</p>
               <button onClick={() => void openFolder()} disabled={busy}>
                 Open Folder
               </button>
             </div>
           ) : (
             <div className="ide-tree">
-              {visible.map((entry) => {
-                const isCollapsed = entry.isDir && collapsed.has(entry.relative)
+              {projects.map((tree) => {
+                const projectCollapsed = collapsedProjects.has(tree.root)
                 return (
-                  <button
-                    key={entry.path}
-                    className={`ide-row ${entry.isDir ? 'dir' : ''}`}
-                    style={{ paddingLeft: `${10 + entry.depth * 14}px` }}
-                    onClick={() => void openEntry(entry.path, entry.isDir, entry.relative)}
-                    title={entry.path}
-                  >
-                    <span className="ide-twist">
-                      {entry.isDir ? (isCollapsed ? '▸' : '▾') : ''}
-                    </span>
-                    <span className={`ide-file-name ${!entry.isDir ? 'file' : ''}`}>
-                      {entry.name}
-                    </span>
-                  </button>
+                  <div key={tree.root} className="ide-project-group">
+                    <div
+                      className={`ide-project-row ${projectCollapsed ? 'closed' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => toggleProject(tree.root)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          toggleProject(tree.root)
+                        }
+                      }}
+                      title={tree.root}
+                    >
+                      <span className="ide-twist">{projectCollapsed ? '▸' : '▾'}</span>
+                      <span className="ide-project-title">{tree.name}</span>
+                      <span className="ide-project-count">{tree.entries.length}</span>
+                      <button
+                        type="button"
+                        className="ide-mini ide-project-x"
+                        aria-label={`Close ${tree.name}`}
+                        title="Close this project"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          closeProject(tree.root)
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                    {!projectCollapsed &&
+                      visibleFor(tree).map((entry) => {
+                        const isCollapsed =
+                          entry.isDir && collapsed.has(dirKey(tree.root, entry.relative))
+                        return (
+                          <button
+                            key={entry.path}
+                            className={`ide-row ${entry.isDir ? 'dir' : ''}`}
+                            style={{ paddingLeft: `${24 + entry.depth * 14}px` }}
+                            onClick={() => void openEntry(tree, entry)}
+                            title={entry.path}
+                          >
+                            <span className="ide-twist">
+                              {entry.isDir ? (isCollapsed ? '▸' : '▾') : ''}
+                            </span>
+                            <span className={`ide-file-name ${!entry.isDir ? 'file' : ''}`}>
+                              {entry.name}
+                            </span>
+                          </button>
+                        )
+                      })}
+                  </div>
                 )
               })}
             </div>
@@ -262,7 +369,14 @@ export function IdeApp(): ReactElement {
 
       <footer className="ide-foot">
         <span>{notice ?? 'Python · Ctrl+Enter runs selection or buffer · Ctrl+S saves'}</span>
-        <span>{project ? `${project.entries.length} entries` : 'No folder'}</span>
+        <span>
+          {projects.length
+            ? `${projects.length} project${projects.length > 1 ? 's' : ''} · ${projects.reduce(
+                (total, tree) => total + tree.entries.length,
+                0
+              )} entries`
+            : 'No folder'}
+        </span>
       </footer>
     </div>
   )

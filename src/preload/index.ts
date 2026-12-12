@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld('smartide', {
   openFile: () => ipcRenderer.invoke(IPC.fileOpen) as Promise<OpenedFile | null>,
   readFile: (path: string) => ipcRenderer.invoke(IPC.fileRead, path) as Promise<OpenedFile | null>,
   openFolder: () => ipcRenderer.invoke(IPC.projectOpen) as Promise<ProjectTree | null>,
+  scanProject: (path: string) =>
+    ipcRenderer.invoke(IPC.projectScan, path) as Promise<ProjectTree | null>,
   saveFile: (path: string | null, content: string, suggestedName: string) =>
     ipcRenderer.invoke(IPC.fileSave, path, content, suggestedName) as Promise<SavedFile | null>,
   transcribe: (samples: Float32Array) =>

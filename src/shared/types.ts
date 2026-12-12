@@ -150,6 +150,7 @@ export interface SmartIdeApi {
   openFile(): Promise<OpenedFile | null>
   readFile(path: string): Promise<OpenedFile | null>
   openFolder(): Promise<ProjectTree | null>
+  scanProject(path: string): Promise<ProjectTree | null>
   saveFile(
     path: string | null,
     content: string,

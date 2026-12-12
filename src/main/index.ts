@@ -11,7 +11,7 @@ import {
   session,
   shell
 } from 'electron'
-import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { IPC } from '../shared/ipc'
 import type {
@@ -480,6 +480,17 @@ function registerIpc(): void {
     })
     const root = picked.filePaths[0]
     if (picked.canceled || !root) return null
+    return scanProject(root)
+  })
+
+  ipcMain.handle(IPC.projectScan, async (_event, root: unknown): Promise<ProjectTree | null> => {
+    if (typeof root !== 'string' || !root) return null
+    try {
+      const info = await stat(root)
+      if (!info.isDirectory()) return null
+    } catch {
+      return null
+    }
     return scanProject(root)
   })
 

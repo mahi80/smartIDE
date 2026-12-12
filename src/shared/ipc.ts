@@ -36,6 +36,7 @@ export const IPC = {
   fileRead: 'file:read',
   fileSave: 'file:save',
   projectOpen: 'project:open',
+  projectScan: 'project:scan',
   transcriptLoad: 'transcript:load',
   transcriptAppend: 'transcript:append',
   transcriptMarkAnswered: 'transcript:mark-answered',
