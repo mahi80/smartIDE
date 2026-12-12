@@ -1,0 +1,609 @@
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  desktopCapturer,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  screen,
+  session,
+  shell
+} from 'electron'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import { IPC } from '../shared/ipc'
+import type {
+  Mode,
+  ModelListResult,
+  OpenedFile,
+  ProjectEntry,
+  ProjectTree,
+  Provider,
+  PythonResult,
+  SaveResult,
+  SavedFile
+} from '../shared/types'
+import { AgentRunner } from './agent'
+import { listAnthropicModels } from './models'
+import { ensurePrep } from './prep'
+import { PythonKernel } from './python'
+import { listQoderModels } from './qoder'
+import {
+  getSettingsStatus,
+  saveApiKey,
+  saveGroqKey,
+  saveModel,
+  saveProvider
+} from './settings'
+import { SttService } from './stt'
+import {
+  appendTranscript,
+  getTranscriptContext,
+  loadTranscript,
+  markTranscriptAnswered
+} from './transcript'
+
+let mainWindow: BrowserWindow | null = null
+let overlayWindow: BrowserWindow | null = null
+let runner: AgentRunner | null = null
+let stt: SttService | null = null
+let mode: Mode = 'solve'
+let ignoringMouse = false
+let injectNonce = 0
+
+const PROJECT_SKIP = new Set([
+  'node_modules',
+  '.git',
+  'out',
+  'dist',
+  'build',
+  '.next',
+  'target',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.idea',
+  '.pytest_cache',
+  '.mypy_cache'
+])
+const MAX_PROJECT_ENTRIES = 3000
+
+const pythonKernel = new PythonKernel()
+
+const gotLock = app.requestSingleInstanceLock()
+
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => showIde())
+
+  app.whenReady().then(async () => {
+    app.setAppUserModelId('com.smartide.app')
+    Menu.setApplicationMenu(null)
+    registerDisplayMedia()
+    await ensurePrep()
+    stt = new SttService(sendOverlay)
+    createMainWindow()
+    createOverlayWindow()
+    runner = new AgentRunner(sendOverlay)
+    registerIpc()
+    registerShortcuts()
+  })
+
+  app.on('window-all-closed', () => app.quit())
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll()
+    pythonKernel.dispose()
+  })
+}
+
+function sendOverlay(channel: string, ...args: unknown[]): void {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send(channel, ...args)
+  }
+}
+
+function sendIde(channel: string, ...args: unknown[]): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, ...args)
+  }
+}
+
+function loadRenderer(target: BrowserWindow, page: 'ide' | 'overlay'): void {
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) {
+    void target.loadURL(`${devUrl}#${page}`)
+  } else {
+    void target.loadFile(join(__dirname, '../renderer/index.html'), { hash: page })
+  }
+}
+
+function lockNavigation(target: BrowserWindow, label: string): void {
+  target.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  target.webContents.on('will-navigate', (event, url) => {
+    const devUrl = process.env['ELECTRON_RENDERER_URL']
+    const allowed = devUrl ? url.startsWith(devUrl) : url.startsWith('file://')
+    if (!allowed) event.preventDefault()
+  })
+  target.webContents.on('did-fail-load', (_event, code, description) => {
+    console.error(`${label} failed to load (${code}): ${description}`)
+  })
+}
+
+function createMainWindow(): void {
+  const display = screen.getPrimaryDisplay()
+  const { width, height } = display.workArea
+
+  mainWindow = new BrowserWindow({
+    width: Math.min(1380, width - 80),
+    height: Math.min(880, height - 80),
+    minWidth: 960,
+    minHeight: 620,
+    show: false,
+    backgroundColor: '#0b0e14',
+    title: 'SmartIDE',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  })
+
+  mainWindow.once('ready-to-show', () => mainWindow?.show())
+  mainWindow.on('closed', () => {
+    mainWindow = null
+    app.quit()
+  })
+
+  lockNavigation(mainWindow, 'IDE')
+  loadRenderer(mainWindow, 'ide')
+}
+
+function createOverlayWindow(): void {
+  const display = screen.getPrimaryDisplay()
+  const { x, y, width, height } = display.workArea
+  const panelWidth = Math.min(470, width - 48)
+  const panelHeight = Math.min(720, height - 96)
+
+  overlayWindow = new BrowserWindow({
+    x: x + width - panelWidth - 24,
+    y: y + 40,
+    width: panelWidth,
+    height: panelHeight,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    resizable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    title: 'SmartIDE Assistant',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  })
+
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver')
+  overlayWindow.setContentProtection(true)
+  overlayWindow.once('ready-to-show', () => overlayWindow?.showInactive())
+  overlayWindow.on('closed', () => {
+    overlayWindow = null
+  })
+
+  lockNavigation(overlayWindow, 'Overlay')
+  loadRenderer(overlayWindow, 'overlay')
+}
+
+function showIde(): void {
+  if (!mainWindow) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function showOverlay(): void {
+  if (!overlayWindow) createOverlayWindow()
+  if (!overlayWindow) return
+  overlayWindow.show()
+  overlayWindow.focus()
+  sendOverlay(IPC.windowShown)
+}
+
+function toggleOverlay(): void {
+  if (!overlayWindow) {
+    showOverlay()
+    return
+  }
+  if (overlayWindow.isVisible()) overlayWindow.hide()
+  else showOverlay()
+}
+
+function toggleClickThrough(): void {
+  if (!overlayWindow) return
+  ignoringMouse = !ignoringMouse
+  overlayWindow.setIgnoreMouseEvents(ignoringMouse, { forward: true })
+  sendOverlay(IPC.windowIgnoreMouseChanged, ignoringMouse)
+}
+
+function registerDisplayMedia(): void {
+  const ses = session.defaultSession
+  ses.setDisplayMediaRequestHandler(async (_request, callback) => {
+    const primary = screen.getPrimaryDisplay()
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 1, height: 1 }
+    })
+    const source = sources.find((candidate) => candidate.display_id === String(primary.id))
+    if (!source) {
+      callback({})
+      return
+    }
+    callback({ video: source, audio: 'loopback' })
+  })
+  ses.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(permission === 'media' || permission === 'display-capture')
+  })
+}
+
+function registerShortcuts(): void {
+  const bindings: Array<[string, () => void]> = [
+    ['CommandOrControl+Alt+Shift+Space', toggleOverlay],
+    [
+      'CommandOrControl+Alt+Enter',
+      () => {
+        showOverlay()
+        void runner?.capture(mode)
+      }
+    ],
+    ['CommandOrControl+Alt+M', toggleClickThrough],
+    ['CommandOrControl+Alt+I', showIde],
+    ['CommandOrControl+Alt+Shift+Q', () => app.quit()]
+  ]
+
+  for (const [accelerator, handler] of bindings) {
+    if (!globalShortcut.register(accelerator, handler)) {
+      console.warn(`Shortcut unavailable (already in use): ${accelerator}`)
+    }
+  }
+}
+
+function registerIpc(): void {
+  ipcMain.handle(IPC.agentCapture, (_event, requestedMode: Mode) => {
+    void runner?.capture(isMode(requestedMode) ? requestedMode : mode)
+  })
+
+  ipcMain.handle(IPC.agentPrompt, (_event, text: string, requestedMode: Mode) => {
+    void runner?.prompt(String(text ?? ''), isMode(requestedMode) ? requestedMode : mode)
+  })
+
+  ipcMain.handle(IPC.agentCall, (_event, text: string, requestedMode: Mode) => {
+    void runner?.answerCall(String(text ?? ''), isMode(requestedMode) ? requestedMode : mode)
+  })
+
+  ipcMain.handle(IPC.agentCancel, () => {
+    runner?.cancel()
+  })
+
+  ipcMain.handle(IPC.windowHide, () => {
+    overlayWindow?.hide()
+  })
+
+  ipcMain.handle(IPC.windowQuit, () => app.quit())
+
+  ipcMain.handle(IPC.windowShowIde, () => {
+    showIde()
+  })
+
+  ipcMain.handle(IPC.windowShowOverlay, () => {
+    showOverlay()
+  })
+
+  ipcMain.handle(IPC.ideOpen, (_event, code: unknown) => {
+    const text = String(code ?? '')
+    if (!text.trim()) return
+    injectNonce += 1
+    sendIde(IPC.ideInject, { code: text, nonce: injectNonce })
+    showIde()
+  })
+
+  ipcMain.handle(
+    IPC.ideQuery,
+    async (_event, code: unknown, requestedMode: Mode, selected: unknown) => {
+      const text = String(code ?? '')
+      if (!text.trim()) return
+      const chosen = isMode(requestedMode) ? requestedMode : mode
+      mode = chosen
+      sendOverlay(IPC.uiMode, chosen)
+      showOverlay()
+
+      let prompt: string
+      if (chosen === 'explain') {
+        const transcript = await getTranscriptContext(6000).catch(() => '')
+        const spoken = transcript
+          ? `What the interviewer has said so far, oldest first:\n${transcript}\n\n`
+          : ''
+        prompt = selected === true
+          ? `[MODE: explain] ${spoken}The user highlighted this portion of the code in their editor. Explain in two or three one-line bullets what this highlighted code does, and any bug or risk in it. Bullets only, not a paragraph. Quote the real identifiers and values; don't restate the whole file.\n\n${text}`
+          : `[MODE: explain] ${spoken}Explain this editor content in two or three one-line bullets: what the code does and any bug or risk. Bullets only, not a paragraph. Tie it to the interviewer's points above only when relevant.\n\n${text}`
+      } else if (chosen === 'solve') {
+        prompt = `[MODE: solve] This is what I have in my editor. If it is a task or request (for example "write a recursive script to count a word"), implement it now: give the complete working code with short # comments on the non-obvious lines (no docstrings). If it is existing code, fix or extend it instead. Don't restate the task, don't give a plan, just the code and at most one short bullet of notes.\n\n${text}`
+      } else {
+        prompt = `[MODE: plan] This is what I have in my editor. Give at most three one-line bullets. Don't write the full implementation.\n\n${text}`
+      }
+      void runner?.prompt(prompt, chosen)
+    }
+  )
+
+  ipcMain.handle(IPC.windowToggleIgnoreMouse, () => {
+    toggleClickThrough()
+    return ignoringMouse
+  })
+
+  ipcMain.handle(IPC.uiMode, (_event, requestedMode: Mode) => {
+    if (isMode(requestedMode)) mode = requestedMode
+  })
+
+  ipcMain.handle(IPC.clipboardWrite, (_event, text: string) => {
+    clipboard.writeText(String(text ?? ''))
+  })
+
+  ipcMain.handle(IPC.settingsStatus, () => getSettingsStatus())
+
+  ipcMain.handle(IPC.pythonRun, async (_event, code: string): Promise<PythonResult> => {
+    try {
+      return await pythonKernel.execute(String(code ?? ''))
+    } catch (error) {
+      return {
+        ok: false,
+        stdout: '',
+        stderr: error instanceof Error ? error.message : String(error),
+        images: []
+      }
+    }
+  })
+
+  ipcMain.handle(IPC.pythonRestart, () => {
+    pythonKernel.restart()
+  })
+
+  ipcMain.handle(IPC.transcriptLoad, () => loadTranscript())
+
+  ipcMain.handle(IPC.transcriptAppend, (_event, input: unknown) => {
+    if (!input || typeof input !== 'object') throw new Error('Invalid transcript entry.')
+    const { text, question } = input as { text?: unknown; question?: unknown }
+    return appendTranscript({ text: String(text ?? ''), question: Boolean(question) })
+  })
+
+  ipcMain.handle(IPC.transcriptMarkAnswered, (_event, id: unknown) => {
+    const numeric = Number(id)
+    if (!Number.isFinite(numeric)) return null
+    return markTranscriptAnswered(numeric)
+  })
+
+  ipcMain.handle(IPC.transcriptOpen, async () => {
+    const state = await loadTranscript()
+    return shell.openPath(state.path)
+  })
+
+  ipcMain.handle(IPC.sttTranscribe, (_event, samples: Float32Array) => {    if (!stt) {
+      return { ok: false, text: '', provider: 'none', error: 'Speech engine is not ready.' }
+    }
+    return stt.transcribe(samples)
+  })
+
+  ipcMain.handle(IPC.sttStatus, () => {
+    return stt?.status() ?? { localModel: '', localReady: false, groqConfigured: false }
+  })
+
+  ipcMain.handle(IPC.fileOpen, async (): Promise<OpenedFile | null> => {
+    const parent = dialogParent()
+    if (!parent) return null
+    const picked = await dialog.showOpenDialog(parent, {
+      title: 'Open a file',
+      properties: ['openFile'],
+      filters: [
+        {
+          name: 'Code',
+          extensions: ['py', 'js', 'jsx', 'ts', 'tsx', 'json', 'md', 'txt', 'css', 'html']
+        },
+        { name: 'All files', extensions: ['*'] }
+      ]
+    })
+    const path = picked.filePaths[0]
+    if (picked.canceled || !path) return null
+    return { path, name: basename(path), content: await readFile(path, 'utf8') }
+  })
+
+  ipcMain.handle(IPC.fileRead, async (_event, filePath: unknown): Promise<OpenedFile | null> => {
+    if (typeof filePath !== 'string' || !filePath) return null
+    const buffer = await readFile(filePath)
+    if (buffer.length > 2_000_000) throw new Error('File is larger than 2 MB.')
+    if (buffer.includes(0)) throw new Error('Binary files cannot be opened in the editor.')
+    return { path: filePath, name: basename(filePath), content: buffer.toString('utf8') }
+  })
+
+  ipcMain.handle(IPC.projectOpen, async (): Promise<ProjectTree | null> => {
+    const parent = dialogParent()
+    if (!parent) return null
+    const picked = await dialog.showOpenDialog(parent, {
+      title: 'Open a project folder',
+      properties: ['openDirectory']
+    })
+    const root = picked.filePaths[0]
+    if (picked.canceled || !root) return null
+    return scanProject(root)
+  })
+
+  ipcMain.handle(
+    IPC.fileSave,
+    async (_event, currentPath: unknown, content: unknown, suggestedName: unknown): Promise<SavedFile | null> => {
+      const parent = dialogParent()
+      if (!parent) return null
+      let path = typeof currentPath === 'string' && currentPath ? currentPath : null
+      if (!path) {
+        const name =
+          typeof suggestedName === 'string' && suggestedName.trim()
+            ? suggestedName.trim()
+            : 'untitled.py'
+        const picked = await dialog.showSaveDialog(parent, {
+          title: 'Save file',
+          defaultPath: join(app.getPath('documents'), name),
+          filters: [
+            { name: 'Python', extensions: ['py'] },
+            { name: 'All files', extensions: ['*'] }
+          ]
+        })
+        if (picked.canceled || !picked.filePath) return null
+        path = picked.filePath
+      }
+      await writeFile(path, String(content ?? ''), 'utf8')
+      return { path, name: basename(path) }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveKey,
+    (_event, key: string): SaveResult => {
+      try {
+        return { ok: true, status: saveApiKey(String(key ?? '')) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveProvider,
+    (_event, requestedProvider: unknown): SaveResult => {
+      if (requestedProvider !== 'anthropic' && requestedProvider !== 'qoder') {
+        return { ok: false, status: getSettingsStatus(), error: 'Unknown provider.' }
+      }
+      try {
+        return { ok: true, status: saveProvider(requestedProvider) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveModel,
+    (_event, modelName: string, requestedProvider: unknown): SaveResult => {
+      const provider: Provider = requestedProvider === 'qoder' ? 'qoder' : 'anthropic'
+      try {
+        return { ok: true, status: saveModel(String(modelName ?? ''), provider) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsListModels,
+    async (_event, requestedProvider: unknown, refresh: unknown): Promise<ModelListResult> => {
+      const provider: Provider = requestedProvider === 'qoder' ? 'qoder' : 'anthropic'
+      const current =
+        provider === 'qoder' ? getSettingsStatus().qoderModel : getSettingsStatus().model
+      try {
+        const models =
+          provider === 'qoder'
+            ? await listQoderModels(Boolean(refresh))
+            : await listAnthropicModels()
+        const options = models.some((model) => model.id === current)
+          ? models
+          : [{ id: current, displayName: `${current} (current)` }, ...models]
+        return { ok: true, provider, models: options }
+      } catch (error) {
+        return {
+          ok: false,
+          provider,
+          models: [{ id: current, displayName: `${current} (current)` }],
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveGroqKey,
+    (_event, key: string): SaveResult => {
+      try {
+        return { ok: true, status: saveGroqKey(String(key ?? '')) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+}
+
+function dialogParent(): BrowserWindow | null {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow
+  if (overlayWindow && !overlayWindow.isDestroyed()) return overlayWindow
+  return null
+}
+
+async function scanProject(root: string): Promise<ProjectTree> {
+  const entries: ProjectEntry[] = []
+  let count = 0
+
+  const walk = async (dir: string, depth: number, relative: string): Promise<void> => {
+    if (count >= MAX_PROJECT_ENTRIES) return
+    let dirents
+    try {
+      dirents = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    dirents.sort((a, b) => {
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
+      return a.name.localeCompare(b.name)
+    })
+
+    for (const dirent of dirents) {
+      if (count >= MAX_PROJECT_ENTRIES) return
+      if (PROJECT_SKIP.has(dirent.name)) continue
+      const full = join(dir, dirent.name)
+      const rel = relative ? `${relative}/${dirent.name}` : dirent.name
+      const isDir = dirent.isDirectory()
+      entries.push({ name: dirent.name, path: full, relative: rel, isDir, depth })
+      count += 1
+      if (isDir && depth < 6) await walk(full, depth + 1, rel)
+    }
+  }
+
+  await walk(root, 0, '')
+  return { root, name: basename(root), entries }
+}
+
+function isMode(value: unknown): value is Mode {
+  return value === 'plan' || value === 'solve' || value === 'explain'
+}

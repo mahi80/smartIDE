@@ -1,0 +1,163 @@
+export type Mode = 'plan' | 'solve' | 'explain'
+
+export type Provider = 'anthropic' | 'qoder'
+
+export type SttProvider = 'local' | 'groq' | 'none'
+
+export interface ModelOption {
+  id: string
+  displayName: string
+}
+
+export interface ModelListResult {
+  ok: boolean
+  provider: Provider
+  models: ModelOption[]
+  error?: string
+}
+
+export interface SettingsStatus {
+  hasKey: boolean
+  keySource: 'env' | 'stored' | 'none'
+  provider: Provider
+  model: string
+  qoderModel: string
+  groqKeySource: 'env' | 'stored' | 'none'
+}
+
+export interface SttStatus {
+  localModel: string
+  localReady: boolean
+  groqConfigured: boolean
+}
+
+export interface SttResult {
+  ok: boolean
+  text: string
+  provider: SttProvider
+  error?: string
+}
+
+export interface SttStateInfo {
+  state: 'idle' | 'loading' | 'transcribing'
+  provider: SttProvider
+}
+
+export interface SaveResult {
+  ok: boolean
+  status: SettingsStatus
+  error?: string
+}
+
+export interface StartedInfo {
+  kind: 'capture' | 'text' | 'call'
+  mode: Mode
+  text?: string
+}
+
+export interface PythonResult {
+  ok: boolean
+  stdout: string
+  stderr: string
+  images: string[]
+}
+
+export interface OpenedFile {
+  path: string
+  name: string
+  content: string
+}
+
+export interface SavedFile {
+  path: string
+  name: string
+}
+
+export interface IdeInjectInfo {
+  code: string
+  nonce: number
+}
+
+export interface ProjectEntry {
+  name: string
+  path: string
+  relative: string
+  isDir: boolean
+  depth: number
+}
+
+export interface ProjectTree {
+  root: string
+  name: string
+  entries: ProjectEntry[]
+}
+
+export interface TranscriptEntry {
+  id: number
+  at: string
+  text: string
+  question: boolean
+  answered: boolean
+}
+
+export interface TranscriptAppendInput {
+  text: string
+  question: boolean
+}
+
+export interface TranscriptState {
+  entries: TranscriptEntry[]
+  path: string
+}
+
+export interface SmartIdeApi {
+  capture(mode: Mode): Promise<unknown>
+  prompt(text: string, mode: Mode): Promise<unknown>
+  answerCall(text: string, mode: Mode): Promise<unknown>
+  cancel(): Promise<unknown>
+  hide(): Promise<unknown>
+  quit(): Promise<unknown>
+  showIde(): Promise<unknown>
+  showOverlay(): Promise<unknown>
+  openInIde(code: string): Promise<unknown>
+  ideQuery(code: string, mode: Mode, selected: boolean): Promise<unknown>
+  setMode(mode: Mode): Promise<unknown>
+  toggleClickThrough(): Promise<boolean>
+  copy(text: string): Promise<unknown>
+  runPython(code: string): Promise<PythonResult>
+  restartPython(): Promise<unknown>
+  openFile(): Promise<OpenedFile | null>
+  readFile(path: string): Promise<OpenedFile | null>
+  openFolder(): Promise<ProjectTree | null>
+  saveFile(
+    path: string | null,
+    content: string,
+    suggestedName: string
+  ): Promise<SavedFile | null>
+  transcribe(samples: Float32Array): Promise<SttResult>
+  sttStatus(): Promise<SttStatus>
+  settings: {
+    status(): Promise<SettingsStatus>
+    saveKey(key: string): Promise<SaveResult>
+    saveProvider(provider: Provider): Promise<SaveResult>
+    saveModel(model: string, provider: Provider): Promise<SaveResult>
+    saveGroqKey(key: string): Promise<SaveResult>
+    listModels(provider: Provider, refresh?: boolean): Promise<ModelListResult>
+  }
+  transcript: {
+    load(): Promise<TranscriptState>
+    append(input: TranscriptAppendInput): Promise<TranscriptEntry>
+    markAnswered(id: number): Promise<TranscriptEntry | null>
+    openFile(): Promise<unknown>
+  }
+  onStarted(cb: (info: StartedInfo) => void): () => void
+  onDelta(cb: (text: string) => void): () => void
+  onFinal(cb: (info: { aborted: boolean }) => void): () => void
+  onError(cb: (message: string) => void): () => void
+  onCaptureState(cb: (state: 'capturing' | 'idle') => void): () => void
+  onIgnoreMouse(cb: (ignored: boolean) => void): () => void
+  onShown(cb: () => void): () => void
+  onSttState(cb: (info: SttStateInfo) => void): () => void
+  onIdeInject(cb: (info: IdeInjectInfo) => void): () => void
+  onUiMode(cb: (mode: Mode) => void): () => void
+}

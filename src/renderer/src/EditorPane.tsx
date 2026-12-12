@@ -1,0 +1,346 @@
+import { useEffect, useRef, useState } from 'react'
+import type { MutableRefObject, ReactElement } from 'react'
+import { basicSetup } from 'codemirror'
+import { EditorState } from '@codemirror/state'
+import { EditorView, keymap, placeholder } from '@codemirror/view'
+import { python } from '@codemirror/lang-python'
+import { oneDark } from '@codemirror/theme-one-dark'
+import type { PythonResult } from '../../shared/types'
+
+export interface EditorStateInfo {
+  name: string
+  path: string | null
+  dirty: boolean
+}
+
+export interface EditorLoad {
+  text: string
+  path: string | null
+  name: string
+  nonce: number
+}
+
+export interface EditorRead {
+  text: string
+  selected: boolean
+}
+
+interface EditorPaneProps {
+  load: EditorLoad | null
+  onStateChange?: (state: EditorStateInfo) => void
+  readCodeRef?: MutableRefObject<(() => EditorRead) | null>
+}
+
+const theme = EditorView.theme(
+  {
+    '&': { height: '100%', backgroundColor: '#07090d', color: '#d6dbe7' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-scroller': { fontFamily: 'var(--mono)', overflow: 'auto' },
+    '.cm-content': { padding: '8px 0', caretColor: '#8ea4ff' },
+    '.cm-gutters': { backgroundColor: '#07090d', color: '#4a5263', border: 'none' },
+    '.cm-activeLine': { backgroundColor: 'rgba(255, 255, 255, 0.035)' },
+    '.cm-activeLineGutter': { backgroundColor: 'rgba(255, 255, 255, 0.05)' },
+    '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
+      backgroundColor: 'rgba(95, 124, 247, 0.3)'
+    }
+  },
+  { dark: true }
+)
+
+function cleanError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+export function EditorPane({ load, onStateChange, readCodeRef }: EditorPaneProps): ReactElement {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const viewRef = useRef<EditorView | null>(null)
+  const loadingRef = useRef(false)
+  const pathRef = useRef<string | null>(null)
+  const nameRef = useRef('untitled.py')
+  const noteTimer = useRef<number | null>(null)
+
+  const [fileName, setFileName] = useState('untitled.py')
+  const [filePath, setFilePath] = useState<string | null>(null)
+  const [dirty, setDirty] = useState(false)
+  const [ready, setReady] = useState(false)
+  const [cursor, setCursor] = useState('1:1')
+  const [note, setNote] = useState<string | null>(null)
+  const [output, setOutput] = useState<PythonResult | null>(null)
+  const [outputOpen, setOutputOpen] = useState(false)
+  const [running, setRunning] = useState(false)
+
+  const runRef = useRef<() => void>(() => {})
+  const saveRef = useRef<() => void>(() => {})
+  const openRef = useRef<() => void>(() => {})
+  const runningRef = useRef(false)
+
+  nameRef.current = fileName
+  pathRef.current = filePath
+
+  const flash = (message: string): void => {
+    setNote(message)
+    if (noteTimer.current != null) window.clearTimeout(noteTimer.current)
+    noteTimer.current = window.setTimeout(() => setNote(null), 2600)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (noteTimer.current != null) window.clearTimeout(noteTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: '',
+        extensions: [
+          keymap.of([
+            {
+              key: 'Mod-Enter',
+              run: () => {
+                runRef.current()
+                return true
+              }
+            },
+            {
+              key: 'Mod-s',
+              run: () => {
+                saveRef.current()
+                return true
+              }
+            },
+            {
+              key: 'Mod-o',
+              run: () => {
+                openRef.current()
+                return true
+              }
+            }
+          ]),
+          basicSetup,
+          python(),
+          oneDark,
+          theme,
+          placeholder('# Write Python here. Ctrl+Enter runs the selection or the whole buffer.'),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged && !loadingRef.current) setDirty(true)
+            if (update.docChanged || update.selectionSet) {
+              const head = update.state.selection.main.head
+              const line = update.state.doc.lineAt(head)
+              setCursor(`${line.number}:${head - line.from + 1}`)
+            }
+          })
+        ]
+      }),
+      parent: host
+    })
+    viewRef.current = view
+    setReady(true)
+    return () => {
+      view.destroy()
+      viewRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    onStateChange?.({ name: fileName, path: filePath, dirty })
+  }, [fileName, filePath, dirty, onStateChange])
+
+  useEffect(() => {
+    if (!readCodeRef) return
+    readCodeRef.current = () => {
+      const view = viewRef.current
+      if (!view) return { text: '', selected: false }
+      const selection = view.state.selection.main
+      return selection.empty
+        ? { text: view.state.doc.toString(), selected: false }
+        : { text: view.state.sliceDoc(selection.from, selection.to), selected: true }
+    }
+    return () => {
+      readCodeRef.current = null
+    }
+  }, [readCodeRef])
+
+  useEffect(() => {
+    if (!ready || load == null) return
+    const view = viewRef.current
+    if (!view) return
+    const existing = view.state.doc.toString()
+    if (existing.trim() && existing !== load.text) {
+      if (!window.confirm(`Replace the current editor contents with ${load.name}?`)) return
+    }
+    loadingRef.current = true
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: load.text },
+      selection: { anchor: 0 }
+    })
+    loadingRef.current = false
+    setFileName(load.name)
+    setFilePath(load.path)
+    setDirty(load.path == null)
+    view.focus()
+  }, [load?.nonce, ready])
+
+  const run = async (): Promise<void> => {
+    const view = viewRef.current
+    if (!view || runningRef.current) return
+    const selection = view.state.selection.main
+    const code = selection.empty
+      ? view.state.doc.toString()
+      : view.state.sliceDoc(selection.from, selection.to)
+    if (!code.trim()) {
+      flash('Nothing to run')
+      return
+    }
+    runningRef.current = true
+    setRunning(true)
+    setOutputOpen(true)
+    try {
+      setOutput(await window.smartide.runPython(code))
+    } catch (error) {
+      setOutput({ ok: false, stdout: '', stderr: cleanError(error), images: [] })
+    } finally {
+      runningRef.current = false
+      setRunning(false)
+    }
+  }
+
+  const newFile = (): void => {
+    const view = viewRef.current
+    if (!view) return
+    if (dirty && !window.confirm('Discard unsaved changes?')) return
+    loadingRef.current = true
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: '' },
+      selection: { anchor: 0 }
+    })
+    loadingRef.current = false
+    pathRef.current = null
+    setFileName('untitled.py')
+    setFilePath(null)
+    setDirty(false)
+    view.focus()
+  }
+
+  const open = async (): Promise<void> => {
+    if (dirty && !window.confirm('Discard unsaved changes?')) return
+    try {
+      const file = await window.smartide.openFile()
+      if (!file) return
+      const view = viewRef.current
+      if (!view) return
+      loadingRef.current = true
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: file.content },
+        selection: { anchor: 0 }
+      })
+      loadingRef.current = false
+      pathRef.current = file.path
+      setFileName(file.name)
+      setFilePath(file.path)
+      setDirty(false)
+      flash(`Opened ${file.name}`)
+    } catch (error) {
+      flash(`Open failed: ${cleanError(error)}`)
+    }
+  }
+
+  const save = async (): Promise<void> => {
+    const view = viewRef.current
+    if (!view) return
+    try {
+      const saved = await window.smartide.saveFile(
+        pathRef.current,
+        view.state.doc.toString(),
+        nameRef.current
+      )
+      if (!saved) return
+      pathRef.current = saved.path
+      setFileName(saved.name)
+      setFilePath(saved.path)
+      setDirty(false)
+      flash(`Saved ${saved.name}`)
+    } catch (error) {
+      flash(`Save failed: ${cleanError(error)}`)
+    }
+  }
+
+  runRef.current = () => void run()
+  saveRef.current = () => void save()
+  openRef.current = () => void open()
+
+  return (
+    <section className="editor-pane">
+      <div className="editor-bar">
+        <span className={`file-name ${dirty ? 'dirty' : ''}`}>
+          {fileName}
+          {dirty ? ' •' : ''}
+        </span>
+        <div className="code-actions">
+          <button onClick={newFile} title="New scratch file">
+            New
+          </button>
+          <button onClick={() => void open()} title="Open file (Ctrl+O)">
+            Open
+          </button>
+          <button onClick={() => void save()} title="Save (Ctrl+S)">
+            Save
+          </button>
+          <button
+            className="primary"
+            onClick={() => void run()}
+            disabled={running}
+            title="Run selection or whole buffer (Ctrl+Enter)"
+          >
+            {running ? 'Running…' : 'Run'}
+          </button>
+        </div>
+      </div>
+
+      <div className="editor-host" ref={hostRef} />
+
+      {outputOpen && (
+        <div className="editor-output">
+          <div className="editor-output-head">
+            <span>Output</span>
+            <button
+              onClick={() => {
+                setOutput(null)
+                setOutputOpen(false)
+              }}
+              disabled={running}
+            >
+              Clear
+            </button>
+          </div>
+          <div className="editor-output-body">
+            {running && <span className="hint">Running…</span>}
+            {output?.stdout && <pre className="out">{output.stdout}</pre>}
+            {output?.stderr && <pre className="err">{output.stderr}</pre>}
+            {output?.images.map((image, index) => (
+              <img
+                key={index}
+                className="plot"
+                alt={`Plot ${index + 1}`}
+                src={`data:image/png;base64,${image}`}
+              />
+            ))}
+            {!running &&
+              output &&
+              !output.stdout &&
+              !output.stderr &&
+              output.images.length === 0 && <span className="hint">No output.</span>}
+          </div>
+        </div>
+      )}
+
+      <div className="editor-status">
+        <span>{note ?? `Ln ${cursor}`}</span>
+        <span className="hint">Ctrl+Enter runs · Ctrl+S saves</span>
+      </div>
+    </section>
+  )
+}

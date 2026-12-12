@@ -1,0 +1,131 @@
+import { useMemo, useState } from 'react'
+import type { ReactElement } from 'react'
+import type { PythonResult } from '../../shared/types'
+
+function CodeBlock({
+  code,
+  lang,
+  onEdit
+}: {
+  code: string
+  lang: string
+  onEdit?: (code: string) => void
+}): ReactElement {
+  const [copied, setCopied] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [result, setResult] = useState<PythonResult | null>(null)
+  const canRun = ['python', 'py', 'python3', ''].includes(lang.toLowerCase())
+
+  const copy = (): void => {
+    void window.smartide.copy(code)
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1200)
+  }
+
+  const run = async (): Promise<void> => {
+    setRunning(true)
+    try {
+      setResult(await window.smartide.runPython(code))
+    } catch (error) {
+      setResult({
+        ok: false,
+        stdout: '',
+        stderr: error instanceof Error ? error.message : String(error),
+        images: []
+      })
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  return (
+    <div className="code">
+      <div className="code-head">
+        <span>{lang || 'code'}</span>
+        <div className="code-actions">
+          {onEdit && (
+            <button onClick={() => onEdit(code)} title="Open this code in the IDE">
+              Open in IDE
+            </button>
+          )}
+          {canRun && (
+            <button
+              onClick={() => void run()}
+              disabled={running}
+              title="Run this cell in the local Python kernel"
+            >
+              {running ? 'Running…' : 'Run'}
+            </button>
+          )}
+          <button onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+        </div>
+      </div>
+      <pre>
+        <code>{code}</code>
+      </pre>
+      {result && (
+        <div className="run-output">
+          {result.stdout && <pre className="out">{result.stdout}</pre>}
+          {result.stderr && <pre className="err">{result.stderr}</pre>}
+          {result.images.map((image, index) => (
+            <img
+              key={index}
+              className="plot"
+              alt={`Plot ${index + 1}`}
+              src={`data:image/png;base64,${image}`}
+            />
+          ))}
+          {!result.stdout && !result.stderr && result.images.length === 0 && (
+            <span className="hint">No output.</span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Prose({ text }: { text: string }): ReactElement {
+  const pieces = text.split(/(`[^`\n]+`)/g)
+  return (
+    <div className="prose">
+      {pieces.map((piece, index) =>
+        piece.length > 2 && piece.startsWith('`') && piece.endsWith('`') ? (
+          <code key={index} className="inline-code">
+            {piece.slice(1, -1)}
+          </code>
+        ) : (
+          <span key={index}>{piece}</span>
+        )
+      )}
+    </div>
+  )
+}
+
+export function MarkdownLite({
+  text,
+  onEdit
+}: {
+  text: string
+  onEdit?: (code: string) => void
+}): ReactElement {
+  const blocks = useMemo(() => {
+    return text.split('```').map((chunk, index) => {
+      if (index % 2 === 1) {
+        const newline = chunk.indexOf('\n')
+        const lang = newline >= 0 ? chunk.slice(0, newline).trim() : ''
+        const code = newline >= 0 ? chunk.slice(newline + 1) : chunk
+        return (
+          <CodeBlock
+            key={`code-${index}`}
+            code={code.replace(/\n$/, '')}
+            lang={lang}
+            onEdit={onEdit}
+          />
+        )
+      }
+      return chunk ? <Prose key={`prose-${index}`} text={chunk} /> : null
+    })
+  }, [text, onEdit])
+
+  return <div className="md">{blocks}</div>
+}

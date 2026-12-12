@@ -1,0 +1,528 @@
+import { useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
+import type {
+  Mode,
+  SettingsStatus,
+  StartedInfo,
+  SttResult,
+  TranscriptEntry
+} from '../../shared/types'
+import { SystemAudioListener } from './audio'
+import { InterviewerPanel } from './InterviewerPanel'
+import { MarkdownLite } from './MarkdownLite'
+import { SettingsPanel } from './SettingsPanel'
+
+interface ChatItem {
+  id: number
+  role: 'user' | 'assistant'
+  text: string
+  tag?: 'screen' | 'you' | 'call'
+  error?: boolean
+  streaming?: boolean
+}
+
+const MODE_LABEL: Record<Mode, string> = {
+  plan: 'Plan',
+  solve: 'Solve',
+  explain: 'Explain'
+}
+
+const MODE_LETTER: Record<Mode, string> = {
+  plan: 'P',
+  solve: 'S',
+  explain: 'E'
+}
+
+let nextId = 1
+
+const QUESTION_START =
+  /^(what|what's|why|how|when|where|which|who|whom|whose|can|could|would|should|do|does|did|is|are|was|were|have|has|had|will|tell me|explain|describe|walk me through|talk me through|give me|difference between|write|implement|build|create|code|solve|fix|debug|design|reverse|sort|find|count|merge|traverse|compute|calculate|define|given)\b/i
+
+function looksLikeQuestion(text: string): boolean {
+  const trimmed = text.trim()
+  return trimmed.includes('?') || QUESTION_START.test(trimmed)
+}
+
+const CODE_REQUEST =
+  /\b(write|implement|build|create|code|program|fix|debug|solve|design|return the|complete the)\b/i
+const EXPLAIN_REQUEST =
+  /\b(explain|describe|walk me through|why|what does|what is|what are|difference|compare|tell me about|how does)\b/i
+
+function routeQuestion(text: string): Mode {
+  if (CODE_REQUEST.test(text)) return 'solve'
+  if (EXPLAIN_REQUEST.test(text)) return 'explain'
+  return 'solve'
+}
+
+function cleanError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+function mergeEntries(first: TranscriptEntry[], second: TranscriptEntry[]): TranscriptEntry[] {
+  const byId = new Map<number, TranscriptEntry>()
+  for (const entry of first) byId.set(entry.id, entry)
+  for (const entry of second) if (!byId.has(entry.id)) byId.set(entry.id, entry)
+  return [...byId.values()].sort((a, b) => a.id - b.id)
+}
+
+export default function App(): ReactElement {
+  const [items, setItems] = useState<ChatItem[]>([])
+  const [input, setInput] = useState('')
+  const [mode, setMode] = useState<Mode>('solve')
+  const [busy, setBusy] = useState(false)
+  const [capturing, setCapturing] = useState(false)
+  const [status, setStatus] = useState<SettingsStatus | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [callItems, setCallItems] = useState<TranscriptEntry[]>([])
+  const [transcriptOpen, setTranscriptOpen] = useState(true)
+  const [transcriptPath, setTranscriptPath] = useState<string | null>(null)
+  const [listening, setListening] = useState(false)
+  const [level, setLevel] = useState(0)
+  const [autoAnswer, setAutoAnswer] = useState(true)
+  const [listenNotice, setListenNotice] = useState<string | null>(null)
+  const listenerRef = useRef<SystemAudioListener | null>(null)
+  const startingRef = useRef(false)
+  const autoAnswerRef = useRef(false)
+  const modeRef = useRef<Mode>('solve')
+  const busyRef = useRef(false)
+  const lastLineRef = useRef<{ text: string; at: number } | null>(null)
+
+  autoAnswerRef.current = autoAnswer
+  modeRef.current = mode
+  busyRef.current = busy
+
+  const listRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const activeIdRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const offs = [
+      window.smartide.onStarted((info: StartedInfo) => {
+        const user: ChatItem = {
+          id: nextId++,
+          role: 'user',
+          tag: info.kind === 'capture' ? 'screen' : info.kind === 'call' ? 'call' : 'you',
+          text:
+            info.kind === 'capture'
+              ? `Screen · ${MODE_LETTER[info.mode]}`
+              : info.kind === 'call'
+                ? `Interviewer: ${info.text ?? ''}`
+                : info.text ?? ''
+        }
+        const assistant: ChatItem = {
+          id: nextId++,
+          role: 'assistant',
+          text: '',
+          streaming: true
+        }
+        activeIdRef.current = assistant.id
+        setItems((previous) => [...previous, user, assistant])
+        setBusy(true)
+        if (info.kind === 'text') setInput('')
+      }),
+      window.smartide.onDelta((delta: string) => {
+        const activeId = activeIdRef.current
+        if (activeId == null) return
+        setItems((previous) =>
+          previous.map((item) =>
+            item.id === activeId ? { ...item, text: item.text + delta } : item
+          )
+        )
+      }),
+      window.smartide.onFinal(({ aborted }: { aborted: boolean }) => {
+        const activeId = activeIdRef.current
+        if (activeId != null) {
+          setItems((previous) =>
+            previous.map((item) =>
+              item.id === activeId
+                ? {
+                    ...item,
+                    streaming: false,
+                    text: aborted ? `${item.text}\n\n[stopped]` : item.text
+                  }
+                : item
+            )
+          )
+        }
+        activeIdRef.current = null
+        setBusy(false)
+      }),
+      window.smartide.onError((message: string) => {
+        const activeId = activeIdRef.current
+        setItems((previous) => {
+          if (activeId != null && previous.some((item) => item.id === activeId)) {
+            return previous.map((item) =>
+              item.id === activeId
+                ? {
+                    ...item,
+                    streaming: false,
+                    error: true,
+                    text: item.text ? `${item.text}\n\n${message}` : message
+                  }
+                : item
+            )
+          }
+          return [
+            ...previous,
+            { id: nextId++, role: 'assistant' as const, text: message, error: true }
+          ]
+        })
+        activeIdRef.current = null
+        setBusy(false)
+        if (/api key|settings/i.test(message)) setSettingsOpen(true)
+      }),
+      window.smartide.onCaptureState((state: 'capturing' | 'idle') => {
+        setCapturing(state === 'capturing')
+      }),
+      window.smartide.onIgnoreMouse((ignored: boolean) => {
+        setNotice(
+          ignored ? 'Click-through is on. Press Ctrl+Alt+M to interact again.' : null
+        )
+      }),
+      window.smartide.onShown(() => {
+        inputRef.current?.focus()
+      }),
+      window.smartide.onUiMode((next: Mode) => {
+        setMode(next)
+      })
+    ]
+
+    return () => {
+      offs.forEach((off) => off())
+    }
+  }, [])
+
+  useEffect(() => {
+    void window.smartide.settings.status().then(setStatus)
+  }, [])
+
+  useEffect(() => {
+    const list = listRef.current
+    if (list) list.scrollTop = list.scrollHeight
+  }, [items])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      if (settingsOpen) setSettingsOpen(false)
+      else void window.smartide.hide()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [settingsOpen])
+
+  const changeMode = (next: Mode): void => {
+    setMode(next)
+    void window.smartide.setMode(next)
+  }
+
+  const startCapture = (): void => {
+    if (busy || capturing) return
+    setBusy(true)
+    void window.smartide.capture(mode)
+  }
+
+  const send = (): void => {
+    const text = input.trim()
+    if (!text || busy) return
+    setBusy(true)
+    void window.smartide.prompt(text, mode)
+  }
+
+  const stop = (): void => {
+    void window.smartide.cancel()
+  }
+
+  const openSettings = (): void => {
+    setSettingsOpen(true)
+    void window.smartide.settings.status().then(setStatus)
+  }
+
+  const openInIde = (code: string): void => {
+    void window.smartide.openInIde(code)
+  }
+
+  const answerFromCall = (item: TranscriptEntry, override?: Mode): void => {
+    if (busyRef.current) {
+      setListenNotice('The assistant is still answering the previous request.')
+      return
+    }
+    setListenNotice(null)
+    setCallItems((previous) =>
+      previous.map((entry) => (entry.id === item.id ? { ...entry, answered: true } : entry))
+    )
+    void window.smartide.transcript.markAnswered(item.id).catch((error) => {
+      setListenNotice(`Could not update the transcript: ${cleanError(error)}`)
+    })
+    void window.smartide.answerCall(item.text, override ?? modeRef.current)
+  }
+
+  const transcribeSegment = async (samples: Float32Array): Promise<void> => {
+    let result: SttResult
+    try {
+      result = await window.smartide.transcribe(samples)
+    } catch (error) {
+      setListenNotice(`Speech-to-text failed: ${cleanError(error)}`)
+      return
+    }
+    if (!result.ok) {
+      setListenNotice(result.error ?? 'Speech-to-text failed.')
+      return
+    }
+
+    const text = result.text.replace(/\s+/g, ' ').trim()
+    if (text.length < 3) return
+    const question = looksLikeQuestion(text)
+    if (
+      !question &&
+      (text.split(/\s+/).length < 2 || /^(thank you|thanks for watching|subscribe)\.?$/i.test(text))
+    ) {
+      return
+    }
+    const normalized = text.toLowerCase()
+    const now = Date.now()
+    if (
+      lastLineRef.current &&
+      lastLineRef.current.text === normalized &&
+      now - lastLineRef.current.at < 6000
+    ) {
+      return
+    }
+    lastLineRef.current = { text: normalized, at: now }
+
+    let item: TranscriptEntry
+    try {
+      item = await window.smartide.transcript.append({ text, question })
+    } catch (error) {
+      setListenNotice(`Could not save the transcript: ${cleanError(error)}`)
+      return
+    }
+    setCallItems((previous) => [...previous, item])
+    setListenNotice(null)
+    if (question && autoAnswerRef.current) {
+      const routed = routeQuestion(text)
+      setMode(routed)
+      void window.smartide.setMode(routed)
+      answerFromCall(item, routed)
+    }
+  }
+
+  const startListening = async (): Promise<void> => {
+    if (listenerRef.current || startingRef.current) return
+    startingRef.current = true
+    setListenNotice(null)
+    const listener = new SystemAudioListener()
+    try {
+      await listener.start(
+        (samples) => {
+          void transcribeSegment(samples)
+        },
+        (nextLevel) => setLevel(nextLevel),
+        () => {
+          listenerRef.current = null
+          setListening(false)
+          setLevel(0)
+          setListenNotice('System audio capture stopped. Press Listen to resume.')
+        }
+      )
+      listenerRef.current = listener
+      setListening(true)
+    } catch (error) {
+      setListening(false)
+      setLevel(0)
+      setListenNotice(`Could not listen: ${cleanError(error)}`)
+    } finally {
+      startingRef.current = false
+    }
+  }
+
+  const stopListening = (): void => {
+    listenerRef.current?.stop()
+    listenerRef.current = null
+    setListening(false)
+    setLevel(0)
+  }
+
+  const toggleListening = (): void => {
+    if (listenerRef.current) stopListening()
+    else void startListening()
+  }
+
+  const openTranscriptFile = async (): Promise<void> => {
+    try {
+      const result = await window.smartide.transcript.openFile()
+      if (typeof result === 'string' && result) {
+        setListenNotice(`Could not open the transcript: ${result}`)
+      }
+    } catch (error) {
+      setListenNotice(`Could not open the transcript: ${cleanError(error)}`)
+    }
+  }
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void startListening()
+    }, 350)
+    return () => {
+      window.clearTimeout(timer)
+      listenerRef.current?.stop()
+      listenerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void window.smartide.transcript
+      .load()
+      .then((state) => {
+        if (cancelled) return
+        setTranscriptPath(state.path)
+        setCallItems((previous) => mergeEntries(state.entries, previous))
+      })
+      .catch((error) => {
+        if (!cancelled) setListenNotice(`Could not load the transcript: ${cleanError(error)}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const onComposerKey = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault()
+      send()
+    }
+  }
+
+  return (
+    <div className="app">
+      <header className="titlebar">
+        <div className="brand">
+          <span className={`dot ${busy || capturing || listening ? 'live' : ''}`} />
+          SmartIDE
+        </div>
+        <div className="win-actions">
+          <button className="ghost" onClick={() => void window.smartide.showIde()}>
+            IDE
+          </button>
+          <button className="ghost" onClick={openSettings}>
+            Settings
+          </button>
+          <button className="ghost" onClick={() => void window.smartide.hide()} title="Hide">
+            Hide
+          </button>
+        </div>
+      </header>
+
+      {notice && <div className="banner quiet">{notice}</div>}
+
+      <div className="chat-pane">
+        {status && !status.hasKey && (
+          <div className="banner">
+            No API key. <button onClick={openSettings}>Add one</button> to enable answers.
+          </div>
+        )}
+
+        <InterviewerPanel
+          listening={listening}
+          level={level}
+          items={callItems}
+          autoAnswer={autoAnswer}
+          notice={listenNotice}
+          path={transcriptPath}
+          open={transcriptOpen}
+          onToggle={toggleListening}
+          onToggleOpen={() => setTranscriptOpen((value) => !value)}
+          onAutoAnswer={setAutoAnswer}
+          onAnswer={answerFromCall}
+          onOpenFile={() => void openTranscriptFile()}
+        />
+
+        <div className="messages" ref={listRef}>
+          {items.map((item) => (
+              <div key={item.id} className={`msg ${item.role} ${item.error ? 'error' : ''}`}>
+                {item.role === 'user' ? (
+                  <div className="user-bubble">
+                    <span className="tag">
+                      {item.tag === 'screen'
+                        ? 'SCREEN'
+                        : item.tag === 'call'
+                          ? 'INTERVIEWER'
+                          : 'YOU'}
+                    </span>
+                    {item.text}
+                  </div>
+                ) : (
+                  <>
+                    <MarkdownLite text={item.text} onEdit={openInIde} />
+                    {item.streaming && <span className="caret" />}
+                  </>
+                )}
+              </div>
+            ))}
+        </div>
+
+        <div className="composer">
+          <div className="modes">
+            {(Object.keys(MODE_LABEL) as Mode[]).map((value) => (
+              <button
+                key={value}
+                className={mode === value ? 'mode on' : 'mode'}
+                onClick={() => changeMode(value)}
+                title={MODE_LABEL[value]}
+                aria-label={MODE_LABEL[value]}
+              >
+                {MODE_LETTER[value]}
+              </button>
+            ))}
+          </div>
+          <div className="input-row">
+            <textarea
+              ref={inputRef}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={onComposerKey}
+              rows={2}
+              spellCheck={false}
+            />
+            <div className="row-actions">
+              <button
+                className="ghost"
+                onClick={startCapture}
+                disabled={busy || capturing}
+                aria-label="Capture"
+              >
+                ◉
+              </button>
+              {busy ? (
+                <button className="stop" onClick={stop}>
+                  Stop
+                </button>
+              ) : (
+                <button className="primary" onClick={send} disabled={!input.trim()} aria-label="Send">
+                  ↑
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {(capturing || busy) && (
+          <div className="statusline">
+            <span>{capturing ? 'Capturing…' : 'Working…'}</span>
+          </div>
+        )}
+      </div>
+
+      {settingsOpen && (
+        <SettingsPanel
+          status={status}
+          onClose={() => setSettingsOpen(false)}
+          onStatus={setStatus}
+        />
+      )}
+    </div>
+  )
+}

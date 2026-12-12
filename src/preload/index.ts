@@ -1,0 +1,95 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import { IPC } from '../shared/ipc'
+import type {
+  IdeInjectInfo,
+  Mode,
+  ModelListResult,
+  OpenedFile,
+  ProjectTree,
+  Provider,
+  PythonResult,
+  SaveResult,
+  SavedFile,
+  SettingsStatus,
+  StartedInfo,
+  SttResult,
+  SttStateInfo,
+  SttStatus,
+  TranscriptAppendInput,
+  TranscriptEntry,
+  TranscriptState
+} from '../shared/types'
+
+function subscribe<T extends unknown[]>(
+  channel: string,
+  callback: (...args: T) => void
+): () => void {
+  const listener = (_event: unknown, ...args: any[]): void => {
+    callback(...(args as T))
+  }
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+contextBridge.exposeInMainWorld('smartide', {
+  capture: (mode: Mode) => ipcRenderer.invoke(IPC.agentCapture, mode),
+  prompt: (text: string, mode: Mode) => ipcRenderer.invoke(IPC.agentPrompt, text, mode),
+  answerCall: (text: string, mode: Mode) => ipcRenderer.invoke(IPC.agentCall, text, mode),
+  cancel: () => ipcRenderer.invoke(IPC.agentCancel),
+  hide: () => ipcRenderer.invoke(IPC.windowHide),
+  quit: () => ipcRenderer.invoke(IPC.windowQuit),
+  showIde: () => ipcRenderer.invoke(IPC.windowShowIde),
+  showOverlay: () => ipcRenderer.invoke(IPC.windowShowOverlay),
+  openInIde: (code: string) => ipcRenderer.invoke(IPC.ideOpen, code),
+  ideQuery: (code: string, mode: Mode, selected: boolean) =>
+    ipcRenderer.invoke(IPC.ideQuery, code, mode, selected),
+  setMode: (mode: Mode) => ipcRenderer.invoke(IPC.uiMode, mode),
+  toggleClickThrough: () => ipcRenderer.invoke(IPC.windowToggleIgnoreMouse) as Promise<boolean>,
+  copy: (text: string) => ipcRenderer.invoke(IPC.clipboardWrite, text),
+  runPython: (code: string) => ipcRenderer.invoke(IPC.pythonRun, code) as Promise<PythonResult>,
+  restartPython: () => ipcRenderer.invoke(IPC.pythonRestart),
+  openFile: () => ipcRenderer.invoke(IPC.fileOpen) as Promise<OpenedFile | null>,
+  readFile: (path: string) => ipcRenderer.invoke(IPC.fileRead, path) as Promise<OpenedFile | null>,
+  openFolder: () => ipcRenderer.invoke(IPC.projectOpen) as Promise<ProjectTree | null>,
+  saveFile: (path: string | null, content: string, suggestedName: string) =>
+    ipcRenderer.invoke(IPC.fileSave, path, content, suggestedName) as Promise<SavedFile | null>,
+  transcribe: (samples: Float32Array) =>
+    ipcRenderer.invoke(IPC.sttTranscribe, samples) as Promise<SttResult>,
+  sttStatus: () => ipcRenderer.invoke(IPC.sttStatus) as Promise<SttStatus>,
+  settings: {
+    status: () => ipcRenderer.invoke(IPC.settingsStatus) as Promise<SettingsStatus>,
+    saveKey: (key: string) => ipcRenderer.invoke(IPC.settingsSaveKey, key) as Promise<SaveResult>,
+    saveProvider: (provider: Provider) =>
+      ipcRenderer.invoke(IPC.settingsSaveProvider, provider) as Promise<SaveResult>,
+    saveModel: (model: string, provider: Provider) =>
+      ipcRenderer.invoke(IPC.settingsSaveModel, model, provider) as Promise<SaveResult>,
+    saveGroqKey: (key: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveGroqKey, key) as Promise<SaveResult>,
+    listModels: (provider: Provider, refresh = false) =>
+      ipcRenderer.invoke(IPC.settingsListModels, provider, refresh) as Promise<ModelListResult>
+  },
+  transcript: {
+    load: () => ipcRenderer.invoke(IPC.transcriptLoad) as Promise<TranscriptState>,
+    append: (input: TranscriptAppendInput) =>
+      ipcRenderer.invoke(IPC.transcriptAppend, input) as Promise<TranscriptEntry>,
+    markAnswered: (id: number) =>
+      ipcRenderer.invoke(IPC.transcriptMarkAnswered, id) as Promise<TranscriptEntry | null>,
+    openFile: () => ipcRenderer.invoke(IPC.transcriptOpen)
+  },
+  onStarted: (callback: (info: StartedInfo) => void) =>
+    subscribe(IPC.agentStarted, callback),
+  onDelta: (callback: (text: string) => void) => subscribe(IPC.agentDelta, callback),
+  onFinal: (callback: (info: { aborted: boolean }) => void) =>
+    subscribe(IPC.agentFinal, callback),
+  onError: (callback: (message: string) => void) => subscribe(IPC.agentError, callback),
+  onCaptureState: (callback: (state: 'capturing' | 'idle') => void) =>
+    subscribe(IPC.captureState, callback),
+  onIgnoreMouse: (callback: (ignored: boolean) => void) =>
+    subscribe(IPC.windowIgnoreMouseChanged, callback),
+  onShown: (callback: () => void) => subscribe(IPC.windowShown, callback),
+  onSttState: (callback: (info: SttStateInfo) => void) =>
+    subscribe(IPC.sttState, callback),
+  onIdeInject: (callback: (info: IdeInjectInfo) => void) =>
+    subscribe(IPC.ideInject, callback),
+  onUiMode: (callback: (mode: Mode) => void) => subscribe(IPC.uiMode, callback)
+})

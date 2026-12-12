@@ -1,0 +1,148 @@
+import { app, safeStorage } from 'electron'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import type { Provider, SettingsStatus } from '../shared/types'
+
+const DEFAULT_MODEL = 'claude-sonnet-5-5'
+const DEFAULT_QODER_MODEL = 'Auto'
+
+interface StoredSettings {
+  apiKeyEnc?: string
+  groqKeyEnc?: string
+  provider?: Provider
+  model?: string
+  qoderModel?: string
+}
+
+function settingsPath(): string {
+  return join(app.getPath('userData'), 'settings.json')
+}
+
+function readSettings(): StoredSettings {
+  try {
+    return JSON.parse(readFileSync(settingsPath(), 'utf8')) as StoredSettings
+  } catch {
+    return {}
+  }
+}
+
+function writeSettings(settings: StoredSettings): void {
+  const file = settingsPath()
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify(settings, null, 2), { mode: 0o600 })
+}
+
+function isProvider(value: unknown): value is Provider {
+  return value === 'anthropic' || value === 'qoder'
+}
+
+export function resolveApiKey(): string | null {
+  const fromEnv = process.env.ANTHROPIC_API_KEY?.trim()
+  if (fromEnv) return fromEnv
+
+  const encrypted = readSettings().apiKeyEnc
+  if (!encrypted) return null
+
+  try {
+    return safeStorage.decryptString(Buffer.from(encrypted, 'base64'))
+  } catch {
+    return null
+  }
+}
+
+export function resolveProvider(): Provider {
+  const fromEnv = process.env.SMARTIDE_PROVIDER?.trim().toLowerCase()
+  if (fromEnv === 'anthropic' || fromEnv === 'qoder') return fromEnv
+  const stored = readSettings().provider
+  return isProvider(stored) ? stored : 'anthropic'
+}
+
+export function resolveModel(): string {
+  return process.env.SMARTIDE_MODEL?.trim() || readSettings().model?.trim() || DEFAULT_MODEL
+}
+
+export function resolveQoderModel(): string {
+  return (
+    process.env.SMARTIDE_QODER_MODEL?.trim() ||
+    readSettings().qoderModel?.trim() ||
+    DEFAULT_QODER_MODEL
+  )
+}
+
+export function resolveGroqKey(): string | null {
+  const fromEnv = process.env.GROQ_API_KEY?.trim()
+  if (fromEnv) return fromEnv
+
+  const encrypted = readSettings().groqKeyEnc
+  if (!encrypted) return null
+
+  try {
+    return safeStorage.decryptString(Buffer.from(encrypted, 'base64'))
+  } catch {
+    return null
+  }
+}
+
+export function getSettingsStatus(): SettingsStatus {
+  const hasEnv = Boolean(process.env.ANTHROPIC_API_KEY?.trim())
+  const hasStored = Boolean(readSettings().apiKeyEnc)
+  const groqEnv = Boolean(process.env.GROQ_API_KEY?.trim())
+  const groqStored = Boolean(readSettings().groqKeyEnc)
+  return {
+    hasKey: hasEnv || hasStored,
+    keySource: hasEnv ? 'env' : hasStored ? 'stored' : 'none',
+    provider: resolveProvider(),
+    model: resolveModel(),
+    qoderModel: resolveQoderModel(),
+    groqKeySource: groqEnv ? 'env' : groqStored ? 'stored' : 'none'
+  }
+}
+
+export function saveApiKey(key: string): SettingsStatus {
+  const trimmed = key.trim()
+  if (trimmed.length < 10) {
+    throw new Error('That key looks too short.')
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Encrypted credential storage is unavailable on this system.')
+  }
+  const settings = readSettings()
+  settings.apiKeyEnc = safeStorage.encryptString(trimmed).toString('base64')
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveGroqKey(key: string): SettingsStatus {
+  const trimmed = key.trim()
+  if (trimmed.length < 10) {
+    throw new Error('That key looks too short.')
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Encrypted credential storage is unavailable on this system.')
+  }
+  const settings = readSettings()
+  settings.groqKeyEnc = safeStorage.encryptString(trimmed).toString('base64')
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveProvider(provider: Provider): SettingsStatus {
+  const settings = readSettings()
+  settings.provider = provider
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveModel(model: string, provider: Provider = resolveProvider()): SettingsStatus {
+  const settings = readSettings()
+  const trimmed = model.trim()
+  if (provider === 'qoder') {
+    if (trimmed) settings.qoderModel = trimmed
+    else delete settings.qoderModel
+  } else {
+    if (trimmed) settings.model = trimmed
+    else delete settings.model
+  }
+  writeSettings(settings)
+  return getSettingsStatus()
+}

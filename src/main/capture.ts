@@ -1,0 +1,52 @@
+import { desktopCapturer, screen } from 'electron'
+
+const MAX_EDGE = 1920
+const JPEG_QUALITY = 82
+
+export interface Screenshot {
+  data: string
+  width: number
+  height: number
+  displayId: string
+}
+
+export async function captureActiveDisplay(): Promise<Screenshot> {
+  const cursor = screen.getCursorScreenPoint()
+  const display = screen.getDisplayNearestPoint(cursor)
+  const scale = display.scaleFactor || 1
+  const nativeWidth = display.size.width * scale
+  const nativeHeight = display.size.height * scale
+  const downscale = Math.min(1, MAX_EDGE / Math.max(nativeWidth, nativeHeight))
+  const width = Math.max(1, Math.round(nativeWidth * downscale))
+  const height = Math.max(1, Math.round(nativeHeight * downscale))
+
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width, height },
+    fetchWindowIcons: false
+  })
+
+  if (!sources.length) {
+    throw new Error('No screen capture sources are available.')
+  }
+
+  const displays = screen.getAllDisplays()
+  const displayIndex = displays.findIndex((item) => item.id === display.id)
+  const source =
+    sources.find((item) => item.display_id && item.display_id === String(display.id)) ??
+    (displayIndex >= 0 ? sources[displayIndex] : undefined) ??
+    sources[0]
+
+  const image = source.thumbnail
+  const size = image.getSize()
+  if (!size.width || !size.height) {
+    throw new Error('Screen capture returned an empty image.')
+  }
+
+  return {
+    data: image.toJPEG(JPEG_QUALITY).toString('base64'),
+    width: size.width,
+    height: size.height,
+    displayId: String(display.id)
+  }
+}

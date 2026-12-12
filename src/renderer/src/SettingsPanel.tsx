@@ -1,0 +1,260 @@
+import { useCallback, useEffect, useState } from 'react'
+import type { ReactElement } from 'react'
+import type { ModelOption, Provider, SettingsStatus } from '../../shared/types'
+
+interface Props {
+  status: SettingsStatus | null
+  onClose: () => void
+  onStatus: (status: SettingsStatus) => void
+}
+
+const KEY_HINTS: Record<SettingsStatus['keySource'], string> = {
+  env: 'Using ANTHROPIC_API_KEY from the environment. It overrides any saved key.',
+  stored: 'A key is saved and encrypted for this Windows user.',
+  none: 'No key set yet.'
+}
+
+const GROQ_HINTS: Record<SettingsStatus['groqKeySource'], string> = {
+  env: 'Using GROQ_API_KEY from the environment. It overrides any saved key.',
+  stored: 'Groq fallback is saved and encrypted for this Windows user.',
+  none: 'Optional. Local Whisper runs first; Groq transcribes only if the local model fails.'
+}
+
+const PROVIDER_HINTS: Record<Provider, string> = {
+  anthropic: 'Claude models are read from your Anthropic key. The key stays encrypted on this PC.',
+  qoder:
+    'Runs through the Qoder CLI signed in on this PC, using your Qoder plan. No Anthropic key is needed.'
+}
+
+export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElement {
+  const [keyDraft, setKeyDraft] = useState('')
+  const [groqDraft, setGroqDraft] = useState('')
+  const [message, setMessage] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [provider, setProvider] = useState<Provider>('anthropic')
+  const [models, setModels] = useState<ModelOption[]>([])
+  const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelsError, setModelsError] = useState<string | null>(null)
+  const [selectedModel, setSelectedModel] = useState('')
+
+  const activeProvider = status?.provider
+
+  useEffect(() => {
+    if (!status) return
+    setProvider(status.provider)
+    setSelectedModel(status.provider === 'qoder' ? status.qoderModel : status.model)
+  }, [status])
+
+  const loadModels = useCallback(async (target: Provider, refresh = false): Promise<void> => {
+    setModelsLoading(true)
+    setModelsError(null)
+    try {
+      const result = await window.smartide.settings.listModels(target, refresh)
+      setModels(result.models)
+      if (!result.ok) setModelsError(result.error ?? 'Could not load models.')
+    } catch (error) {
+      setModelsError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setModelsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!activeProvider) return
+    void loadModels(activeProvider)
+  }, [activeProvider, loadModels])
+
+  const saveKey = async (): Promise<void> => {
+    if (!keyDraft.trim()) {
+      setMessage('Paste a key first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveKey(keyDraft)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setKeyDraft('')
+      setMessage('Key encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the key.')
+    }
+  }
+
+  const saveGroq = async (): Promise<void> => {
+    if (!groqDraft.trim()) {
+      setMessage('Paste a Groq key first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveGroqKey(groqDraft)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setGroqDraft('')
+      setMessage('Groq fallback key encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the Groq key.')
+    }
+  }
+
+  const chooseProvider = async (next: Provider): Promise<void> => {
+    if (saving || next === provider) return
+    setSaving(true)
+    const result = await window.smartide.settings.saveProvider(next)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setMessage(next === 'qoder' ? 'Using the Qoder CLI.' : 'Using the Claude API.')
+    } else {
+      setMessage(result.error ?? 'Could not switch providers.')
+    }
+  }
+
+  const chooseModel = async (modelId: string): Promise<void> => {
+    if (!modelId || saving) return
+    setSelectedModel(modelId)
+    setSaving(true)
+    const result = await window.smartide.settings.saveModel(modelId, provider)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setMessage('Model saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the model.')
+      if (status) setSelectedModel(provider === 'qoder' ? status.qoderModel : status.model)
+    }
+  }
+
+  const options =
+    selectedModel && !models.some((model) => model.id === selectedModel)
+      ? [{ id: selectedModel, displayName: `${selectedModel} (current)` }, ...models]
+      : models
+
+  return (
+    <div className="scrim" onMouseDown={onClose}>
+      <div className="sheet" onMouseDown={(event) => event.stopPropagation()}>
+        <div className="sheet-head">
+          <h2>Settings</h2>
+          <button className="ghost" onClick={onClose} aria-label="Close settings">
+            Close
+          </button>
+        </div>
+
+        <span className="field-label">Backend</span>
+        <div className="segmented" role="group" aria-label="Backend">
+          <button
+            type="button"
+            className={provider === 'anthropic' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'anthropic'}
+            onClick={() => void chooseProvider('anthropic')}
+            disabled={saving}
+          >
+            Claude API
+          </button>
+          <button
+            type="button"
+            className={provider === 'qoder' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'qoder'}
+            onClick={() => void chooseProvider('qoder')}
+            disabled={saving}
+          >
+            Qoder CLI
+          </button>
+        </div>
+        <p className="hint">{PROVIDER_HINTS[provider]}</p>
+
+        <label className="field">
+          <span>Model</span>
+          <select
+            value={selectedModel}
+            onChange={(event) => void chooseModel(event.target.value)}
+            disabled={saving || modelsLoading || options.length === 0}
+          >
+            {options.length === 0 && <option value="">{modelsLoading ? 'Loading…' : 'No models'}</option>}
+            {options.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.displayName}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="model-row">
+          <button
+            className="ghost"
+            onClick={() => void loadModels(provider, true)}
+            disabled={saving || modelsLoading}
+          >
+            {modelsLoading ? 'Loading models…' : 'Refresh models'}
+          </button>
+          <span className="hint">
+            {modelsLoading
+              ? provider === 'qoder'
+                ? 'Reading your Qoder account…'
+                : 'Reading your Anthropic account…'
+              : `${models.length} available`}
+          </span>
+        </div>
+        {modelsError && <p className="hint warn">{modelsError}</p>}
+
+        <label className="field">
+          <span>Anthropic API key</span>
+          <input
+            type="password"
+            value={keyDraft}
+            onChange={(event) => setKeyDraft(event.target.value)}
+            placeholder={status?.hasKey ? 'Paste a new key to replace the saved one' : 'sk-ant-...'}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">{status ? KEY_HINTS[status.keySource] : 'Checking…'}</p>
+        <button className="primary wide" onClick={saveKey} disabled={saving}>
+          Save key
+        </button>
+
+        <label className="field">
+          <span>Groq API key — speech-to-text fallback</span>
+          <input
+            type="password"
+            value={groqDraft}
+            onChange={(event) => setGroqDraft(event.target.value)}
+            placeholder={
+              status && status.groqKeySource !== 'none'
+                ? 'Paste a new key to replace the saved one'
+                : 'gsk_...'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">{status ? GROQ_HINTS[status.groqKeySource] : 'Checking…'}</p>
+        <button className="ghost wide" onClick={saveGroq} disabled={saving}>
+          Save Groq key
+        </button>
+        <button
+          className="ghost wide"
+          onClick={() => void window.smartide.restartPython()}
+          disabled={saving}
+        >
+          Restart Python kernel
+        </button>
+        <p className="hint">
+          The IDE's Run button executes code in a persistent local Python process with your Windows
+          user privileges.
+        </p>
+
+        {message && <p className="hint">{message}</p>}
+
+        <div className="sheet-foot">
+          <span className="hint">
+            Ctrl+Alt+Shift+Space summon · Ctrl+Alt+Enter capture · Ctrl+Alt+M click-through
+          </span>
+          <button className="danger" onClick={() => void window.smartide.quit()}>
+            Quit SmartIDE
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
