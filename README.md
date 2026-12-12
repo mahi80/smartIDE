@@ -17,6 +17,38 @@
 - **Python 3 with pip** — the IDE looks for `SMARTIDE_PYTHON`, a Microsoft Store Python, the `py` launcher, then `python` on `PATH`. Running cells and `!pip install` need it.
 - Keys stay on the machine where you saved them: Anthropic/Groq keys and GitHub/GitLab tokens are encrypted per Windows user (DPAPI). Add them in **Settings** on each PC, or set `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `GITHUB_TOKEN` / `GITLAB_TOKEN` as environment variables before launch.
 
+### Check Git and Python
+
+Open PowerShell (Win+X → Terminal) and run:
+
+```powershell
+git --version
+python --version
+python -m pip --version
+where.exe git
+where.exe python
+```
+
+Expected: `git version 2.xx.x.windows.1`, `Python 3.12.x` (3.10+ works), and a pip path under `...\site-packages\pip`. If `python` opens the Microsoft Store, only the store alias exists — go to Settings → Apps → Advanced app settings → App execution aliases, turn off `python.exe` and `python3.exe`, then install Python below.
+
+### Install from PowerShell
+
+```powershell
+winget install --id Git.Git -e --source winget
+winget install --id Python.Python.3.13 -e --source winget
+python -m ensurepip --upgrade
+```
+
+If `winget` is unavailable, install [Git for Windows](https://git-scm.com/download/win) (keep the default "Git from the command line and also from 3rd-party software" PATH option) and [Python for Windows](https://www.python.org/downloads/windows/) (tick "Add python.exe to PATH" and the py launcher).
+
+Close and reopen PowerShell, then verify again:
+
+```powershell
+git --version; python --version; python -m pip --version
+```
+
+Restart SmartIDE after installing Git or Python so it picks up `PATH`.
+
 ## Using it
 
 | Shortcut | Action |
