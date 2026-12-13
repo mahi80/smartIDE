@@ -107,6 +107,12 @@ export interface SavedFile {
   name: string
 }
 
+export interface DockerStatus {
+  installed: boolean
+  running: boolean
+  version: string
+}
+
 export interface IdeInjectInfo {
   code: string
   nonce: number
@@ -296,6 +302,7 @@ export interface SmartIdeApi {
   showOverlay(): Promise<unknown>
   toggleMaximize(): Promise<boolean>
   onMaximized(cb: (maximized: boolean) => void): () => void
+  appVersion(): Promise<string>
   openInIde(code: string): Promise<unknown>
   ideQuery(code: string, mode: Mode, selected: boolean): Promise<unknown>
   editorSync(snapshot: EditorSnapshot): Promise<unknown>
@@ -326,6 +333,7 @@ export interface SmartIdeApi {
     content: string,
     suggestedName: string
   ): Promise<SavedFile | null>
+  dockerStatus(): Promise<DockerStatus>
   transcribe(samples: Float32Array): Promise<SttResult>
   sttStatus(): Promise<SttStatus>
   cloud: {

@@ -5,7 +5,7 @@
 [![Download SmartIDE for Windows](https://img.shields.io/badge/Download-Windows%20installer-5f7cf7?logo=windows&logoColor=white)](https://github.com/mahi80/smartIDE/releases/latest/download/SmartIDE-Setup.exe)
 
 1. Click the button above, then double-click `SmartIDE-Setup.exe`.
-2. The app installs only for your Windows user. If Git or Python is missing, setup asks whether to install it: Git shows the normal Windows administrator (UAC) prompt, Python installs for your user without admin rights. Decline both to install them yourself later.
+2. The app installs only for your Windows user. If Git, Python, Docker Desktop or Cloudflare Tunnel (`cloudflared`) is missing, setup asks whether to install it: Git and Docker show the normal Windows administrator (UAC) prompt, Python installs for your user without admin rights, and cloudflared is a small per-user install. Decline any of them to install it yourself later.
 3. Launch **SmartIDE** from the Start menu.
 
 > The build is not code-signed, so SmartScreen may show "Windows protected your PC" the first time. Choose **More info → Run anyway**.
@@ -40,16 +40,18 @@ Download from the [latest release](https://github.com/mahi80/smartIDE/releases/l
 
 Ubuntu notes:
 
-- Install **git** and **python3** with pip (`sudo apt install git python3 python3-pip`) for Clone/Push and the Python console; the editor and assistant run without them.
+- Install **git** and **python3** with pip (`sudo apt install git python3 python3-pip`) for Clone/Push and the Python console; the editor and assistant run without them. Install `docker.io` or Docker Desktop if you want the Docker Build/Compose buttons.
 - Settings, API keys and cached data live in `~/.config/smartide`.
 - The screen-aware overlay capture is macOS-only; on Linux SmartIDE provides the IDE, terminal, repository chat and live sharing.
 
 ## On a new Windows PC
 
 - Windows 10/11 (x64).
-- Keep the installer open when it offers Git and Python — accepting both gives a working Clone/Push and Python console without extra steps. The Git install is the only part that asks for administrator approval.
+- Keep the installer open when it offers Git, Python, Docker Desktop and cloudflared — accepting them gives a working Clone/Push, Python console, container build and Share/Live session without extra steps. Git and Docker are the parts that ask for administrator approval.
 - **Git for Windows** on `PATH` — needed for Clone, Push and Pull. Editing, the assistant and the Python console run without it.
 - **Python 3 with pip** — the IDE looks for `SMARTIDE_PYTHON`, a Microsoft Store Python, the `py` launcher, then `python` on `PATH`. Running cells and `!pip install` need it.
+- **Docker Desktop** (optional) — enables **Docker Build** when a `Dockerfile` is open and **Compose Up** for `docker-compose.yml`/`compose.yml`; both run in the integrated terminal. Docker Desktop needs WSL2.
+- **Cloudflare Tunnel** (optional) — used by Share/Live sessions; SmartIDE can also download it on demand.
 - Keys stay on the machine where you saved them: Anthropic/Groq keys and GitHub/GitLab tokens are encrypted per Windows user (DPAPI). Add them in **Settings** on each PC, or set `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `GITHUB_TOKEN` / `GITLAB_TOKEN` as environment variables before launch.
 
 ### First test on the laptop
@@ -112,6 +114,9 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 - The overlay starts listening on launch; the mic button pauses/resumes. Every transcript line has **×** to hide it and **R** restores hidden lines.
 - **Max** in the overlay titlebar maximizes or restores the window (it stays excluded from screen capture). Drag the horizontal grip under the transcript or above the code mirror to resize either pane and free up room for answers.
 - Drag the dividers between the project list, the editor and the Assistant to resize them, and the divider above the bottom dock to grow or shrink it. Output and Terminal share the dock side by side, with a divider between them. Sizes are remembered per Windows/macOS user.
+- Files open in **tabs**: clicking another file in the tree adds a tab instead of replacing the current buffer, clicking an already-open file focuses its tab, and `Ctrl+W` closes a tab (middle-click works too). Each tab keeps its own undo history and unsaved state; switching is `Ctrl+Tab` / `Ctrl+Shift+Tab`.
+- Syntax highlighting covers Python, JavaScript/TypeScript (including JSX/TSX), JSON, HTML, CSS, Markdown, SQL and YAML. Markdown tabs have a **Preview** toggle, and `.csv`/`.tsv` files open in a scrollable table with a **Raw** toggle for editing the text.
+- If the open file is a `Dockerfile` or a compose file, the toolbar shows **Docker Build** or **Compose Up**, which checks that Docker Desktop is running and sends the command to the integrated terminal.
 
 ## Repository chat
 
@@ -166,7 +171,7 @@ How it is built:
 **Open logs** in Settings opens `%APPDATA%\smartide\logs`:
 
 - `main.log` — app startup, assistant errors, git and clone failures. Rotates to `main.log.1` past 1 MB.
-- `setup.log` — installer Git/Python detection, your Yes/No choices, and winget/Python exit codes and output. If that folder cannot be written during setup, check `%TEMP%\smartide-setup.log`.
+- `setup.log` — installer Git/Python/Docker/cloudflared detection, your Yes/No choices, and winget/Python exit codes and output. If that folder cannot be written during setup, check `%TEMP%\smartide-setup.log`.
 - Keys and tokens are never written to these files; anything matching a key pattern is redacted.
 
 ## Build from source
@@ -174,7 +179,7 @@ How it is built:
 ```bash
 npm install
 npm run dev        # development app
-npm test           # pairing and protocol unit tests
+npm test           # pairing, protocol and CSV parser unit tests
 npm run build      # bundle main/preload/renderer into out/
 npm run dist:win   # NSIS one-click installer in release/ (Windows)
 npm run dist:mac   # DMG in release/ (run on a Mac)
@@ -182,4 +187,4 @@ npm run dist:mac   # DMG in release/ (run on a Mac)
 
 ## Platforms
 
-Windows 10/11 (x64) and macOS (Apple Silicon and Intel) are supported. The Windows one-click installer is published above; macOS DMGs are built by the `mac.yml` GitHub Actions workflow on `v*` tags (or manually) and attached to the release — the app is ad-hoc signed, so expect right-click → Open or the `xattr -cr` step on first launch. Linux is not packaged yet: an AppImage needs `chmod +x`, and system-audio loopback needs per-platform permissions (Screen Recording / audio capture on macOS, a PulseAudio/PipeWire monitor on Linux).
+Windows 10/11 (x64), macOS (Apple Silicon and Intel) and Ubuntu (x64 AppImage + deb) are supported. The Windows one-click installer is published above; macOS DMGs are built by the `mac.yml` workflow and Linux packages by the `linux.yml` workflow on `v*` tags (or manually), then attached to the release. The macOS app is ad-hoc signed, so expect right-click → Open or the `xattr -cr` step on first launch. The AppImage needs `libfuse2`/`libfuse2t64` (or `--appimage-extract-and-run`), and system-audio loopback needs per-platform permissions (Screen Recording / audio capture on macOS, a PulseAudio/PipeWire monitor on Linux).

@@ -12,7 +12,7 @@ import {
   shell
 } from 'electron'
 import Anthropic from '@anthropic-ai/sdk'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { unwatchFile, watchFile } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -24,6 +24,7 @@ import type {
   CollabActionResult,
   CollabState,
   CollabUpdate,
+  DockerStatus,
   EditorSnapshot,
   GitStatusInfo,
   Mode,
@@ -619,6 +620,8 @@ function registerIpc(): void {
     showOverlay()
   })
 
+  ipcMain.handle(IPC.appVersion, () => app.getVersion())
+
   ipcMain.handle(IPC.ideOpen, (_event, code: unknown) => {
     const text = String(code ?? '')
     if (!text.trim()) return
@@ -821,7 +824,12 @@ function registerIpc(): void {
       filters: [
         {
           name: 'Code',
-          extensions: ['py', 'js', 'jsx', 'ts', 'tsx', 'json', 'md', 'txt', 'css', 'html']
+          extensions: [
+            'py', 'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'json', 'md', 'markdown', 'txt',
+            'css', 'scss', 'html', 'htm', 'csv', 'tsv', 'yml', 'yaml', 'sql', 'toml', 'ini',
+            'sh', 'ps1', 'bat', 'java', 'kt', 'go', 'rs', 'c', 'h', 'cpp', 'hpp', 'rb', 'php',
+            'xml', 'gradle'
+          ]
         },
         { name: 'All files', extensions: ['*'] }
       ]
@@ -890,6 +898,10 @@ function registerIpc(): void {
           defaultPath: join(app.getPath('documents'), name),
           filters: [
             { name: 'Python', extensions: ['py'] },
+            { name: 'Markdown', extensions: ['md', 'markdown'] },
+            { name: 'CSV', extensions: ['csv', 'tsv'] },
+            { name: 'JSON', extensions: ['json'] },
+            { name: 'Text', extensions: ['txt'] },
             { name: 'All files', extensions: ['*'] }
           ]
         })
@@ -900,6 +912,62 @@ function registerIpc(): void {
       return { path, name: basename(path) }
     }
   )
+
+  ipcMain.handle(IPC.dockerStatus, async (): Promise<DockerStatus> => {
+    const binaries = ['docker']
+    if (process.platform === 'win32') {
+      const programFiles = process.env.ProgramFiles
+      const programFilesX86 = process.env['ProgramFiles(x86)']
+      const localAppData = process.env.LOCALAPPDATA
+      if (programFiles) {
+        binaries.push(join(programFiles, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe'))
+      }
+      if (programFilesX86) {
+        binaries.push(
+          join(programFilesX86, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe')
+        )
+      }
+      if (localAppData) {
+        binaries.push(join(localAppData, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe'))
+      }
+    }
+    const probe = (binary: string, args: string[]): Promise<string> =>
+      new Promise((resolve, reject) => {
+        execFile(
+          binary,
+          args,
+          { timeout: 4000, windowsHide: true, maxBuffer: 64 * 1024 },
+          (error, stdout) => {
+            if (error) reject(error)
+            else resolve(stdout.trim())
+          }
+        )
+      })
+    const probeAny = async (args: string[]): Promise<string> => {
+      let lastError: unknown = null
+      for (const binary of binaries) {
+        try {
+          return await probe(binary, args)
+        } catch (error) {
+          lastError = error
+        }
+      }
+      throw lastError ?? new Error('docker was not found')
+    }
+    try {
+      const version = await probeAny(['--version'])
+      let running = false
+      try {
+        await probeAny(['info', '--format', '{{.ServerVersion}}'])
+        running = true
+      } catch {
+        running = false
+      }
+      return { installed: true, running, version }
+    } catch {
+      return { installed: false, running: false, version: '' }
+    }
+  })
 
   ipcMain.handle(
     IPC.settingsSaveKey,

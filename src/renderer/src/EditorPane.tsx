@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { MutableRefObject, ReactElement } from 'react'
 import { basicSetup } from 'codemirror'
-import { EditorState } from '@codemirror/state'
+import { Compartment, EditorState } from '@codemirror/state'
+import type { Extension } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
 import {
   completeFromList,
@@ -9,9 +10,18 @@ import {
   type CompletionSource
 } from '@codemirror/autocomplete'
 import { python, pythonLanguage } from '@codemirror/lang-python'
+import { javascript } from '@codemirror/lang-javascript'
+import { json } from '@codemirror/lang-json'
+import { html } from '@codemirror/lang-html'
+import { css } from '@codemirror/lang-css'
+import { markdown } from '@codemirror/lang-markdown'
+import { sql } from '@codemirror/lang-sql'
+import { yaml } from '@codemirror/lang-yaml'
 import { oneDark } from '@codemirror/theme-one-dark'
 import type { EditorSnapshot, PythonResult } from '../../shared/types'
 import { aiCompletion } from './aiComplete'
+import { CsvTable } from './DataViews'
+import { MarkdownLite } from './MarkdownLite'
 import { MOD } from './platform'
 import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
 import { TerminalPane } from './TerminalPane'
@@ -42,6 +52,16 @@ interface EditorPaneProps {
   readCodeRef?: MutableRefObject<(() => EditorRead) | null>
   contextRef?: MutableRefObject<(() => EditorSnapshot | null) | null>
   replaceRef?: MutableRefObject<((find: string, replacement: string) => boolean) | null>
+}
+
+type TabMode = 'edit' | 'preview' | 'table'
+
+interface TabInfo {
+  id: number
+  name: string
+  path: string | null
+  dirty: boolean
+  mode: TabMode
 }
 
 const kernelCompletions: CompletionSource = async (context) => {
@@ -92,6 +112,80 @@ const smartCompletion = [
   pythonLanguage.data.of({ autocomplete: kernelCompletions })
 ]
 
+const languageSlot = new Compartment()
+
+function isMarkdown(name: string): boolean {
+  return /\.(md|markdown|mdx)$/i.test(name)
+}
+
+function isCsv(name: string): boolean {
+  return /\.(csv|tsv|tab)$/i.test(name)
+}
+
+function dockerKindFor(name: string): 'dockerfile' | 'compose' | null {
+  if (/^dockerfile/i.test(name) || /\.dockerfile$/i.test(name)) return 'dockerfile'
+  if (/^(docker-)?compose\.ya?ml$/i.test(name)) return 'compose'
+  return null
+}
+
+function defaultMode(name: string): TabMode {
+  return isCsv(name) ? 'table' : 'edit'
+}
+
+function languageFor(name: string): Extension {
+  const ext = name.toLowerCase().split('.').pop() ?? ''
+  switch (ext) {
+    case 'py':
+    case 'pyw':
+      return [python(), smartCompletion]
+    case 'js':
+    case 'mjs':
+    case 'cjs':
+      return javascript()
+    case 'jsx':
+      return javascript({ jsx: true })
+    case 'ts':
+    case 'mts':
+    case 'cts':
+      return javascript({ typescript: true })
+    case 'tsx':
+      return javascript({ jsx: true, typescript: true })
+    case 'json':
+    case 'jsonc':
+    case 'webmanifest':
+      return json()
+    case 'html':
+    case 'htm':
+    case 'vue':
+    case 'svelte':
+      return html()
+    case 'css':
+    case 'scss':
+    case 'less':
+      return css()
+    case 'md':
+    case 'markdown':
+    case 'mdx':
+      return markdown()
+    case 'sql':
+      return sql()
+    case 'yaml':
+    case 'yml':
+      return yaml()
+    default:
+      return []
+  }
+}
+
+function placeholderFor(name: string): string {
+  if (/\.py$/i.test(name)) {
+    return `# Write Python here. ${MOD}+Enter runs the buffer. !pip install <pkg> installs a package.`
+  }
+  if (isMarkdown(name)) return `Markdown file — use Preview to render it. ${MOD}+S saves.`
+  if (isCsv(name)) return 'Comma-separated values — switch to Raw to edit the text.'
+  return `Edit ${name}. ${MOD}+S saves · ${MOD}+W closes the tab · ${MOD}+Enter runs (Python).`
+}
+
 const theme = EditorView.theme(
   {
     '&': { height: '100%', backgroundColor: '#07090d', color: '#d6dbe7' },
@@ -127,24 +221,31 @@ export function EditorPane({
   const dockRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const loadingRef = useRef(false)
-  const draftTimer = useRef<number | null>(null)
+  const liveTimers = useRef(new Map<number, number>())
   const pathRef = useRef<string | null>(null)
   const nameRef = useRef('untitled.py')
-  const dirtyRef = useRef(false)
   const noteTimer = useRef<number | null>(null)
 
-  const [fileName, setFileName] = useState('untitled.py')
-  const [filePath, setFilePath] = useState<string | null>(null)
-  const [dirty, setDirty] = useState(false)
+  const initialTab: TabInfo = { id: 0, name: 'untitled.py', path: null, dirty: false, mode: 'edit' }
+  const tabsRef = useRef<TabInfo[]>([initialTab])
+  const nextIdRef = useRef(1)
+  const activeIdRef = useRef(0)
+  const statesRef = useRef(new Map<number, EditorState>())
+  const [tabs, setTabs] = useState<TabInfo[]>([initialTab])
+  const [activeId, setActiveId] = useState(0)
+
   const [ready, setReady] = useState(false)
   const [cursor, setCursor] = useState('1:1')
   const [note, setNote] = useState<string | null>(null)
   const [output, setOutput] = useState<PythonResult | null>(null)
   const [termFocus, setTermFocus] = useState(0)
   const [termKey, setTermKey] = useState(0)
+  const [termCommand, setTermCommand] = useState<{ text: string; nonce: number } | null>(null)
   const [running, setRunning] = useState(false)
   const [dockPct, setDockPct] = useState(() => loadLayoutNumber('smartide.layout.dock', 42))
   const [outputPct, setOutputPct] = useState(() => loadLayoutNumber('smartide.layout.output', 42))
+
+  const activeTab = tabs.find((tab) => tab.id === activeId) ?? tabs[0]
 
   useEffect(() => {
     saveLayoutNumber('smartide.layout.dock', dockPct)
@@ -170,11 +271,13 @@ export function EditorPane({
   const saveRef = useRef<() => void>(() => {})
   const openRef = useRef<() => void>(() => {})
   const terminalRef = useRef<() => void>(() => {})
+  const closeRef = useRef<() => void>(() => {})
+  const newRef = useRef<() => void>(() => {})
+  const cycleRef = useRef<(delta: number) => void>(() => {})
   const runningRef = useRef(false)
 
-  nameRef.current = fileName
-  pathRef.current = filePath
-  dirtyRef.current = dirty
+  nameRef.current = activeTab?.name ?? 'untitled.py'
+  pathRef.current = activeTab?.path ?? null
 
   const flash = (message: string): void => {
     setNote(message)
@@ -182,97 +285,225 @@ export function EditorPane({
     noteTimer.current = window.setTimeout(() => setNote(null), 2600)
   }
 
-  useEffect(() => {
-    return () => {
-      if (noteTimer.current != null) window.clearTimeout(noteTimer.current)
+  const commitTabs = (next: TabInfo[]): void => {
+    tabsRef.current = next
+    setTabs(next)
+  }
+
+  const patchTab = (id: number, patch: Partial<TabInfo>): void => {
+    commitTabs(tabsRef.current.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)))
+  }
+
+  const markDirty = (id: number): void => {
+    const tab = tabsRef.current.find((entry) => entry.id === id)
+    if (!tab) return
+    if (!tab.dirty) patchTab(id, { dirty: true })
+    if (!tab.path) return
+    const previous = liveTimers.current.get(id)
+    if (previous != null) window.clearTimeout(previous)
+    liveTimers.current.set(
+      id,
+      window.setTimeout(() => {
+        liveTimers.current.delete(id)
+        const file = tabsRef.current.find((entry) => entry.id === id)
+        if (!file?.path) return
+        const state =
+          id === activeIdRef.current ? viewRef.current?.state : statesRef.current.get(id)
+        if (state) window.smartide.editorLive(file.path, state.doc.toString())
+      }, 250)
+    )
+  }
+
+  const makeState = (tab: TabInfo, text: string): EditorState =>
+    EditorState.create({
+      doc: text,
+      extensions: [
+        keymap.of([
+          {
+            key: 'Mod-Enter',
+            run: () => {
+              runRef.current()
+              return true
+            }
+          },
+          {
+            key: 'Mod-s',
+            run: () => {
+              saveRef.current()
+              return true
+            }
+          },
+          {
+            key: 'Mod-o',
+            run: () => {
+              openRef.current()
+              return true
+            }
+          },
+          {
+            key: 'Mod-w',
+            run: () => {
+              closeRef.current()
+              return true
+            }
+          },
+          {
+            key: 'Mod-n',
+            run: () => {
+              newRef.current()
+              return true
+            }
+          },
+          {
+            key: 'Mod-`',
+            run: () => {
+              terminalRef.current()
+              return true
+            }
+          },
+          {
+            key: 'Ctrl-Tab',
+            run: () => {
+              cycleRef.current(1)
+              return true
+            }
+          },
+          {
+            key: 'Ctrl-Shift-Tab',
+            run: () => {
+              cycleRef.current(-1)
+              return true
+            }
+          }
+        ]),
+        basicSetup,
+        languageSlot.of(languageFor(tab.name)),
+        aiCompletion(),
+        oneDark,
+        theme,
+        placeholder(placeholderFor(tab.name)),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged && !loadingRef.current) {
+            markDirty(tab.id)
+          }
+          if (update.docChanged || update.selectionSet) {
+            const head = update.state.selection.main.head
+            const line = update.state.doc.lineAt(head)
+            setCursor(`${line.number}:${head - line.from + 1}`)
+          }
+        })
+      ]
+    })
+
+  const activateTab = (id: number): void => {
+    const view = viewRef.current
+    if (!view) return
+    if (id === activeIdRef.current) {
+      view.focus()
+      return
     }
-  }, [])
+    if (tabsRef.current.some((tab) => tab.id === activeIdRef.current)) {
+      statesRef.current.set(activeIdRef.current, view.state)
+    }
+    const next = statesRef.current.get(id)
+    if (!next) return
+    view.setState(next)
+    activeIdRef.current = id
+    setActiveId(id)
+    const head = next.selection.main.head
+    const line = next.doc.lineAt(head)
+    setCursor(`${line.number}:${head - line.from + 1}`)
+    window.requestAnimationFrame(() => {
+      try {
+        view.focus()
+      } catch {
+        /* host not attached yet */
+      }
+    })
+  }
+
+  const addTab = (rawName: string, path: string | null, text: string, dirty: boolean): void => {
+    let name = rawName
+    if (!path) {
+      const taken = new Set(tabsRef.current.map((tab) => tab.name))
+      if (taken.has(name)) {
+        const dot = name.lastIndexOf('.')
+        const base = dot > 0 ? name.slice(0, dot) : name
+        const ext = dot > 0 ? name.slice(dot) : ''
+        let serial = 2
+        while (taken.has(`${base}-${serial}${ext}`)) serial += 1
+        name = `${base}-${serial}${ext}`
+      }
+    }
+    const id = nextIdRef.current
+    nextIdRef.current += 1
+    const tab: TabInfo = { id, name, path, dirty, mode: defaultMode(name) }
+    statesRef.current.set(id, makeState(tab, text))
+    commitTabs([...tabsRef.current, tab])
+    activateTab(id)
+  }
+
+  const closeTab = (id: number): void => {
+    const tab = tabsRef.current.find((entry) => entry.id === id)
+    if (!tab) return
+    if (tab.dirty && !window.confirm(`Close ${tab.name} without saving?`)) return
+    const timer = liveTimers.current.get(id)
+    if (timer != null) {
+      window.clearTimeout(timer)
+      liveTimers.current.delete(id)
+    }
+    statesRef.current.delete(id)
+    const index = tabsRef.current.findIndex((entry) => entry.id === id)
+    const rest = tabsRef.current.filter((entry) => entry.id !== id)
+    commitTabs(rest)
+    if (id !== activeIdRef.current) return
+    if (rest.length) {
+      activateTab(rest[Math.min(index, rest.length - 1)].id)
+      return
+    }
+    const fresh: TabInfo = {
+      id: nextIdRef.current,
+      name: 'untitled.py',
+      path: null,
+      dirty: false,
+      mode: 'edit'
+    }
+    nextIdRef.current += 1
+    statesRef.current.set(fresh.id, makeState(fresh, ''))
+    commitTabs([fresh])
+    activateTab(fresh.id)
+  }
 
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
-    const view = new EditorView({
-      state: EditorState.create({
-        doc: '',
-        extensions: [
-          keymap.of([
-            {
-              key: 'Mod-Enter',
-              run: () => {
-                runRef.current()
-                return true
-              }
-            },
-            {
-              key: 'Mod-s',
-              run: () => {
-                saveRef.current()
-                return true
-              }
-            },
-            {
-              key: 'Mod-o',
-              run: () => {
-                openRef.current()
-                return true
-              }
-            },
-            {
-              key: 'Mod-`',
-              run: () => {
-                terminalRef.current()
-                return true
-              }
-            }
-          ]),
-          basicSetup,
-          python(),
-          smartCompletion,
-          aiCompletion(),
-          oneDark,
-          theme,
-          placeholder(
-            `# Write Python here. ${MOD}+Enter runs the buffer. !pip install <pkg> installs a package.`
-          ),
-          EditorView.updateListener.of((update) => {
-            if (update.docChanged && !loadingRef.current) {
-              setDirty(true)
-              const file = pathRef.current
-              if (file) {
-                if (draftTimer.current != null) window.clearTimeout(draftTimer.current)
-                draftTimer.current = window.setTimeout(() => {
-                  draftTimer.current = null
-                  const current = viewRef.current
-                  const filePath = pathRef.current
-                  if (current && filePath) {
-                    window.smartide.editorLive(filePath, current.state.doc.toString())
-                  }
-                }, 250)
-              }
-            }
-            if (update.docChanged || update.selectionSet) {
-              const head = update.state.selection.main.head
-              const line = update.state.doc.lineAt(head)
-              setCursor(`${line.number}:${head - line.from + 1}`)
-            }
-          })
-        ]
-      }),
-      parent: host
-    })
+    const first = tabsRef.current[0]
+    const state = makeState(first, '')
+    statesRef.current.set(first.id, state)
+    const view = new EditorView({ state, parent: host })
     viewRef.current = view
     setReady(true)
     return () => {
-      if (draftTimer.current != null) window.clearTimeout(draftTimer.current)
-      draftTimer.current = null
+      for (const timer of liveTimers.current.values()) window.clearTimeout(timer)
+      liveTimers.current.clear()
+      if (noteTimer.current != null) window.clearTimeout(noteTimer.current)
       view.destroy()
       viewRef.current = null
     }
+    // The editor view is created once; tabs are swapped through setState.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
-    onStateChange?.({ name: fileName, path: filePath, dirty })
-  }, [fileName, filePath, dirty, onStateChange])
+    if (!activeTab) return
+    onStateChange?.({ name: activeTab.name, path: activeTab.path, dirty: activeTab.dirty })
+  }, [activeTab?.name, activeTab?.path, activeTab?.dirty, onStateChange, activeTab])
+
+  useEffect(() => {
+    if (activeTab?.mode !== 'edit') return
+    const frame = window.requestAnimationFrame(() => viewRef.current?.requestMeasure())
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeTab?.mode, activeId])
 
   useEffect(() => {
     if (!readCodeRef) return
@@ -351,43 +582,69 @@ export function EditorPane({
 
   useEffect(() => {
     if (!ready || load == null) return
-    const view = viewRef.current
-    if (!view) return
-    const existing = view.state.doc.toString()
-    if (existing.trim() && existing !== load.text) {
-      if (!window.confirm(`Replace the current editor contents with ${load.name}?`)) return
+    if (load.path) {
+      const existing = tabsRef.current.find((tab) => tab.path === load.path)
+      if (existing) {
+        activateTab(existing.id)
+        return
+      }
+      addTab(load.name, load.path, load.text, false)
+      return
     }
-    loadingRef.current = true
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: load.text },
-      selection: { anchor: 0 }
-    })
-    loadingRef.current = false
-    setFileName(load.name)
-    setFilePath(load.path)
-    setDirty(load.path == null)
-    view.focus()
+    const active = tabsRef.current.find((tab) => tab.id === activeIdRef.current)
+    const view = viewRef.current
+    if (active && view && active.path == null && !active.dirty) {
+      loadingRef.current = true
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: load.text },
+        selection: { anchor: 0 }
+      })
+      loadingRef.current = false
+      patchTab(active.id, { name: load.name, dirty: true })
+      view.focus()
+      return
+    }
+    addTab(load.name, null, load.text, true)
+    // Opening a load creates or focuses a tab; re-running on nonce changes is the intent.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load?.nonce, ready])
 
   useEffect(() => {
     return window.smartide.onFileChanged((info) => {
-      const view = viewRef.current
-      if (!view || pathRef.current !== info.path) return
-      if (view.state.doc.toString() === info.content) return
-      if (dirtyRef.current && !info.live) {
-        flash('This file changed on disk — saving now would overwrite that change.')
+      const tab = tabsRef.current.find((entry) => entry.path === info.path)
+      if (!tab) return
+      if (tab.id === activeIdRef.current) {
+        const view = viewRef.current
+        if (!view) return
+        if (view.state.doc.toString() === info.content) return
+        if (tab.dirty && !info.live) {
+          flash('This file changed on disk — saving now would overwrite that change.')
+          return
+        }
+        const head = Math.min(view.state.selection.main.head, info.content.length)
+        loadingRef.current = true
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: info.content },
+          selection: { anchor: head }
+        })
+        loadingRef.current = false
+        patchTab(tab.id, { dirty: false })
+        if (!info.live) flash('Reloaded after an external edit')
         return
       }
-      const head = Math.min(view.state.selection.main.head, info.content.length)
-      loadingRef.current = true
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: info.content },
+      const state = statesRef.current.get(tab.id)
+      if (!state) return
+      if (state.doc.toString() === info.content) return
+      if (tab.dirty && !info.live) return
+      const head = Math.min(state.selection.main.head, info.content.length)
+      const transaction = state.update({
+        changes: { from: 0, to: state.doc.length, insert: info.content },
         selection: { anchor: head }
       })
-      loadingRef.current = false
-      setDirty(false)
-      if (!info.live) flash('Reloaded after an external edit')
+      statesRef.current.set(tab.id, transaction.state)
+      patchTab(tab.id, { dirty: false })
     })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const run = async (): Promise<void> => {
@@ -414,39 +671,19 @@ export function EditorPane({
   }
 
   const newFile = (): void => {
-    const view = viewRef.current
-    if (!view) return
-    if (dirty && !window.confirm('Discard unsaved changes?')) return
-    loadingRef.current = true
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: '' },
-      selection: { anchor: 0 }
-    })
-    loadingRef.current = false
-    pathRef.current = null
-    setFileName('untitled.py')
-    setFilePath(null)
-    setDirty(false)
-    view.focus()
+    addTab('untitled.py', null, '', false)
   }
 
   const open = async (): Promise<void> => {
-    if (dirty && !window.confirm('Discard unsaved changes?')) return
     try {
       const file = await window.smartide.openFile()
       if (!file) return
-      const view = viewRef.current
-      if (!view) return
-      loadingRef.current = true
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: file.content },
-        selection: { anchor: 0 }
-      })
-      loadingRef.current = false
-      pathRef.current = file.path
-      setFileName(file.name)
-      setFilePath(file.path)
-      setDirty(false)
+      const existing = tabsRef.current.find((tab) => tab.path === file.path)
+      if (existing) {
+        activateTab(existing.id)
+        return
+      }
+      addTab(file.name, file.path, file.content, false)
       flash(`Opened ${file.name}`)
     } catch (error) {
       flash(`Open failed: ${cleanError(error)}`)
@@ -455,22 +692,40 @@ export function EditorPane({
 
   const save = async (): Promise<void> => {
     const view = viewRef.current
-    if (!view) return
+    const tab = tabsRef.current.find((entry) => entry.id === activeIdRef.current)
+    if (!view || !tab) return
     try {
       const saved = await window.smartide.saveFile(
-        pathRef.current,
+        tab.path,
         view.state.doc.toString(),
-        nameRef.current
+        tab.name
       )
       if (!saved) return
-      pathRef.current = saved.path
-      setFileName(saved.name)
-      setFilePath(saved.path)
-      setDirty(false)
+      if (saved.name !== tab.name) {
+        view.dispatch({ effects: languageSlot.reconfigure(languageFor(saved.name)) })
+      }
+      patchTab(tab.id, {
+        path: saved.path,
+        name: saved.name,
+        dirty: false,
+        mode: tab.mode === 'edit' ? defaultMode(saved.name) : tab.mode
+      })
       flash(`Saved ${saved.name}`)
     } catch (error) {
       flash(`Save failed: ${cleanError(error)}`)
     }
+  }
+
+  const setTabMode = (mode: TabMode): void => {
+    patchTab(activeIdRef.current, { mode })
+  }
+
+  const cycleTab = (delta: number): void => {
+    const list = tabsRef.current
+    if (list.length < 2) return
+    const index = list.findIndex((tab) => tab.id === activeIdRef.current)
+    const next = list[(index + delta + list.length) % list.length]
+    activateTab(next.id)
   }
 
   const focusTerminal = (): void => {
@@ -482,23 +737,135 @@ export function EditorPane({
     setTermKey((key) => key + 1)
   }
 
+  const terminalCwd = workspace ?? (activeTab?.path ? activeTab.path.replace(/[\\/][^\\/]+$/, '') : null)
+
+  const runDocker = async (kind: 'dockerfile' | 'compose'): Promise<void> => {
+    if (!terminalCwd) {
+      flash('Open a project folder before running Docker.')
+      return
+    }
+    try {
+      const status = await window.smartide.dockerStatus()
+      if (!status.installed) {
+        flash('Docker Desktop is not installed. The installer can add it, or install it from docker.com.')
+        return
+      }
+      if (!status.running) {
+        flash('Docker Desktop is installed but the engine is not running — start it, then retry.')
+        return
+      }
+    } catch {
+      /* let the CLI report the real problem */
+    }
+    const folder = terminalCwd.split(/[\\/]/).filter(Boolean).pop() ?? 'smartide-app'
+    const image =
+      folder
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, '-')
+        .replace(/^[-.]+|[-.]+$/g, '') || 'smartide-app'
+    const command =
+      kind === 'compose' ? 'docker compose up --build' : `docker build -t ${image}:latest .`
+    setTermCommand({ text: command, nonce: Date.now() + Math.random() })
+    focusTerminal()
+    flash(`Sent to the terminal: ${command}`)
+  }
+
   runRef.current = () => void run()
   saveRef.current = () => void save()
   openRef.current = () => void open()
   terminalRef.current = focusTerminal
+  closeRef.current = () => closeTab(activeIdRef.current)
+  newRef.current = newFile
+  cycleRef.current = cycleTab
 
-  const terminalCwd = workspace ?? (filePath ? filePath.replace(/[\\/][^\\/]+$/, '') : null)
+  const dockerKind = activeTab ? dockerKindFor(activeTab.name) : null
+  const csvTab = activeTab ? isCsv(activeTab.name) : false
+  const markdownTab = activeTab ? isMarkdown(activeTab.name) : false
+  const mode = activeTab?.mode ?? 'edit'
+  const viewText =
+    activeTab && mode !== 'edit' ? viewRef.current?.state.doc.toString() ?? '' : ''
 
   return (
     <section className="editor-pane" ref={paneRef}>
+      <div className="editor-tabs" role="tablist" aria-label="Open files">
+        {tabs.map((tab) => (
+          <div
+            key={tab.id}
+            role="tab"
+            aria-selected={tab.id === activeId}
+            className={`editor-tab ${tab.id === activeId ? 'active' : ''} ${tab.dirty ? 'dirty' : ''}`}
+            title={tab.path ?? `${tab.name} (unsaved)`}
+            onClick={() => activateTab(tab.id)}
+            onAuxClick={(event) => {
+              if (event.button === 1) {
+                event.preventDefault()
+                closeTab(tab.id)
+              }
+            }}
+          >
+            <span className="editor-tab-name">{tab.name}</span>
+            {tab.dirty && <span className="editor-tab-dot">•</span>}
+            <button
+              type="button"
+              className="editor-tab-x"
+              aria-label={`Close ${tab.name}`}
+              title="Close tab"
+              onClick={(event) => {
+                event.stopPropagation()
+                closeTab(tab.id)
+              }}
+            >
+              ×
+            </button>
+          </div>
+        ))}
+        {!remoteGuest && (
+          <button
+            type="button"
+            className="editor-tab-add"
+            onClick={newFile}
+            title={`New file (${MOD}+N)`}
+          >
+            +
+          </button>
+        )}
+      </div>
+
       <div className="editor-bar">
-        <span className={`file-name ${dirty ? 'dirty' : ''}`}>
-          {fileName}
-          {dirty ? ' •' : ''}
+        <span className={`file-name ${activeTab?.dirty ? 'dirty' : ''}`}>
+          {activeTab?.name ?? 'untitled.py'}
+          {activeTab?.dirty ? ' •' : ''}
         </span>
         <div className="code-actions">
+          {csvTab && (
+            <>
+              <button
+                className={mode === 'table' ? 'on' : undefined}
+                onClick={() => setTabMode('table')}
+                title="View as a table"
+              >
+                Table
+              </button>
+              <button
+                className={mode === 'edit' ? 'on' : undefined}
+                onClick={() => setTabMode('edit')}
+                title="Edit the raw text"
+              >
+                Raw
+              </button>
+            </>
+          )}
+          {markdownTab && (
+            <button
+              className={mode === 'preview' ? 'on' : undefined}
+              onClick={() => setTabMode(mode === 'preview' ? 'edit' : 'preview')}
+              title="Toggle rendered Markdown"
+            >
+              {mode === 'preview' ? 'Edit' : 'Preview'}
+            </button>
+          )}
           {!remoteGuest && (
-            <button onClick={newFile} title="New scratch file">
+            <button onClick={newFile} title={`New scratch file (${MOD}+N)`}>
               New
             </button>
           )}
@@ -510,6 +877,18 @@ export function EditorPane({
           <button onClick={() => void save()} title={`Save (${MOD}+S)`}>
             Save
           </button>
+          {dockerKind && !remoteGuest && (
+            <button
+              onClick={() => void runDocker(dockerKind)}
+              title={
+                dockerKind === 'compose'
+                  ? 'Run docker compose up --build in the terminal'
+                  : 'Build this Dockerfile in the terminal'
+              }
+            >
+              {dockerKind === 'compose' ? 'Compose Up' : 'Docker Build'}
+            </button>
+          )}
           <button
             className="primary"
             onClick={() => void run()}
@@ -524,7 +903,21 @@ export function EditorPane({
         </div>
       </div>
 
-      <div className="editor-host" ref={hostRef} />
+      <div className="editor-stage">
+        <div
+          className="editor-host"
+          ref={hostRef}
+          style={mode === 'edit' ? undefined : { display: 'none' }}
+        />
+        {mode === 'preview' && (
+          <div className="editor-preview">
+            <MarkdownLite text={viewText} />
+          </div>
+        )}
+        {mode === 'table' && activeTab && (
+          <CsvTable text={viewText} name={activeTab.name} />
+        )}
+      </div>
 
       <SplitGrip axis="y" onDelta={resizeDock} label="Resize the output and terminal dock" />
 
@@ -578,6 +971,7 @@ export function EditorPane({
                 workspace={terminalCwd}
                 active
                 focusToken={termFocus}
+                command={termCommand}
               />
             </div>
           ) : (
@@ -590,7 +984,7 @@ export function EditorPane({
 
       <div className="editor-status">
         <span>{note ?? `Ln ${cursor}`}</span>
-        <span className="hint">{`${MOD}+Enter runs · ${MOD}+S saves · ${MOD}+\` terminal`}</span>
+        <span className="hint">{`${MOD}+Enter runs · ${MOD}+S saves · ${MOD}+W closes · ${MOD}+\` terminal`}</span>
       </div>
     </section>
   )

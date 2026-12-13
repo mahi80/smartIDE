@@ -8,18 +8,22 @@ interface TerminalPaneProps {
   workspace: string | null
   active: boolean
   focusToken?: number
+  command?: { text: string; nonce: number } | null
 }
 
 export function TerminalPane({
   workspace,
   active,
-  focusToken = 0
+  focusToken = 0,
+  command = null
 }: TerminalPaneProps): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const idRef = useRef<string | null>(null)
   const handledFocus = useRef(focusToken)
+  const handledCommand = useRef<number | null>(command?.nonce ?? null)
+  const pendingCommand = useRef<string | null>(null)
 
   useEffect(() => {
     const host = hostRef.current
@@ -95,6 +99,12 @@ export function TerminalPane({
         }
         idRef.current = info.id
         safeFit()
+        const pending = pendingCommand.current
+        if (pending) {
+          pendingCommand.current = null
+          window.smartide.terminal.write(info.id, `${pending}\r`)
+          term.focus()
+        }
       })
       .catch((error: unknown) => {
         term.write(
@@ -137,6 +147,18 @@ export function TerminalPane({
     })
     return () => window.cancelAnimationFrame(frame)
   }, [active, focusToken])
+
+  useEffect(() => {
+    if (!command || handledCommand.current === command.nonce) return
+    handledCommand.current = command.nonce
+    const id = idRef.current
+    if (id) {
+      window.smartide.terminal.write(id, `${command.text}\r`)
+      termRef.current?.focus()
+      return
+    }
+    pendingCommand.current = command.text
+  }, [command])
 
   return <div className="terminal-host" ref={hostRef} />
 }

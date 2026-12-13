@@ -37,6 +37,14 @@ export function IdeApp(): ReactElement {
   const isGuest = collab.role === 'guest'
   const [sideWidth, setSideWidth] = useState(() => loadLayoutNumber('smartide.layout.side', 260))
   const [chatWidth, setChatWidth] = useState(() => loadLayoutNumber('smartide.layout.chat', 384))
+  const [version, setVersion] = useState('')
+
+  useEffect(() => {
+    void window.smartide
+      .appVersion()
+      .then((value) => setVersion(value))
+      .catch(() => undefined)
+  }, [])
 
   useEffect(() => {
     saveLayoutNumber('smartide.layout.side', sideWidth)
@@ -306,7 +314,6 @@ export function IdeApp(): ReactElement {
       return
     }
     if (busy) return
-    if (editor.dirty && !window.confirm(`Discard unsaved changes to ${editor.name}?`)) return
     setBusy(true)
     try {
       const file = await window.smartide.readFile(entry.path)
@@ -328,6 +335,11 @@ export function IdeApp(): ReactElement {
         <div className="ide-brand">
           <span className="ide-logo">S</span>
           SmartIDE
+          {version && (
+            <span className="ide-version" title="Installed SmartIDE version">
+              v{version}
+            </span>
+          )}
         </div>
         <div className="ide-project">
           {projects.length ? (

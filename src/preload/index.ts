@@ -8,6 +8,7 @@ import type {
   CloudCloneResult,
   CloudProvider,
   CloudRepo,
+  DockerStatus,
   CollabActionResult,
   CollabState,
   CollabUpdate,
@@ -62,6 +63,7 @@ contextBridge.exposeInMainWorld('smartide', {
   toggleMaximize: () => ipcRenderer.invoke(IPC.windowToggleMaximize) as Promise<boolean>,
   onMaximized: (callback: (maximized: boolean) => void) =>
     subscribe(IPC.windowMaximized, callback),
+  appVersion: () => ipcRenderer.invoke(IPC.appVersion) as Promise<string>,
   openInIde: (code: string) => ipcRenderer.invoke(IPC.ideOpen, code),
   ideQuery: (code: string, mode: Mode, selected: boolean) =>
     ipcRenderer.invoke(IPC.ideQuery, code, mode, selected),
@@ -100,6 +102,7 @@ contextBridge.exposeInMainWorld('smartide', {
     ipcRenderer.invoke(IPC.projectScan, path) as Promise<ProjectTree | null>,
   saveFile: (path: string | null, content: string, suggestedName: string) =>
     ipcRenderer.invoke(IPC.fileSave, path, content, suggestedName) as Promise<SavedFile | null>,
+  dockerStatus: () => ipcRenderer.invoke(IPC.dockerStatus) as Promise<DockerStatus>,
   transcribe: (samples: Float32Array) =>
     ipcRenderer.invoke(IPC.sttTranscribe, samples) as Promise<SttResult>,
   sttStatus: () => ipcRenderer.invoke(IPC.sttStatus) as Promise<SttStatus>,
