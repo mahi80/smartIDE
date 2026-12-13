@@ -1,6 +1,6 @@
 {
   "name": "smartide",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "private": true,
   "description": "Screen-aware AI coding overlay",
   "main": "./out/main/index.js",
@@ -64,6 +64,25 @@
     },
     "dmg": {
       "title": "SmartIDE ${version}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Development",
+      "maintainer": "mahi80 <mahi80@users.noreply.github.com>",
+      "artifactName": "SmartIDE-${version}-${arch}.${ext}"
     }
   },
   "dependencies": {

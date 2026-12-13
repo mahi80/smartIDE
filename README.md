@@ -31,6 +31,19 @@ macOS notes:
 - Local Whisper speech-to-text is bundled for Apple Silicon. On Intel Macs, add a Groq key in Settings for transcription.
 - Logs are in `~/Library/Application Support/smartide/logs`, and the cached interview answers are in `~/Library/Application Support/smartide/prep.md`.
 
+## Install on Ubuntu (AppImage or deb)
+
+Download from the [latest release](https://github.com/mahi80/smartIDE/releases/latest) (x64):
+
+- **AppImage**: `SmartIDE-<version>-x64.AppImage` — `chmod +x` it and run. Ubuntu 22.04+ needs the `libfuse2` (24.04: `libfuse2t64`) package; without it, run `./SmartIDE-<version>-x64.AppImage --appimage-extract-and-run`.
+- **deb**: `SmartIDE-<version>-x64.deb` — install with `sudo apt install ./SmartIDE-<version>-x64.deb`.
+
+Ubuntu notes:
+
+- Install **git** and **python3** with pip (`sudo apt install git python3 python3-pip`) for Clone/Push and the Python console; the editor and assistant run without them.
+- Settings, API keys and cached data live in `~/.config/smartide`.
+- The screen-aware overlay capture is macOS-only; on Linux SmartIDE provides the IDE, terminal, repository chat and live sharing.
+
 ## On a new Windows PC
 
 - Windows 10/11 (x64).

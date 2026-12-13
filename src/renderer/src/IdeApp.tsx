@@ -378,7 +378,9 @@ export function IdeApp(): ReactElement {
             title="Share this workspace over the internet or join a live session"
           >
             {collab.role === 'host'
-              ? `Live${collab.host?.guests.length ? ` · ${collab.host.guests.length}` : ''}`
+              ? collab.host?.guests.length
+                ? `L=${collab.host.guests.length}`
+                : 'Live'
               : collab.role === 'guest'
                 ? collab.guest?.reconnecting
                   ? 'Reconnecting'
