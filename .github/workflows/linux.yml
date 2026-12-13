@@ -41,7 +41,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb libgtk-3-0t64 libgbm1 libnss3 libasound2t64 \
             || sudo apt-get install -y xvfb libgtk-3-0 libgbm1 libnss3 libasound2
-          APP_BIN=$(find release/linux-unpacked -maxdepth 1 -type f -executable | head -n 1)
+          APP_BIN=$(find release/linux-unpacked -maxdepth 1 -type f -executable \( -iname 'smartide' \) | head -n 1)
+          if [ -z "$APP_BIN" ]; then
+            APP_BIN=$(find release/linux-unpacked -maxdepth 1 -type f -executable ! -name '*chrome*' | head -n 1)
+          fi
           echo "Launching $APP_BIN"
           xvfb-run -a "$APP_BIN" --no-sandbox --remote-debugging-port=9339 > /tmp/smartide-smoke.log 2>&1 &
           for _ in $(seq 1 60); do
