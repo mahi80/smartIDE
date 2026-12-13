@@ -177,6 +177,7 @@ contextBridge.exposeInMainWorld('smartide', {
     projects: () => ipcRenderer.invoke(IPC.collabProjects) as Promise<ProjectTree[]>,
     startShare: (roots: string[]) =>
       ipcRenderer.invoke(IPC.collabStart, roots) as Promise<CollabActionResult>,
+    syncRoots: (roots: string[]) => ipcRenderer.send(IPC.collabRoots, roots),
     stopShare: () => ipcRenderer.invoke(IPC.collabStop) as Promise<CollabActionResult>,
     join: (invite: string, name: string) =>
       ipcRenderer.invoke(IPC.collabJoin, invite, name) as Promise<CollabActionResult>,

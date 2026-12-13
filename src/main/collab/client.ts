@@ -161,6 +161,7 @@ export class CollabClient {
       }
     }
     this.notify({ state: { role: 'none' }, notice: 'Left the shared session.' })
+    this.settleChat()
     return { role: 'none' }
   }
 
@@ -381,8 +382,14 @@ export class CollabClient {
       return
     }
     this.reconnecting = true
+    this.settleChat()
     this.notify({ state: this.state, notice: 'Connection lost — reconnecting…' })
     this.scheduleReconnect()
+  }
+
+  // A lost socket cannot receive the rest of a running answer, so clear the panel's working state.
+  private settleChat(): void {
+    this.sendIde(IPC.chatDone, { aborted: true })
   }
 
   private endSession(notice: string): void {
@@ -395,6 +402,7 @@ export class CollabClient {
     this.failPending(new Error(notice))
     this.clearWelcome(new Error(notice))
     this.socket = null
+    if (wasActive) this.settleChat()
     if (wasActive) this.notify({ state: { role: 'none' }, notice })
   }
 

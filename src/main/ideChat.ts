@@ -315,18 +315,27 @@ export class IdeChatAgent {
     const prompt = text.trim()
     if (!prompt) return
 
-    const roots = await resolveRoots(context.roots)
+    // Claim the run before the first await so two callers cannot interleave history.
+    this.busy = true
+    let roots: string[]
+    try {
+      roots = await resolveRoots(context.roots)
+    } catch (error) {
+      this.busy = false
+      throw error
+    }
     if (!roots.length) {
+      this.busy = false
       emit(IPC.chatError, 'Open a project folder before asking about the code.')
       return
     }
     const apiKey = resolveApiKey()
     if (!apiKey) {
+      this.busy = false
       emit(IPC.chatError, NO_KEY)
       return
     }
 
-    this.busy = true
     this.cancelRequested = false
     this.chatSink = sink ?? null
     this.roots = roots

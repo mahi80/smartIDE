@@ -73,6 +73,7 @@ export class CollabHost {
   private fileTimers = new Map<string, NodeJS.Timeout>()
   private lastSent = new Map<string, string>()
   private treeTimer: NodeJS.Timeout | null = null
+  private rootsChain: Promise<void> = Promise.resolve()
 
   constructor(
     private readonly notify: (update: CollabUpdate) => void,
@@ -147,6 +148,33 @@ export class CollabHost {
 
     this.watchRoots()
     return this.state
+  }
+
+  updateRoots(rawRoots: string[]): Promise<void> {
+    if (!this.active) return Promise.resolve()
+    this.rootsChain = this.rootsChain
+      .catch(() => undefined)
+      .then(() => this.applyRoots(rawRoots))
+    return this.rootsChain
+  }
+
+  private async applyRoots(rawRoots: string[]): Promise<void> {
+    const roots = await resolveRoots(rawRoots)
+    if (!roots.length) return
+    const key = (list: string[]): string =>
+      list.map((root) => root.toLowerCase()).sort().join('\n')
+    if (key(roots) === key(this.roots)) return
+    this.roots = roots
+    for (const watcher of this.watchers) {
+      try {
+        watcher.close()
+      } catch {
+        /* already closed */
+      }
+    }
+    this.watchers = []
+    this.watchRoots()
+    this.broadcast({ type: 'tree.changed' })
   }
 
   async stop(): Promise<CollabState> {

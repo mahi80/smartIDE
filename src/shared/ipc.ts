@@ -66,6 +66,7 @@ export const IPC = {
   collabLeave: 'collab:leave',
   collabUpdate: 'collab:update',
   collabProjects: 'collab:projects',
+  collabRoots: 'collab:roots',
   terminalExit: 'terminal:exit',
   pythonRun: 'python:run',
   pythonRestart: 'python:restart',

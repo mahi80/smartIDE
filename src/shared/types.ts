@@ -387,6 +387,7 @@ export interface SmartIdeApi {
     status(): Promise<CollabState>
     projects(): Promise<ProjectTree[]>
     startShare(roots: string[]): Promise<CollabActionResult>
+    syncRoots(roots: string[]): void
     stopShare(): Promise<CollabActionResult>
     join(invite: string, name: string): Promise<CollabActionResult>
     leave(): Promise<CollabActionResult>

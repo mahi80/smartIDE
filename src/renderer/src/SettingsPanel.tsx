@@ -575,7 +575,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
             <p className="hint">
               {collab.guest.reconnecting
                 ? `Connection lost. Reconnecting to ${collab.guest.url} — retries continue automatically for about a minute.`
-                : `Connected to ${collab.guest.url}. Opened files read and save straight to the host's workspace. The terminal, git panel and repository chat are host-only for now.`}
+                : `Connected to ${collab.guest.url}. Opened files read and save straight to the host's workspace. The repository chat also runs on the host with its API key; the terminal and git panel stay host-only.`}
             </p>
             {collabError && <p className="hint warn">{collabError}</p>}
             <button className="ghost wide" onClick={() => void leaveSession()} disabled={collabBusy}>
@@ -586,7 +586,8 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           <>
             <p className="hint">
               Shares the folders open in the IDE through a Cloudflare tunnel so another developer
-              can edit them live. API keys, the terminal and repository chat stay on this machine.
+              can edit them live. API keys, the terminal and the git panel stay on this machine;
+              guests can use the repository chat, which runs here with your key.
             </p>
             {roots.length ? (
               <ul className="collab-roots">

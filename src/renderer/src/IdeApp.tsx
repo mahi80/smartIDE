@@ -158,6 +158,11 @@ export function IdeApp(): ReactElement {
     }
   }, [])
 
+  useEffect(() => {
+    if (collab.role !== 'host') return
+    window.smartide.collab.syncRoots(projects.map((tree) => tree.root))
+  }, [collab.role, projects])
+
   const openCollab = async (): Promise<void> => {
     setCollabOpen(true)
     try {

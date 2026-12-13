@@ -512,6 +512,14 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.collabProjects, () => (collabGuest?.isActive ? collabGuest.projectTrees : []))
 
+  ipcMain.on(IPC.collabRoots, (_event, roots: unknown) => {
+    if (!collabHost?.active) return
+    const list = Array.isArray(roots)
+      ? roots.filter((root): root is string => typeof root === 'string' && root.trim().length > 0)
+      : []
+    void collabHost.updateRoots(list)
+  })
+
   ipcMain.handle(
     IPC.collabStart,
     async (_event, roots: unknown): Promise<CollabActionResult> => {
