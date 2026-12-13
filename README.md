@@ -178,6 +178,16 @@ SmartIDE is free to try for **3 months** from first launch. After the trial ends
 - Moving to a new laptop means a new Machine ID and a new key. Deleting the app data folder starts a fresh trial; the licence itself is tied to the machine.
 - Keys are signed with a private key kept in a separate private repository; only the public key ships in the app.
 
+To read the Machine ID without opening the app, run this in Windows PowerShell 5.1 (same algorithm as the app — SHA-256 of `smartide:` plus the Windows MachineGuid, first 16 bytes):
+
+```powershell
+$guid = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("smartide:$guid"))
+$hex = -join ($hash[0..15] | ForEach-Object { $_.ToString('x2') })
+$hex.ToUpper() -replace '(.{4})(?=.)', '$1-'
+```
+
 ## Updates
 
 The installed app checks for a new release at launch and every six hours.
