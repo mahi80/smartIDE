@@ -71,6 +71,8 @@ export const IPC = {
   collabStop: 'collab:stop',
   collabJoin: 'collab:join',
   collabLeave: 'collab:leave',
+  collabDownloadZip: 'collab:download-zip',
+  collabZipProgress: 'collab:zip-progress',
   collabUpdate: 'collab:update',
   collabProjects: 'collab:projects',
   collabRoots: 'collab:roots',

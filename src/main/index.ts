@@ -13,7 +13,7 @@ import {
 } from 'electron'
 import Anthropic from '@anthropic-ai/sdk'
 import { execFile, execFileSync } from 'node:child_process'
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { unwatchFile, watchFile } from 'node:fs'
 import { basename, join } from 'node:path'
 import { IPC } from '../shared/ipc'
@@ -629,6 +629,31 @@ function registerIpc(): void {
       collabGuest = null
       return { ok: false, state: { role: 'none' }, error: errorText(error) }
     }
+  })
+
+  ipcMain.handle(IPC.collabDownloadZip, async (): Promise<SavedFile | null> => {
+    if (!collabGuest?.isActive) throw new Error('Join a shared session first.')
+    const zip = await collabGuest.downloadProject((received, total) =>
+      sendIde(IPC.collabZipProgress, { received, total })
+    )
+    const override = process.env.SMARTIDE_ZIP_DIR?.trim()
+    let target: string
+    if (override) {
+      await mkdir(override, { recursive: true })
+      target = join(override, zip.name)
+    } else {
+      const parent = dialogParent()
+      if (!parent) return null
+      const picked = await dialog.showSaveDialog(parent, {
+        title: 'Save project archive',
+        defaultPath: join(app.getPath('downloads'), zip.name),
+        filters: [{ name: 'Zip archive', extensions: ['zip'] }]
+      })
+      if (picked.canceled || !picked.filePath) return null
+      target = picked.filePath
+    }
+    await writeFile(target, zip.data)
+    return { path: target, name: basename(target) }
   })
 
   ipcMain.on(IPC.editorLive, (_event, rawPath: unknown, rawContent: unknown) => {

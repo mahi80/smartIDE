@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { ProjectEntry, ProjectTree } from '../shared/types'
 
-const PROJECT_SKIP = new Set([
+export const SKIP_DIRS = new Set([
   'node_modules',
   '.git',
   'out',
@@ -39,7 +39,7 @@ export async function scanProject(root: string, skipSecrets = false): Promise<Pr
 
     for (const dirent of dirents) {
       if (count >= MAX_PROJECT_ENTRIES) return
-      if (PROJECT_SKIP.has(dirent.name)) continue
+      if (SKIP_DIRS.has(dirent.name)) continue
       if (skipSecrets && !dirent.isDirectory() && isSecretName(dirent.name)) continue
       const full = join(dir, dirent.name)
       const rel = relative ? `${relative}/${dirent.name}` : dirent.name

@@ -16,7 +16,7 @@ import type {
   EditorSnapshot,
   ProjectTree
 } from '../../shared/types'
-import { isSecretName, scanProject } from '../project'
+import { isSecretName, scanProject, SKIP_DIRS } from '../project'
 import {
   AUTH_TIMEOUT_MS,
   INVITE_TTL_MS,
@@ -29,22 +29,7 @@ import {
   type CollabServerMessage
 } from './protocol'
 import { startQuickTunnel, type QuickTunnel } from './tunnel'
-
-const SKIP_PREFIXES = [
-  'node_modules',
-  '.git',
-  'out',
-  'dist',
-  'build',
-  '.next',
-  'target',
-  '__pycache__',
-  '.venv',
-  'venv',
-  '.idea',
-  '.pytest_cache',
-  '.mypy_cache'
-]
+import { buildProjectZip, MAX_ZIP_CHUNK } from './zip'
 
 interface GuestConnection {
   socket: WebSocket
@@ -321,6 +306,28 @@ export class CollabHost {
         this.chatBridge.approve(String(message.approvalId ?? ''), message.allow === true)
         return
       }
+      if (message.type === 'project.zip') {
+        const archive = await buildProjectZip(this.roots)
+        await this.sendAndWait(connection, {
+          type: 'project.zip.begin',
+          id,
+          name: archive.name,
+          total: archive.data.length
+        })
+        for (let offset = 0; offset < archive.data.length; offset += MAX_ZIP_CHUNK) {
+          await this.sendAndWait(connection, {
+            type: 'project.zip.chunk',
+            id,
+            data: archive.data.subarray(offset, offset + MAX_ZIP_CHUNK).toString('base64')
+          })
+        }
+        this.send(connection, { type: 'project.zip.done', id, name: archive.name })
+        this.notify({
+          state: this.state,
+          notice: `${connection.info?.name ?? 'A guest'} downloaded the project archive (${formatBytes(archive.data.length)}).`
+        })
+        return
+      }
       this.send(connection, { type: 'error', id, message: 'Unknown request.' })
     } catch (error) {
       this.send(connection, {
@@ -455,6 +462,19 @@ export class CollabHost {
     connection.socket.send(JSON.stringify(message))
   }
 
+  private sendAndWait(connection: GuestConnection, message: CollabServerMessage): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (connection.socket.readyState !== WebSocket.OPEN) {
+        reject(new Error('The guest disconnected.'))
+        return
+      }
+      connection.socket.send(JSON.stringify(message), (error) => {
+        if (error) reject(error)
+        else resolve()
+      })
+    })
+  }
+
   private broadcast(message: CollabServerMessage): void {
     const payload = JSON.stringify(message)
     for (const connection of this.guests.values()) {
@@ -525,9 +545,7 @@ export class CollabHost {
 
   private onFsEvent(root: string, filename: string): void {
     const relativePath = filename.split(sep).join('/')
-    if (SKIP_PREFIXES.some((prefix) => relativePath === prefix || relativePath.startsWith(`${prefix}/`))) {
-      return
-    }
+    if (SKIP_DIRS.has(relativePath.split('/')[0])) return
     const full = resolve(root, filename)
     if (!isInside(full, root) || isSecretName(basename(full))) return
 
@@ -562,6 +580,11 @@ export class CollabHost {
       /* deleted, binary or too large */
     }
   }
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function randomToken(bytes: number): string {

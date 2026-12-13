@@ -12,6 +12,7 @@ import type {
   CollabActionResult,
   CollabState,
   CollabUpdate,
+  CollabZipProgress,
   EditorFileChanged,
   EditorSnapshot,
   GitActionResult,
@@ -196,7 +197,10 @@ contextBridge.exposeInMainWorld('smartide', {
     join: (invite: string, name: string) =>
       ipcRenderer.invoke(IPC.collabJoin, invite, name) as Promise<CollabActionResult>,
     leave: () => ipcRenderer.invoke(IPC.collabLeave) as Promise<CollabActionResult>,
-    onUpdate: (callback: (update: CollabUpdate) => void) => subscribe(IPC.collabUpdate, callback)
+    downloadZip: () => ipcRenderer.invoke(IPC.collabDownloadZip) as Promise<SavedFile | null>,
+    onUpdate: (callback: (update: CollabUpdate) => void) => subscribe(IPC.collabUpdate, callback),
+    onZipProgress: (callback: (progress: CollabZipProgress) => void) =>
+      subscribe(IPC.collabZipProgress, callback)
   },
   onStarted: (callback: (info: StartedInfo) => void) =>
     subscribe(IPC.agentStarted, callback),

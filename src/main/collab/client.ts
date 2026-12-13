@@ -10,6 +10,7 @@ import type {
 } from '../../shared/types'
 import type { CollabServerMessage } from './protocol'
 import { MAX_DRAFT_CHARS } from './protocol'
+import { MAX_ZIP_BYTES } from './zip.ts'
 
 const RECONNECT_BASE_MS = 1_000
 const RECONNECT_MAX_MS = 15_000
@@ -55,6 +56,8 @@ export class CollabClient {
   private reconnectTimer: NodeJS.Timeout | null = null
   private heartbeat: NodeJS.Timeout | null = null
   private heartbeatTimeout: NodeJS.Timeout | null = null
+  private zipTransfers = new Map<string, { chunks: Buffer[]; received: number; total: number }>()
+  private zipProgress: ((received: number, total: number) => void) | null = null
 
   constructor(
     private readonly sendIde: (channel: string, ...args: unknown[]) => void,
@@ -206,6 +209,21 @@ export class CollabClient {
     return this.request<ChatUndoResult>({ type: 'chat.undo' })
   }
 
+  async downloadProject(
+    onProgress?: (received: number, total: number) => void
+  ): Promise<{ data: Buffer; name: string }> {
+    if (!this.active) throw new Error('Join a shared session first.')
+    this.zipProgress = onProgress ?? null
+    try {
+      return await this.request<{ data: Buffer; name: string }>(
+        { type: 'project.zip' },
+        15 * 60_000
+      )
+    } finally {
+      this.zipProgress = null
+    }
+  }
+
   private fire(message: Record<string, unknown>): void {
     const socket = this.socket
     if (!this.active || !socket || socket.readyState !== WebSocket.OPEN) return
@@ -288,6 +306,37 @@ export class CollabClient {
       this.sendIde(IPC.chatError, message.message)
       return
     }
+    if (message.type === 'project.zip.begin') {
+      const pending = this.pending.get(message.id)
+      if (!pending) return
+      this.zipTransfers.set(message.id, { chunks: [], received: 0, total: message.total })
+      this.zipProgress?.(0, message.total)
+      return
+    }
+    if (message.type === 'project.zip.chunk') {
+      const transfer = this.zipTransfers.get(message.id)
+      if (!transfer) return
+      const piece = Buffer.from(message.data, 'base64')
+      transfer.received += piece.length
+      if (transfer.received > MAX_ZIP_BYTES + 8 * 1024 * 1024) {
+        this.zipTransfers.delete(message.id)
+        this.failPending(new Error('The project archive is larger than allowed.'), message.id)
+        return
+      }
+      transfer.chunks.push(piece)
+      this.zipProgress?.(transfer.received, transfer.total)
+      return
+    }
+    if (message.type === 'project.zip.done') {
+      const transfer = this.zipTransfers.get(message.id)
+      const pending = this.pending.get(message.id)
+      this.zipTransfers.delete(message.id)
+      if (!transfer || !pending) return
+      clearTimeout(pending.timer)
+      this.pending.delete(message.id)
+      pending.resolve({ data: Buffer.concat(transfer.chunks), name: message.name })
+      return
+    }
     if (message.type === 'error') {
       const failure = new Error(message.message || 'The host rejected the request.')
       if (message.fatal) {
@@ -357,6 +406,7 @@ export class CollabClient {
       })
       socket.send(JSON.stringify({ ...message, id }))
     }).catch((error) => {
+      this.zipTransfers.delete(id)
       const pending = this.pending.get(id)
       if (pending) {
         clearTimeout(pending.timer)
@@ -536,6 +586,8 @@ export class CollabClient {
   }
 
   private failPending(error: Error, id?: string): void {
+    if (!id) this.zipTransfers.clear()
+    else this.zipTransfers.delete(id)
     const targets = id ? (this.pending.has(id) ? [id] : []) : [...this.pending.keys()]
     for (const key of targets) {
       const pending = this.pending.get(key)

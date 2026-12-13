@@ -35,6 +35,7 @@ export type CollabClientMessage =
   | { type: 'chat.reset' }
   | { type: 'chat.undo'; id: string }
   | { type: 'chat.approve'; approvalId: string; allow: boolean }
+  | { type: 'project.zip'; id: string }
 
 export type CollabServerMessage =
   | { type: 'welcome'; projects: ProjectTree[] }
@@ -52,5 +53,8 @@ export type CollabServerMessage =
   | { type: 'chat.done'; aborted: boolean }
   | { type: 'chat.error'; message: string }
   | { type: 'chat.undoResult'; id: string; result: ChatUndoResult }
+  | { type: 'project.zip.begin'; id: string; name: string; total: number }
+  | { type: 'project.zip.chunk'; id: string; data: string }
+  | { type: 'project.zip.done'; id: string; name: string }
   | { type: 'pong' }
   | { type: 'bye'; reason?: string }

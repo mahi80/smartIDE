@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { CollabState } from '../../shared/types'
+import type { CollabState, CollabZipProgress } from '../../shared/types'
 import { cleanError } from './errors'
 
 interface Props {
@@ -22,6 +22,9 @@ export function CollabDialog({ roots, state, onState, onClose }: Props): ReactEl
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const copiedTimer = useRef<number | null>(null)
+  const [zipBusy, setZipBusy] = useState(false)
+  const [zipProgress, setZipProgress] = useState<CollabZipProgress | null>(null)
+  const [zipSaved, setZipSaved] = useState<string | null>(null)
 
   const host = state.role === 'host' ? state.host : null
   const guest = state.role === 'guest' ? state.guest : null
@@ -44,6 +47,26 @@ export function CollabDialog({ roots, state, onState, onClose }: Props): ReactEl
       if (copiedTimer.current != null) window.clearTimeout(copiedTimer.current)
     }
   }, [])
+
+  useEffect(() => {
+    return window.smartide.collab.onZipProgress((progress) => setZipProgress(progress))
+  }, [])
+
+  const downloadZip = async (): Promise<void> => {
+    setZipBusy(true)
+    setError(null)
+    setZipSaved(null)
+    setZipProgress(null)
+    try {
+      const saved = await window.smartide.collab.downloadZip()
+      if (saved) setZipSaved(saved.path)
+    } catch (downloadError) {
+      setError(cleanError(downloadError))
+    } finally {
+      setZipBusy(false)
+      setZipProgress(null)
+    }
+  }
 
   const startShare = async (): Promise<void> => {
     if (!roots.length) {
@@ -220,10 +243,26 @@ export function CollabDialog({ roots, state, onState, onClose }: Props): ReactEl
                 ? `Connection lost. Reconnecting to ${guest.url} — retries continue automatically for about a minute.`
                 : `Connected to ${guest.url}. Opened files read and save straight to the host's workspace. The repository chat runs on the host with its API key; the terminal and git panel stay host-only.`}
             </p>
+            <p className="hint">
+              Download project as zip saves a copy of the shared folders to this laptop. Build
+              folders, .git and secret files are left out.
+            </p>
+            {zipSaved && <p className="hint">Saved to {zipSaved}</p>}
             {error && <p className="hint warn">{error}</p>}
             <div className="sheet-foot">
               <span className="hint">Leaving keeps the files you already saved.</span>
-              <button className="ghost" onClick={() => void leave()} disabled={busy}>
+              <button
+                className="ghost"
+                onClick={() => void downloadZip()}
+                disabled={zipBusy || Boolean(guest.reconnecting) || busy}
+              >
+                {zipBusy
+                  ? zipProgress && zipProgress.total > 0
+                    ? `Downloading ${Math.min(99, Math.floor((zipProgress.received / zipProgress.total) * 100))}%…`
+                    : 'Preparing archive…'
+                  : 'Download project as zip'}
+              </button>
+              <button className="ghost" onClick={() => void leave()} disabled={busy || zipBusy}>
                 {busy ? 'Leaving…' : 'Leave session'}
               </button>
             </div>

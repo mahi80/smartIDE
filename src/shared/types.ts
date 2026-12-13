@@ -327,6 +327,11 @@ export interface CollabUpdate {
   notice?: string
 }
 
+export interface CollabZipProgress {
+  received: number
+  total: number
+}
+
 export interface SmartIdeApi {
   capture(mode: Mode): Promise<unknown>
   prompt(text: string, mode: Mode): Promise<unknown>
@@ -441,7 +446,9 @@ export interface SmartIdeApi {
     stopShare(): Promise<CollabActionResult>
     join(invite: string, name: string): Promise<CollabActionResult>
     leave(): Promise<CollabActionResult>
+    downloadZip(): Promise<SavedFile | null>
     onUpdate(cb: (update: CollabUpdate) => void): () => void
+    onZipProgress(cb: (progress: CollabZipProgress) => void): () => void
   }
   onStarted(cb: (info: StartedInfo) => void): () => void
   onDelta(cb: (text: string) => void): () => void
