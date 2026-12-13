@@ -173,7 +173,7 @@ How it is built:
 SmartIDE is free to try for **3 months** from first launch. After the trial ends the IDE asks for a licence key.
 
 - **Machine ID** — Settings → Licence (or the activation screen) shows it as 8 groups of 4 characters. It is a hash of an OS identifier (Windows MachineGuid, macOS IOPlatformUUID, Linux machine-id), not your name or hardware serials.
-- **Key** — ₹1,000 or $20, perpetual for that machine. Send the Machine ID to get your key, then paste it into the activation screen.
+- **Key** — $20, perpetual for that machine. Send the Machine ID to get your key, then paste it into the activation screen.
 - Activation is **offline**: the app verifies an Ed25519 signature against a public key embedded in the build, so no account or server round-trip is needed and keys keep working without internet.
 - Moving to a new laptop means a new Machine ID and a new key. Deleting the app data folder starts a fresh trial; the licence itself is tied to the machine.
 - Keys are signed with a private key kept in a separate private repository; only the public key ships in the app.

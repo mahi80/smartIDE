@@ -521,12 +521,12 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
                     onClick={() => void window.smartide.cloud.openUrl(license.buyUrl!)}
                     disabled={licenseBusy}
                   >
-                    Buy a licence — ₹1,000 / $20
+                    Buy a licence — $20
                   </button>
                 )}
                 <p className="hint">
-                  One key per machine. Send the Machine ID above to the seller; the ₹1,000 / $20
-                  key is bound to it.
+                  One key per machine. Send the Machine ID above to the seller; the $20 key is
+                  bound to it.
                 </p>
               </>
             )}

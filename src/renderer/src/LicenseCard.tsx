@@ -92,7 +92,7 @@ export function LicenseCard({
             </button>
           </div>
           <p className="hint">
-            Licences are tied to one machine. Send this Machine ID to get your key — ₹1,000 or $20.
+            Licences are tied to one machine. Send this Machine ID to get your key — $20.
           </p>
 
           {status.state !== 'licensed' && (
