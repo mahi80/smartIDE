@@ -98,6 +98,7 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 - **Terminal** (the Terminal button, or `Ctrl`/`Cmd` plus the backtick key) opens a real shell — `cmd.exe` on Windows, your login shell on macOS — in the output panel, started in the current project folder. Run `claude` there and it edits the same workspace you have open; the session keeps running when you switch tabs or hide the panel. **Restart** starts a fresh shell in the current folder. When a tool in the terminal changes the open file on disk, the editor reloads it automatically; if you have unsaved edits, you get a warning instead so your save cannot silently overwrite the change.
 - The overlay starts listening on launch; the mic button pauses/resumes. Every transcript line has **×** to hide it and **R** restores hidden lines.
 - **Max** in the overlay titlebar maximizes or restores the window (it stays excluded from screen capture). Drag the horizontal grip under the transcript or above the code mirror to resize either pane and free up room for answers.
+- Drag the dividers between the project list, the editor and the Assistant to resize them, and the divider above the bottom dock to grow or shrink it. Output and Terminal share the dock side by side, with a divider between them. Sizes are remembered per Windows/macOS user.
 
 ## Repository chat
 

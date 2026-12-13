@@ -13,6 +13,7 @@ import { oneDark } from '@codemirror/theme-one-dark'
 import type { EditorSnapshot, PythonResult } from '../../shared/types'
 import { aiCompletion } from './aiComplete'
 import { MOD } from './platform'
+import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
 import { TerminalPane } from './TerminalPane'
 
 export interface EditorStateInfo {
@@ -122,6 +123,8 @@ export function EditorPane({
   replaceRef
 }: EditorPaneProps): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null)
+  const paneRef = useRef<HTMLElement>(null)
+  const dockRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const loadingRef = useRef(false)
   const draftTimer = useRef<number | null>(null)
@@ -140,6 +143,28 @@ export function EditorPane({
   const [termFocus, setTermFocus] = useState(0)
   const [termKey, setTermKey] = useState(0)
   const [running, setRunning] = useState(false)
+  const [dockPct, setDockPct] = useState(() => loadLayoutNumber('smartide.layout.dock', 42))
+  const [outputPct, setOutputPct] = useState(() => loadLayoutNumber('smartide.layout.output', 42))
+
+  useEffect(() => {
+    saveLayoutNumber('smartide.layout.dock', dockPct)
+  }, [dockPct])
+
+  useEffect(() => {
+    saveLayoutNumber('smartide.layout.output', outputPct)
+  }, [outputPct])
+
+  const resizeDock = (delta: number): void => {
+    const height = paneRef.current?.clientHeight ?? 0
+    if (!height) return
+    setDockPct((pct) => Math.min(65, Math.max(15, pct - (delta / height) * 100)))
+  }
+
+  const resizeOutput = (delta: number): void => {
+    const width = dockRef.current?.clientWidth ?? 0
+    if (!width) return
+    setOutputPct((pct) => Math.min(85, Math.max(15, pct + (delta / width) * 100)))
+  }
 
   const runRef = useRef<() => void>(() => {})
   const saveRef = useRef<() => void>(() => {})
@@ -465,7 +490,7 @@ export function EditorPane({
   const terminalCwd = workspace ?? (filePath ? filePath.replace(/[\\/][^\\/]+$/, '') : null)
 
   return (
-    <section className="editor-pane">
+    <section className="editor-pane" ref={paneRef}>
       <div className="editor-bar">
         <span className={`file-name ${dirty ? 'dirty' : ''}`}>
           {fileName}
@@ -501,8 +526,10 @@ export function EditorPane({
 
       <div className="editor-host" ref={hostRef} />
 
-      <div className="editor-output">
-        <div className="dock-section dock-output">
+      <SplitGrip axis="y" onDelta={resizeDock} label="Resize the output and terminal dock" />
+
+      <div className="editor-output" ref={dockRef} style={{ flexBasis: `${dockPct}%` }}>
+        <div className="dock-section dock-output" style={{ flexBasis: `${outputPct}%` }}>
           <div className="editor-output-head">
             <span>Output</span>
             <div className="output-actions">
@@ -530,6 +557,7 @@ export function EditorPane({
               output.images.length === 0 && <span className="hint">No output.</span>}
           </div>
         </div>
+        <SplitGrip axis="x" onDelta={resizeOutput} label="Resize the output and terminal split" />
         <div className="dock-section dock-terminal">
           <div className="editor-output-head">
             <span>Terminal</span>

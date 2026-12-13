@@ -8,6 +8,7 @@ import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 import { GitPanel } from './GitPanel'
 import { MOD } from './platform'
+import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
 
 function cleanError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
@@ -34,6 +35,26 @@ export function IdeApp(): ReactElement {
   const [collab, setCollab] = useState<CollabState>({ role: 'none' })
   const collabRoleRef = useRef<CollabState['role']>('none')
   const isGuest = collab.role === 'guest'
+  const [sideWidth, setSideWidth] = useState(() => loadLayoutNumber('smartide.layout.side', 260))
+  const [chatWidth, setChatWidth] = useState(() => loadLayoutNumber('smartide.layout.chat', 384))
+
+  useEffect(() => {
+    saveLayoutNumber('smartide.layout.side', sideWidth)
+  }, [sideWidth])
+
+  useEffect(() => {
+    saveLayoutNumber('smartide.layout.chat', chatWidth)
+  }, [chatWidth])
+
+  const resizeSide = (delta: number): void => {
+    const maxSide = Math.max(150, Math.min(600, window.innerWidth - (chatOpen ? chatWidth : 0) - 360))
+    setSideWidth((width) => Math.min(maxSide, Math.max(150, width + delta)))
+  }
+
+  const resizeChat = (delta: number): void => {
+    const maxChat = Math.max(280, Math.min(800, window.innerWidth - (sideOpen ? sideWidth : 0) - 360))
+    setChatWidth((width) => Math.min(maxChat, Math.max(280, width - delta)))
+  }
   const loadNonceRef = useRef(0)
   const readCodeRef = useRef<(() => EditorRead) | null>(null)
   const contextRef = useRef<(() => EditorSnapshot | null) | null>(null)
@@ -385,7 +406,10 @@ export function IdeApp(): ReactElement {
       </header>
 
       <div className="ide-body">
-        <aside className={sideOpen ? 'ide-side' : 'ide-side collapsed'}>
+        <aside
+          className={sideOpen ? 'ide-side' : 'ide-side collapsed'}
+          style={sideOpen ? { width: sideWidth } : undefined}
+        >
           <div className="ide-side-head">
             {sideOpen && <span>Projects</span>}
             <div className="ide-side-tools">
@@ -479,6 +503,8 @@ export function IdeApp(): ReactElement {
           ))}
         </aside>
 
+        {sideOpen && <SplitGrip axis="x" onDelta={resizeSide} label="Resize the project panel" />}
+
         <main className="ide-main">
           <div className="ide-tabbar">
             <span className={`ide-tab ${editor.dirty ? 'dirty' : ''}`}>
@@ -512,9 +538,12 @@ export function IdeApp(): ReactElement {
           />
         </main>
 
+        {chatOpen && <SplitGrip axis="x" onDelta={resizeChat} label="Resize the assistant" />}
+
         {isGuest ? (
           <ChatPanel
             open={chatOpen}
+            width={chatWidth}
             projects={projects}
             activePath={editor.path}
             activeName={editor.name}
@@ -526,6 +555,7 @@ export function IdeApp(): ReactElement {
         ) : (
           <ChatPanel
             open={chatOpen}
+            width={chatWidth}
             projects={projects}
             activePath={editor.path}
             activeName={editor.name}

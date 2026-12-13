@@ -42,6 +42,7 @@ function baseName(path: string): string {
 
 interface ChatPanelProps {
   open: boolean
+  width?: number
   projects: ProjectTree[]
   activePath: string | null
   activeName: string | null
@@ -53,6 +54,7 @@ interface ChatPanelProps {
 
 export function ChatPanel({
   open,
+  width = 384,
   projects,
   activePath,
   activeName,
@@ -306,7 +308,7 @@ export function ChatPanel({
   const model = status?.model ?? ''
 
   return (
-    <aside className={`ide-chat ${open ? '' : 'closed'}`}>
+    <aside className={`ide-chat ${open ? '' : 'closed'}`} style={{ width }}>
       <div className="chat-head">
         <div className="chat-head-text">
           <span className="chat-title">Assistant</span>

@@ -529,6 +529,60 @@ button:disabled {
   background: #07090d;
 }
 
+.split-grip {
+  flex: none;
+  position: relative;
+  z-index: 5;
+  background: transparent;
+  touch-action: none;
+}
+
+.split-grip.x {
+  width: 6px;
+  cursor: col-resize;
+}
+
+.split-grip.y {
+  height: 6px;
+  cursor: row-resize;
+}
+
+.split-grip::after {
+  content: '';
+  position: absolute;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.split-grip.x::after {
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+}
+
+.split-grip.y::after {
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 2px;
+}
+
+.split-grip:hover::after,
+.split-grip.active::after {
+  background: rgba(95, 124, 247, 0.65);
+}
+
+body.resizing-x {
+  cursor: col-resize;
+  user-select: none;
+}
+
+body.resizing-y {
+  cursor: row-resize;
+  user-select: none;
+}
+
 .editor-bar {
   flex: none;
   display: flex;
@@ -578,11 +632,10 @@ button:disabled {
 }
 
 .editor-output {
-  flex: 0 0 42%;
-  min-height: 140px;
-  max-height: 60%;
+  flex: 0 0 auto;
+  min-height: 120px;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   border-top: 1px solid var(--line);
   background: #0a0c11;
 }
@@ -590,17 +643,18 @@ button:disabled {
 .dock-section {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
 .dock-output {
-  flex: 0 0 34%;
-  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+  border-right: 1px solid var(--line);
 }
 
 .dock-terminal {
   flex: 1 1 auto;
-  min-height: 88px;
+  min-width: 0;
 }
 
 .output-actions {
