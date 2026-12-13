@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface, type Interface } from 'node:readline'
 import { app } from 'electron'
 import type { PythonResult } from '../shared/types'
+import { resolvePython } from './pythonPath'
 
 const TIMEOUT_MS = 60_000
 const PIP_TIMEOUT_MS = 300_000
@@ -226,39 +227,4 @@ function runnerPath(): string {
     join(process.resourcesPath, 'python', 'runner.py')
   ]
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]
-}
-
-function resolvePython(): string {
-  const override = process.env.SMARTIDE_PYTHON?.trim()
-  if (override) return override
-  if (process.platform !== 'win32') return 'python3'
-
-  const localAppData = process.env.LOCALAPPDATA
-  const roots = localAppData
-    ? [join(localAppData, 'Python'), join(localAppData, 'Programs', 'Python')]
-    : []
-  const candidates: string[] = []
-
-  for (const root of roots) {
-    try {
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue
-        const executable = join(root, entry.name, 'python.exe')
-        if (existsSync(executable)) candidates.push(executable)
-      }
-    } catch {
-      // directory does not exist
-    }
-  }
-
-  candidates.sort((a, b) => {
-    const uv = Number(b.includes('pythoncore-')) - Number(a.includes('pythoncore-'))
-    return uv || b.localeCompare(a)
-  })
-  if (candidates.length) return candidates[0]
-
-  const launcher = join(process.env.SystemRoot ?? 'C:\\Windows', 'py.exe')
-  if (existsSync(launcher)) return launcher
-
-  return 'python'
 }
