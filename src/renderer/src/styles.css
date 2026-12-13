@@ -1169,6 +1169,88 @@ body.resizing-y {
   font-weight: 600;
 }
 
+.license-sheet {
+  max-width: 460px;
+}
+
+.license-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.license-card h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.license-card.blocking {
+  width: min(520px, 100%);
+  padding: 22px;
+  background: #121620;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
+}
+
+.license-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.license-status {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.license-status.trial {
+  color: #d8c98a;
+}
+
+.license-status.expired {
+  color: #ff9d8a;
+}
+
+.license-status.licensed {
+  color: #8fe0b0;
+}
+
+.license-id-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.license-id {
+  flex: 1;
+  padding: 7px 9px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: #dfe5f0;
+  background: #0b0e14;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+
+.license-wall {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(5, 7, 11, 0.92);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -1305,6 +1387,46 @@ body.resizing-y {
   color: var(--muted);
   border: 1px solid var(--line);
   border-radius: 5px;
+}
+
+.ide-license {
+  padding: 2px 8px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #aeb7c8;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.ide-license.trial {
+  color: #d8c98a;
+  border-color: rgba(216, 201, 138, 0.35);
+}
+
+.ide-license.expired {
+  color: #ff9d8a;
+  border-color: rgba(255, 120, 96, 0.45);
+  background: rgba(255, 90, 70, 0.1);
+}
+
+.ide-license.licensed {
+  color: #8fe0b0;
+  border-color: rgba(103, 214, 148, 0.35);
+}
+
+.ide-update {
+  color: #cfe0ff;
+  background: rgba(95, 124, 247, 0.14);
+  border-color: rgba(95, 124, 247, 0.5);
+}
+
+.ide-update.ready {
+  color: #8fe0b0;
+  background: rgba(103, 214, 148, 0.12);
+  border-color: rgba(103, 214, 148, 0.45);
 }
 
 .ide-logo {

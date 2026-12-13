@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type {
   CollabState,
+  LicenseStatus,
   ModelOption,
   PhonePairing,
   PhoneStatus,
   Provider,
-  SettingsStatus
+  SettingsStatus,
+  UpdateStatus
 } from '../../shared/types'
 import { cleanError } from './errors'
 import { IS_MAC, MOD_ALT } from './platform'
@@ -93,7 +95,43 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [inviteDraft, setInviteDraft] = useState('')
   const [nameDraft, setNameDraft] = useState('Guest')
   const [roots, setRoots] = useState<string[]>(readStoredRoots)
+  const [license, setLicense] = useState<LicenseStatus | null>(null)
+  const [licenseKey, setLicenseKey] = useState('')
+  const [licenseBusy, setLicenseBusy] = useState(false)
+  const [licenseMessage, setLicenseMessage] = useState<string | null>(null)
+  const [licenseCopied, setLicenseCopied] = useState(false)
+  const [update, setUpdate] = useState<UpdateStatus | null>(null)
+  const [updateBusy, setUpdateBusy] = useState(false)
+  const [updateMessage, setUpdateMessage] = useState<string | null>(null)
   const copiedTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    void window.smartide
+      .updateStatus()
+      .then((next) => {
+        if (alive) setUpdate(next)
+      })
+      .catch(() => undefined)
+    const off = window.smartide.onUpdateStatus((next) => setUpdate(next))
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    void window.smartide
+      .licenseStatus()
+      .then((next) => {
+        if (alive) setLicense(next)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -366,6 +404,70 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       ? [{ id: selectedModel, displayName: `${selectedModel} (current)` }, ...models]
       : models
 
+  const activateLicence = async (): Promise<void> => {
+    setLicenseBusy(true)
+    setLicenseMessage(null)
+    try {
+      const result = await window.smartide.activateLicense(licenseKey)
+      setLicense(result.status)
+      if (result.ok) {
+        setLicenseKey('')
+        setLicenseMessage('Licence activated on this machine.')
+      } else {
+        setLicenseMessage(result.error ?? 'That licence key could not be activated.')
+      }
+    } catch (error) {
+      setLicenseMessage(cleanError(error))
+    } finally {
+      setLicenseBusy(false)
+    }
+  }
+
+  const copyLicenceId = async (): Promise<void> => {
+    if (!license) return
+    try {
+      await window.smartide.copy(license.machineId)
+      setLicenseCopied(true)
+      window.setTimeout(() => setLicenseCopied(false), 1500)
+    } catch {
+      setLicenseMessage('Could not copy the Machine ID.')
+    }
+  }
+
+  const checkUpdates = async (): Promise<void> => {
+    setUpdateBusy(true)
+    setUpdateMessage(null)
+    try {
+      setUpdate(await window.smartide.checkForUpdates())
+    } catch (error) {
+      setUpdateMessage(cleanError(error))
+    } finally {
+      setUpdateBusy(false)
+    }
+  }
+
+  const applyUpdate = async (): Promise<void> => {
+    try {
+      setUpdate(await window.smartide.installUpdate())
+    } catch (error) {
+      setUpdateMessage(cleanError(error))
+    }
+  }
+
+  const updateLine = (state: UpdateStatus | null): string => {
+    if (!state) return 'Checking…'
+    if (state.state === 'checking') return 'Checking for updates…'
+    if (state.state === 'current') return `You are on the latest version (v${state.currentVersion}).`
+    if (state.state === 'available') return `Version ${state.latestVersion} is available.`
+    if (state.state === 'downloading') {
+      return `Downloading v${state.latestVersion ?? ''}… ${state.percent ?? 0}%`
+    }
+    if (state.state === 'ready') return `Version ${state.latestVersion} is ready.`
+    if (state.state === 'error') return `Update check failed: ${state.error ?? 'unknown error'}`
+    if (state.state === 'unsupported') return 'In-app updates run in the installed app.'
+    return `Current version v${state.currentVersion}.`
+  }
+
   return (
     <div className="scrim" onMouseDown={onClose}>
       <div className="sheet" onMouseDown={(event) => event.stopPropagation()}>
@@ -375,6 +477,87 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
             Close
           </button>
         </div>
+
+        <span className="field-label">Licence</span>
+        {!license ? (
+          <p className="hint">Checking…</p>
+        ) : (
+          <>
+            <p className={`license-status ${license.state}`}>
+              {license.state === 'licensed'
+                ? 'Licensed on this machine.'
+                : license.state === 'expired'
+                  ? 'The 3-month free trial has ended.'
+                  : `Free trial · ${license.daysLeft} day${license.daysLeft === 1 ? '' : 's'} left`}
+            </p>
+            <div className="license-id-row">
+              <code className="license-id">{license.machineId}</code>
+              <button className="ghost" onClick={() => void copyLicenceId()} disabled={licenseBusy}>
+                {licenseCopied ? 'Copied' : 'Copy ID'}
+              </button>
+            </div>
+            {license.state !== 'licensed' && (
+              <>
+                <label className="field">
+                  <span>Licence key</span>
+                  <input
+                    value={licenseKey}
+                    onChange={(event) => setLicenseKey(event.target.value)}
+                    placeholder="SMARTIDE-…"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <button
+                  className="primary wide"
+                  onClick={() => void activateLicence()}
+                  disabled={licenseBusy || !licenseKey.trim()}
+                >
+                  {licenseBusy ? 'Activating…' : 'Activate licence'}
+                </button>
+                {license.buyUrl && (
+                  <button
+                    className="ghost wide"
+                    onClick={() => void window.smartide.cloud.openUrl(license.buyUrl!)}
+                    disabled={licenseBusy}
+                  >
+                    Buy a licence — ₹1,000 / $20
+                  </button>
+                )}
+                <p className="hint">
+                  One key per machine. Send the Machine ID above to the seller; the ₹1,000 / $20
+                  key is bound to it.
+                </p>
+              </>
+            )}
+            {licenseMessage && <p className="hint">{licenseMessage}</p>}
+          </>
+        )}
+
+        <span className="field-label">Updates</span>
+        <p className="hint">{updateLine(update)}</p>
+        {update?.state === 'ready' ? (
+          <button className="primary wide" onClick={() => void applyUpdate()}>
+            Restart and install v{update.latestVersion}
+          </button>
+        ) : update?.state === 'available' && !update.canAutoInstall ? (
+          <button className="primary wide" onClick={() => void applyUpdate()}>
+            Download v{update.latestVersion}
+          </button>
+        ) : update?.state === 'downloading' ? (
+          <button className="ghost wide" disabled>
+            {`Downloading ${update.percent ?? 0}%…`}
+          </button>
+        ) : (
+          <button
+            className="ghost wide"
+            onClick={() => void checkUpdates()}
+            disabled={updateBusy || update?.state === 'checking'}
+          >
+            {updateBusy || update?.state === 'checking' ? 'Checking…' : 'Check for updates'}
+          </button>
+        )}
+        {updateMessage && <p className="hint">{updateMessage}</p>}
 
         <span className="field-label">Backend</span>
         <div className="segmented" role="group" aria-label="Backend">

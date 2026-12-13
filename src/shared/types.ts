@@ -28,6 +28,42 @@ export interface SettingsStatus {
   gitlabTokenSource: 'env' | 'stored' | 'none'
 }
 
+export interface LicenseStatus {
+  state: 'trial' | 'licensed' | 'expired'
+  daysLeft: number
+  trialStartedAt: number
+  expiresAt: number
+  machineId: string
+  licensedAt?: number
+  buyUrl?: string
+}
+
+export interface LicenseActivation {
+  ok: boolean
+  status: LicenseStatus
+  error?: string
+}
+
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'current'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'error'
+  | 'unsupported'
+
+export interface UpdateStatus {
+  state: UpdateState
+  currentVersion: string
+  latestVersion?: string
+  canAutoInstall: boolean
+  percent?: number
+  releaseUrl?: string
+  error?: string
+}
+
 export interface PhoneStatus {
   enabled: boolean
   running: boolean
@@ -303,6 +339,12 @@ export interface SmartIdeApi {
   toggleMaximize(): Promise<boolean>
   onMaximized(cb: (maximized: boolean) => void): () => void
   appVersion(): Promise<string>
+  licenseStatus(): Promise<LicenseStatus>
+  activateLicense(key: string): Promise<LicenseActivation>
+  updateStatus(): Promise<UpdateStatus>
+  checkForUpdates(): Promise<UpdateStatus>
+  installUpdate(): Promise<UpdateStatus>
+  onUpdateStatus(callback: (status: UpdateStatus) => void): () => void
   openInIde(code: string): Promise<unknown>
   ideQuery(code: string, mode: Mode, selected: boolean): Promise<unknown>
   editorSync(snapshot: EditorSnapshot): Promise<unknown>

@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { CollabState, EditorSnapshot, Mode, ProjectEntry, ProjectTree } from '../../shared/types'
+import type {
+  CollabState,
+  EditorSnapshot,
+  LicenseStatus,
+  Mode,
+  ProjectEntry,
+  ProjectTree,
+  UpdateStatus
+} from '../../shared/types'
 import { ChatPanel } from './ChatPanel'
 import { CloneDialog } from './CloneDialog'
 import { CollabDialog } from './CollabDialog'
 import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 import { GitPanel } from './GitPanel'
+import { LicenseCard, LicenseDialog } from './LicenseCard'
 import { MOD } from './platform'
 import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
 
@@ -38,12 +47,48 @@ export function IdeApp(): ReactElement {
   const [sideWidth, setSideWidth] = useState(() => loadLayoutNumber('smartide.layout.side', 260))
   const [chatWidth, setChatWidth] = useState(() => loadLayoutNumber('smartide.layout.chat', 384))
   const [version, setVersion] = useState('')
+  const [license, setLicense] = useState<LicenseStatus | null>(null)
+  const [licenseOpen, setLicenseOpen] = useState(false)
+  const [update, setUpdate] = useState<UpdateStatus | null>(null)
 
   useEffect(() => {
     void window.smartide
       .appVersion()
       .then((value) => setVersion(value))
       .catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    const refresh = (): void => {
+      void window.smartide
+        .licenseStatus()
+        .then((next) => {
+          if (alive) setLicense(next)
+        })
+        .catch(() => undefined)
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 60 * 1000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    void window.smartide
+      .updateStatus()
+      .then((next) => {
+        if (alive) setUpdate(next)
+      })
+      .catch(() => undefined)
+    const off = window.smartide.onUpdateStatus((next) => setUpdate(next))
+    return () => {
+      alive = false
+      off()
+    }
   }, [])
 
   useEffect(() => {
@@ -340,6 +385,20 @@ export function IdeApp(): ReactElement {
               v{version}
             </span>
           )}
+          {license && (
+            <button
+              type="button"
+              className={`ide-license ${license.state}`}
+              onClick={() => setLicenseOpen(true)}
+              title="Licence status and activation"
+            >
+              {license.state === 'licensed'
+                ? 'Licensed'
+                : license.state === 'expired'
+                  ? 'Trial ended'
+                  : `Trial ${license.daysLeft}d`}
+            </button>
+          )}
         </div>
         <div className="ide-project">
           {projects.length ? (
@@ -413,6 +472,26 @@ export function IdeApp(): ReactElement {
           <button onClick={() => void window.smartide.restartPython()} title="Restart the Python kernel">
             Restart Kernel
           </button>
+          {update && ['available', 'downloading', 'ready'].includes(update.state) && (
+            <button
+              className={`ide-update ${update.state}`}
+              onClick={() => void window.smartide.installUpdate()}
+              disabled={update.state === 'downloading'}
+              title={
+                update.state === 'ready'
+                  ? 'Restart to install the downloaded update'
+                  : update.state === 'downloading'
+                    ? 'Downloading the update'
+                    : `Download SmartIDE v${update.latestVersion}`
+              }
+            >
+              {update.state === 'ready'
+                ? `Restart v${update.latestVersion}`
+                : update.state === 'downloading'
+                  ? `Updating ${update.percent ?? 0}%`
+                  : `Update v${update.latestVersion}`}
+            </button>
+          )}
           <button className="primary" onClick={() => void window.smartide.showOverlay()}>
             Assistant
           </button>
@@ -618,6 +697,18 @@ export function IdeApp(): ReactElement {
           }}
           onClose={() => setCollabOpen(false)}
         />
+      )}
+      {licenseOpen && (
+        <LicenseDialog
+          status={license}
+          onStatus={setLicense}
+          onClose={() => setLicenseOpen(false)}
+        />
+      )}
+      {license?.state === 'expired' && (
+        <div className="license-wall" role="dialog" aria-modal="true" aria-label="Activate SmartIDE">
+          <LicenseCard status={license} onStatus={setLicense} blocking />
+        </div>
       )}
     </div>
   )

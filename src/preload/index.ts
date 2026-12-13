@@ -17,6 +17,8 @@ import type {
   GitActionResult,
   GitStatusInfo,
   IdeInjectInfo,
+  LicenseActivation,
+  LicenseStatus,
   Mode,
   ModelListResult,
   OpenedFile,
@@ -28,6 +30,7 @@ import type {
   PythonResult,
   SaveResult,
   SavedFile,
+  UpdateStatus,
   SettingsStatus,
   StartedInfo,
   SttResult,
@@ -64,6 +67,14 @@ contextBridge.exposeInMainWorld('smartide', {
   onMaximized: (callback: (maximized: boolean) => void) =>
     subscribe(IPC.windowMaximized, callback),
   appVersion: () => ipcRenderer.invoke(IPC.appVersion) as Promise<string>,
+  licenseStatus: () => ipcRenderer.invoke(IPC.licenseStatus) as Promise<LicenseStatus>,
+  activateLicense: (key: string) =>
+    ipcRenderer.invoke(IPC.licenseActivate, key) as Promise<LicenseActivation>,
+  updateStatus: () => ipcRenderer.invoke(IPC.updateStatus) as Promise<UpdateStatus>,
+  checkForUpdates: () => ipcRenderer.invoke(IPC.updateCheck) as Promise<UpdateStatus>,
+  installUpdate: () => ipcRenderer.invoke(IPC.updateInstall) as Promise<UpdateStatus>,
+  onUpdateStatus: (callback: (status: UpdateStatus) => void) =>
+    subscribe(IPC.updateEvent, callback),
   openInIde: (code: string) => ipcRenderer.invoke(IPC.ideOpen, code),
   ideQuery: (code: string, mode: Mode, selected: boolean) =>
     ipcRenderer.invoke(IPC.ideQuery, code, mode, selected),

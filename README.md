@@ -2,7 +2,7 @@
 
 ## Install (one click)
 
-[![Download SmartIDE for Windows](https://img.shields.io/badge/Download-Windows%20installer-5f7cf7?logo=windows&logoColor=white)](https://github.com/mahi80/smartIDE/releases/latest/download/SmartIDE-Setup.exe)
+[![Download SmartIDE for Windows](https://img.shields.io/badge/Download-Windows%20installer-5f7cf7?logo=windows&logoColor=white)](https://github.com/mahi80/smartide-downloads/releases/latest/download/SmartIDE-Setup.exe)
 
 1. Click the button above, then double-click `SmartIDE-Setup.exe`.
 2. The app installs only for your Windows user. If Git, Python, Docker Desktop or Cloudflare Tunnel (`cloudflared`) is missing, setup asks whether to install it: Git and Docker show the normal Windows administrator (UAC) prompt, Python installs for your user without admin rights, and cloudflared is a small per-user install. Decline any of them to install it yourself later.
@@ -12,7 +12,7 @@
 
 ## Install on macOS (DMG)
 
-Download the DMG from the [latest release](https://github.com/mahi80/smartIDE/releases/latest): `SmartIDE-<version>-arm64.dmg` for Apple Silicon or `SmartIDE-<version>-x64.dmg` for Intel Macs.
+Download the DMG from the [latest release](https://github.com/mahi80/smartide-downloads/releases/latest): `SmartIDE-<version>-arm64.dmg` for Apple Silicon or `SmartIDE-<version>-x64.dmg` for Intel Macs.
 
 1. Open the DMG and drag **SmartIDE** into Applications.
 2. The build is ad-hoc signed but not notarized. If macOS blocks the first launch, either Control-click the app and choose **Open**, or clear the quarantine flag once:
@@ -33,7 +33,7 @@ macOS notes:
 
 ## Install on Ubuntu (AppImage or deb)
 
-Download from the [latest release](https://github.com/mahi80/smartIDE/releases/latest) (x64):
+Download from the [latest release](https://github.com/mahi80/smartide-downloads/releases/latest) (x64):
 
 - **AppImage**: `SmartIDE-<version>-x64.AppImage` — `chmod +x` it and run. Ubuntu 22.04+ needs the `libfuse2` (24.04: `libfuse2t64`) package; without it, run `./SmartIDE-<version>-x64.AppImage --appimage-extract-and-run`.
 - **deb**: `SmartIDE-<version>-x64.deb` — install with `sudo apt install ./SmartIDE-<version>-x64.deb`.
@@ -165,6 +165,25 @@ How it is built:
 - **Git panel**: click **Git** for the change list, commit (stages everything), push/pull, switch or create branches, merge or rebase, and open a pull request (GitHub) or merge request (GitLab).
 - **Tokens**: add a GitHub PAT (contents read/write plus pull requests read/write) or a GitLab PAT in **Settings**. Tokens are encrypted with Windows DPAPI and passed to git through a temporary config header — never stored in remotes or URLs.
 - Token-based API actions cover `github.com` and `gitlab.com` remotes.
+
+## Licence
+
+SmartIDE is free to try for **3 months** from first launch. After the trial ends the IDE asks for a licence key.
+
+- **Machine ID** — Settings → Licence (or the activation screen) shows it as 8 groups of 4 characters. It is a hash of an OS identifier (Windows MachineGuid, macOS IOPlatformUUID, Linux machine-id), not your name or hardware serials.
+- **Key** — ₹1,000 or $20, perpetual for that machine. Send the Machine ID to get your key, then paste it into the activation screen.
+- Activation is **offline**: the app verifies an Ed25519 signature against a public key embedded in the build, so no account or server round-trip is needed and keys keep working without internet.
+- Moving to a new laptop means a new Machine ID and a new key. Deleting the app data folder starts a fresh trial; the licence itself is tied to the machine.
+- Keys are signed with a private key kept in a separate private repository; only the public key ships in the app.
+
+## Updates
+
+The installed app checks for a new release at launch and every six hours.
+
+- **Windows** downloads the update in the background and installs it when you restart (Settings → Updates, or the **Restart vX** button in the IDE header). Because the build is not code-signed, SmartScreen may warn once when the update runs; choose **More info → Run anyway**.
+- **macOS and Linux** builds are unsigned, so the app shows **Update vX** and opens the release download page instead of self-installing. Quit SmartIDE, run the new package, and reopen.
+- The feed is the public [smartide-downloads](https://github.com/mahi80/smartide-downloads) repository; source code and the licence signer stay private.
+- Updates never change your settings, keys, licence or cached data.
 
 ## Logs
 

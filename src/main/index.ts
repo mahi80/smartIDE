@@ -42,6 +42,8 @@ import { cloneCloudRepo, listCloudRepos } from './cloud'
 import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
 import { IdeChatAgent } from './ideChat'
+import { activateLicense, isLicenseBlocked, licenseStatus } from './license'
+import { checkForUpdates, getUpdateStatus, initUpdater, installUpdate } from './updater'
 import {
   gitCheckout,
   gitCommit,
@@ -143,6 +145,10 @@ if (!gotLock) {
     chat = new IdeChatAgent(sendIde)
     registerIpc()
     registerShortcuts()
+    initUpdater((next) => {
+      sendIde(IPC.updateEvent, next)
+      sendOverlay(IPC.updateEvent, next)
+    })
     if (phone.enabled) void phone.start()
   })
 
@@ -433,15 +439,35 @@ function registerShortcuts(): void {
 }
 
 function registerIpc(): void {
+  const blockedMessage = (): string | null =>
+    isLicenseBlocked()
+      ? 'Your 3-month SmartIDE trial has ended. Open Settings → Licence, or the activation screen, and enter your licence key to continue.'
+      : null
+
   ipcMain.handle(IPC.agentCapture, (_event, requestedMode: Mode) => {
+    const blocked = blockedMessage()
+    if (blocked) {
+      sendOverlay(IPC.agentError, blocked)
+      return
+    }
     void runner?.capture(isMode(requestedMode) ? requestedMode : mode)
   })
 
   ipcMain.handle(IPC.agentPrompt, (_event, text: string, requestedMode: Mode) => {
+    const blocked = blockedMessage()
+    if (blocked) {
+      sendOverlay(IPC.agentError, blocked)
+      return
+    }
     void runner?.prompt(String(text ?? ''), isMode(requestedMode) ? requestedMode : mode)
   })
 
   ipcMain.handle(IPC.agentCall, (_event, text: string, requestedMode: Mode) => {
+    const blocked = blockedMessage()
+    if (blocked) {
+      sendOverlay(IPC.agentError, blocked)
+      return
+    }
     void runner?.answerCall(String(text ?? ''), isMode(requestedMode) ? requestedMode : mode)
   })
 
@@ -450,6 +476,11 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.chatSend, (_event, text: unknown, context: unknown) => {
+    const blocked = blockedMessage()
+    if (blocked) {
+      sendIde(IPC.chatError, blocked)
+      return
+    }
     const normalized = normalizeChatContext(context)
     if (!normalized) {
       sendIde(IPC.chatError, 'Could not read the editor context.')
@@ -622,6 +653,14 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.appVersion, () => app.getVersion())
 
+  ipcMain.handle(IPC.licenseStatus, () => licenseStatus())
+
+  ipcMain.handle(IPC.licenseActivate, (_event, key: unknown) => activateLicense(String(key ?? '')))
+
+  ipcMain.handle(IPC.updateStatus, () => getUpdateStatus())
+  ipcMain.handle(IPC.updateCheck, () => checkForUpdates())
+  ipcMain.handle(IPC.updateInstall, () => installUpdate())
+
   ipcMain.handle(IPC.ideOpen, (_event, code: unknown) => {
     const text = String(code ?? '')
     if (!text.trim()) return
@@ -633,6 +672,12 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.ideQuery,
     async (_event, code: unknown, requestedMode: Mode, selected: unknown) => {
+      const blocked = blockedMessage()
+      if (blocked) {
+        sendOverlay(IPC.agentError, blocked)
+        showOverlay()
+        return
+      }
       const text = String(code ?? '')
       if (!text.trim()) return
       const chosen = isMode(requestedMode) ? requestedMode : mode
