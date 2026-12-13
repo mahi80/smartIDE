@@ -1,5 +1,22 @@
 # SmartIDE
 
+## Demo
+
+![SmartIDE answering in the floating overlay while the IDE sits behind](docs/media/smartide-demo.gif)
+
+**[Watch the 2-minute walkthrough with voice-over (MP4)](https://github.com/mahi80/smartide-downloads/releases/download/v0.1.19/smartide-demo.mp4)** — one real take, recorded on Windows.
+
+The walkthrough shows the whole loop: press one shortcut and the answer streams into a floating panel that is excluded from screen capture; open a small IDE with a project tree, editor, terminal and git panel; ask the repository chat to summarize the code; start a live session and have a second laptop join over a one-time link, edit the same files and download the project as a zip; and the licence card — 3 months free, then $20 once, verified offline. API keys stay encrypted on the machine that saved them.
+
+### Why this instead of Antigravity?
+
+They are different tools.
+
+- **Antigravity** is a heavyweight agentic IDE. It plans and executes long autonomous coding sessions and verifies its work in a browser. That is the right shape for shipping a feature while you do something else.
+- **SmartIDE** is deliberately smaller — an interview copilot. It is built for the moments when you must perform live: one shortcut answers in an overlay that screen sharing does not capture, the repo chat reads your code and asks for approval before every edit (with Undo), a one-link live session brings in a second pair of eyes, and your API keys never leave your machine.
+
+Use Antigravity to build the project; use SmartIDE in the interview.
+
 ## Install (one click)
 
 [![Download SmartIDE for Windows](https://img.shields.io/badge/Download-Windows%20installer-5f7cf7?logo=windows&logoColor=white)](https://github.com/mahi80/smartide-downloads/releases/latest/download/SmartIDE-Setup.exe)
