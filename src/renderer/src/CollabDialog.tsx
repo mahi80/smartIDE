@@ -152,8 +152,8 @@ export function CollabDialog({ roots, state, onState, onClose }: Props): ReactEl
           <>
             <p className="hint">
               Creates a private session and a public invite link through a Cloudflare tunnel. Guests
-              read and save files directly in the folders below. API keys, the terminal and the
-              repository chat stay on this machine.
+              read and save files directly in the folders below. The repository chat runs here on
+              this machine with its API key; the terminal and git panel stay host-only.
             </p>
             {roots.length ? (
               <ul className="collab-roots">
@@ -218,7 +218,7 @@ export function CollabDialog({ roots, state, onState, onClose }: Props): ReactEl
             <p className="hint">
               {guest.reconnecting
                 ? `Connection lost. Reconnecting to ${guest.url} — retries continue automatically for about a minute.`
-                : `Connected to ${guest.url}. Opened files read and save straight to the host's workspace. The terminal, git panel and repository chat are host-only for now.`}
+                : `Connected to ${guest.url}. Opened files read and save straight to the host's workspace. The repository chat runs on the host with its API key; the terminal and git panel stay host-only.`}
             </p>
             {error && <p className="hint warn">{error}</p>}
             <div className="sheet-foot">

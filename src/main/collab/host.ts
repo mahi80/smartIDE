@@ -4,11 +4,24 @@ import { readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { WebSocketServer, WebSocket } from 'ws'
-import type { CollabGuest, CollabState, CollabUpdate, ProjectTree } from '../../shared/types'
+import { IPC } from '../../shared/ipc'
+import type {
+  ChatApprovalRequest,
+  ChatContext,
+  ChatToolEvent,
+  ChatUndoResult,
+  CollabGuest,
+  CollabState,
+  CollabUpdate,
+  EditorSnapshot,
+  ProjectTree
+} from '../../shared/types'
 import { isSecretName, scanProject } from '../project'
 import {
   AUTH_TIMEOUT_MS,
   INVITE_TTL_MS,
+  MAX_CHAT_CHARS,
+  MAX_CHAT_SNAPSHOT_CHARS,
   MAX_DRAFT_CHARS,
   MAX_FILE_BYTES,
   MAX_GUESTS,
@@ -38,6 +51,14 @@ interface GuestConnection {
   info: CollabGuest | null
 }
 
+export interface GuestChatBridge {
+  send(text: string, context: ChatContext, sink: (channel: string, ...args: unknown[]) => void): void
+  cancel(): void
+  reset(): void
+  undo(): Promise<ChatUndoResult>
+  approve(approvalId: string, allow: boolean): void
+}
+
 export class CollabHost {
   private server: Server | null = null
   private wss: WebSocketServer | null = null
@@ -55,7 +76,8 @@ export class CollabHost {
 
   constructor(
     private readonly notify: (update: CollabUpdate) => void,
-    private readonly applyDraft: (filePath: string, content: string) => void
+    private readonly applyDraft: (filePath: string, content: string) => void,
+    private readonly chatBridge: GuestChatBridge
   ) {}
 
   get active(): boolean {
@@ -242,6 +264,35 @@ export class CollabHost {
         this.send(connection, { type: 'tree', id, projects: await this.scanRoots() })
         return
       }
+      if (message.type === 'chat.send') {
+        const text = String(message.text ?? '').slice(0, MAX_CHAT_CHARS)
+        if (!text.trim()) throw new Error('Write a message first.')
+        const context = this.guestChatContext(message.context)
+        this.chatBridge.send(text, context, (channel, ...args) => {
+          this.forwardChat(connection, channel, args)
+        })
+        return
+      }
+      if (message.type === 'chat.cancel') {
+        this.chatBridge.cancel()
+        return
+      }
+      if (message.type === 'chat.reset') {
+        this.chatBridge.reset()
+        return
+      }
+      if (message.type === 'chat.undo') {
+        this.send(connection, {
+          type: 'chat.undoResult',
+          id,
+          result: await this.chatBridge.undo()
+        })
+        return
+      }
+      if (message.type === 'chat.approve') {
+        this.chatBridge.approve(String(message.approvalId ?? ''), message.allow === true)
+        return
+      }
       this.send(connection, { type: 'error', id, message: 'Unknown request.' })
     } catch (error) {
       this.send(connection, {
@@ -298,6 +349,77 @@ export class CollabHost {
     if (isSecretName(basename(absolute))) return
     if (!this.roots.some((root) => isInside(absolute, root))) return
     this.broadcast({ type: 'file.draft', path: absolute, content })
+  }
+
+  private forwardChat(connection: GuestConnection, channel: string, args: unknown[]): void {
+    if (channel === IPC.chatDelta) {
+      this.send(connection, { type: 'chat.delta', text: String(args[0] ?? '') })
+    } else if (channel === IPC.chatTool) {
+      this.send(connection, { type: 'chat.tool', event: args[0] as ChatToolEvent })
+    } else if (channel === IPC.chatApproval) {
+      this.send(connection, { type: 'chat.approval', request: args[0] as ChatApprovalRequest })
+    } else if (channel === IPC.chatDone) {
+      const info = (args[0] ?? {}) as { aborted?: boolean }
+      this.send(connection, { type: 'chat.done', aborted: info.aborted === true })
+    } else if (channel === IPC.chatError) {
+      this.send(connection, {
+        type: 'chat.error',
+        message: String(args[0] ?? 'The assistant failed.')
+      })
+    }
+  }
+
+  private guestChatContext(raw: unknown): ChatContext {
+    const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+    const activeRaw = typeof source.activePath === 'string' ? resolve(source.activePath) : null
+    const activePath =
+      activeRaw && this.roots.some((root) => isInside(activeRaw, root)) ? activeRaw : null
+
+    let snapshot: EditorSnapshot | null = null
+    const snap = source.snapshot
+    if (snap && typeof snap === 'object') {
+      const value = snap as Record<string, unknown>
+      const selection =
+        value.selection && typeof value.selection === 'object'
+          ? (value.selection as Record<string, unknown>)
+          : null
+      snapshot = {
+        name: typeof value.name === 'string' ? value.name.slice(0, 200) : '',
+        path: activePath,
+        cursorLine: Number(value.cursorLine) || 1,
+        totalLines: Number(value.totalLines) || 1,
+        windowText:
+          typeof value.windowText === 'string'
+            ? value.windowText.slice(0, MAX_CHAT_SNAPSHOT_CHARS)
+            : '',
+        windowStartLine: Number(value.windowStartLine) || 1,
+        selection: selection
+          ? {
+              fromLine: Number(selection.fromLine) || 1,
+              toLine: Number(selection.toLine) || 1,
+              text:
+                typeof selection.text === 'string'
+                  ? selection.text.slice(0, MAX_CHAT_SNAPSHOT_CHARS)
+                  : ''
+            }
+          : null,
+        outline: Array.isArray(value.outline)
+          ? value.outline
+              .filter((line): line is string => typeof line === 'string')
+              .slice(0, 60)
+              .map((line) => line.slice(0, 200))
+          : [],
+        at: Date.now()
+      }
+    }
+
+    return {
+      roots: [...this.roots],
+      activePath,
+      activeName: activePath ? basename(activePath) : null,
+      dirty: source.dirty === true,
+      snapshot
+    }
   }
 
   private send(connection: GuestConnection, message: CollabServerMessage): void {

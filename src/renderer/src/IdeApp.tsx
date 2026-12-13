@@ -359,15 +359,17 @@ export function IdeApp(): ReactElement {
                   : 'Guest'
                 : 'Share'}
           </button>
-          {!isGuest && (
-            <button
-              className={chatOpen ? 'on' : undefined}
-              onClick={() => setChatOpen((value) => !value)}
-              title="Repository chat — ask questions or request changes"
-            >
-              Chat
-            </button>
-          )}
+          <button
+            className={chatOpen ? 'on' : undefined}
+            onClick={() => setChatOpen((value) => !value)}
+            title={
+              isGuest
+                ? 'Host assistant — ask questions or request changes on the host'
+                : 'Repository chat — ask questions or request changes'
+            }
+          >
+            Chat
+          </button>
           <button onClick={() => void window.smartide.restartPython()} title="Restart the Python kernel">
             Restart Kernel
           </button>
@@ -505,7 +507,18 @@ export function IdeApp(): ReactElement {
           />
         </main>
 
-        {!isGuest && (
+        {isGuest ? (
+          <ChatPanel
+            open={chatOpen}
+            projects={projects}
+            activePath={editor.path}
+            activeName={editor.name}
+            dirty={editor.dirty}
+            guest
+            readSnapshot={() => contextRef.current?.() ?? null}
+            onClose={() => setChatOpen(false)}
+          />
+        ) : (
           <ChatPanel
             open={chatOpen}
             projects={projects}

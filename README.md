@@ -106,6 +106,7 @@ The **Chat** panel (right side of the IDE) talks to Claude about the folders you
 - Tools: the model can list files, search contents, read files, replace or write files, and run commands in the project folder. Every command asks for approval first; write tools keep a backup so **Undo** restores the last edit.
 - The dropdown in the chat header picks the Anthropic model for repository chat (and for Anthropic-backed overlay answers). Switching mid-session keeps the conversation; **New chat** clears it. Long tool runs can be stopped while streaming.
 - Secrets are not readable through the chat tools: `.env`-style files, keys and credentials are skipped the same way the tree scan skips them, and edits are limited to the open folders.
+- During a live sharing session the same assistant is available to guests. Their messages run on the host's agent with the host's API key; command approvals show up in the guest's chat and the conversation is mirrored into the host's panel.
 
 ## Live workspace sharing
 
@@ -113,14 +114,14 @@ Share an open workspace over the internet so another developer can browse, edit 
 
 1. The host needs `cloudflared`, but you don't have to install it: on first **Start sharing** SmartIDE downloads a pinned, checksum-verified Cloudflare Tunnel binary (~20–55 MB) into its app data folder. An installed copy on `PATH`, the usual package locations (`winget`, Homebrew, Scoop, Chocolatey) or `SMARTIDE_CLOUDFLARED` takes precedence, and without internet you can install it manually (`winget install --id Cloudflare.cloudflared` on Windows, `brew install cloudflared` on macOS).
 2. Host: click **Share** in the IDE header, then **Start sharing**. Copy the invite link (`https://….trycloudflare.com/#<session>.<token>`); it is reusable until it expires after 15 minutes, with up to 8 guests. Connected guests appear as chips in the dialog. The same start/stop, invite copy and join/leave controls also live in the assistant overlay under **Settings → Live sharing**.
-3. Guest: open SmartIDE → **Share** → **Join a session**, paste the invite and a display name. The host's project trees load in the sidebar; opening a file reads it from the host, and saving writes it to the host's disk.
+3. Guest: open SmartIDE → **Share** → **Join a session**, paste the invite and a display name. The host's project trees load in the sidebar; opening a file reads it from the host, and saving writes it to the host's disk. Typing mirrors live to the host's editor (~250 ms) while the same file is open on both sides, and is only written to disk when someone saves.
 
 How it works and what is limited:
 
 - Files are relayed through a main-process WebSocket on the host; the invite token is compared timing-safe and never leaves the two apps. Paths outside the shared folders, secret-bearing files, binaries and files over 2 MB are rejected.
 - If the connection drops (network blip, tunnel hiccup, laptop sleep), the guest reconnects automatically with backoff for about a minute, reusing the same session and token; the header shows **Reconnecting** meanwhile. Edits made while disconnected are refused rather than queued, so nothing is silently lost. If the host stopped sharing, the guest is returned to normal mode instead of retrying forever.
-- The host watches its folders: when a file changes on disk (or a guest saves), every connected editor reloads it. Simultaneous typing in one file is not conflict-free yet — saves are forwarded as whole-file writes, so the last save wins.
-- Guests cannot create, delete or rename files, and the terminal, git panel and repository chat stay host-only for now. The guest UI hides those controls.
+- The host watches its folders: when a file changes on disk (or a guest saves), every connected editor reloads it. Live drafts are mirrored both ways while the file is open on both sides but stay in memory until a save. There is no character-level merge — if both sides type at once, the latest keystroke stream wins, and the last save wins on disk.
+- Guests cannot create, delete or rename files. The **Chat** panel works for guests: requests run on the host's chat agent with the host's API key, commands wait for approval in the guest's panel, and edits apply to the host's files (Undo works on the shared agent). The terminal and git panel stay host-only and their controls are hidden.
 - Quick tunnels are ephemeral and reachable by anyone holding the link — treat the invite like a password, keep the host awake, and use **Stop sharing** to kill the tunnel immediately.
 
 ## Phone answer mirror (prototype)

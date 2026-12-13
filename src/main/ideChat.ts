@@ -244,6 +244,8 @@ interface ResolvedTarget {
   root: string
 }
 
+export type ChatSink = (channel: string, ...args: unknown[]) => void
+
 export class IdeChatAgent {
   private history: Anthropic.MessageParam[] = []
   private busy = false
@@ -255,6 +257,7 @@ export class IdeChatAgent {
   private activeDirtyPath: string | null = null
   private backups: Backup[] = []
   private approvals = new Map<string, (allow: boolean) => void>()
+  private chatSink: ChatSink | null = null
 
   constructor(private readonly send: (channel: string, ...args: unknown[]) => void) {}
 
@@ -303,9 +306,10 @@ export class IdeChatAgent {
     }
   }
 
-  async sendMessage(text: string, context: ChatContext): Promise<void> {
+  async sendMessage(text: string, context: ChatContext, sink?: ChatSink): Promise<void> {
+    const emit = sink ?? this.send
     if (this.busy) {
-      this.send(IPC.chatError, 'The assistant is still working. Stop it or wait for it to finish.')
+      emit(IPC.chatError, 'The assistant is still working. Stop it or wait for it to finish.')
       return
     }
     const prompt = text.trim()
@@ -313,17 +317,18 @@ export class IdeChatAgent {
 
     const roots = await resolveRoots(context.roots)
     if (!roots.length) {
-      this.send(IPC.chatError, 'Open a project folder before asking about the code.')
+      emit(IPC.chatError, 'Open a project folder before asking about the code.')
       return
     }
     const apiKey = resolveApiKey()
     if (!apiKey) {
-      this.send(IPC.chatError, NO_KEY)
+      emit(IPC.chatError, NO_KEY)
       return
     }
 
     this.busy = true
     this.cancelRequested = false
+    this.chatSink = sink ?? null
     this.roots = roots
     this.activeRoot = pickActiveRoot(roots, context.activePath)
     this.activeDirtyPath =
@@ -348,7 +353,7 @@ export class IdeChatAgent {
         this.activeStream = stream
         stream.on('text', (delta) => {
           if (!delta || this.cancelRequested) return
-          this.send(IPC.chatDelta, delta)
+          this.chatEmit(IPC.chatDelta, delta)
         })
 
         const response = await stream.finalMessage()
@@ -381,24 +386,29 @@ export class IdeChatAgent {
 
       if (this.cancelRequested) this.history = this.history.slice(0, mark)
       this.trimHistory()
-      this.send(IPC.chatDone, { aborted: this.cancelRequested })
+      this.chatEmit(IPC.chatDone, { aborted: this.cancelRequested })
     } catch (error) {
       this.history = this.history.slice(0, mark)
       if (this.cancelRequested || isAbort(error)) {
-        this.send(IPC.chatDone, { aborted: true })
+        this.chatEmit(IPC.chatDone, { aborted: true })
       } else {
         logError('chat', error)
-        this.send(IPC.chatError, friendlyChatError(error))
+        this.chatEmit(IPC.chatError, friendlyChatError(error))
       }
     } finally {
       this.activeStream = null
       this.activeCommand = null
+      this.chatSink = null
       this.busy = false
       this.cancelRequested = false
       this.roots = []
       this.activeRoot = null
       this.activeDirtyPath = null
     }
+  }
+
+  private chatEmit(channel: string, ...args: unknown[]): void {
+    ;(this.chatSink ?? this.send)(channel, ...args)
   }
 
   private trimHistory(): void {
@@ -420,10 +430,10 @@ export class IdeChatAgent {
     const name = call.name
     const input = (call.input ?? {}) as Record<string, unknown>
     const label = describeTool(name, input)
-    this.send(IPC.chatTool, { id, name, label, status: 'running' } as ChatToolEvent)
+    this.chatEmit(IPC.chatTool, { id, name, label, status: 'running' } as ChatToolEvent)
     try {
       const result = await this.executeTool(name, input)
-      this.send(IPC.chatTool, {
+      this.chatEmit(IPC.chatTool, {
         id,
         name,
         label,
@@ -433,7 +443,7 @@ export class IdeChatAgent {
       return result
     } catch (error) {
       const message = messageOf(error)
-      this.send(IPC.chatTool, {
+      this.chatEmit(IPC.chatTool, {
         id,
         name,
         label,
@@ -784,7 +794,7 @@ export class IdeChatAgent {
 
   private requestApproval(id: string, command: string, cwd: string): Promise<boolean> {
     if (this.cancelRequested) return Promise.resolve(false)
-    this.send(IPC.chatApproval, { id, command, cwd })
+    this.chatEmit(IPC.chatApproval, { id, command, cwd })
     return new Promise<boolean>((resolvePromise) => {
       const timer = setTimeout(() => {
         if (!this.approvals.has(id)) return

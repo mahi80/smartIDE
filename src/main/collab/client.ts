@@ -1,6 +1,13 @@
 import { WebSocket } from 'ws'
 import { IPC } from '../../shared/ipc'
-import type { CollabGuest, CollabState, CollabUpdate, ProjectTree } from '../../shared/types'
+import type {
+  ChatContext,
+  ChatUndoResult,
+  CollabGuest,
+  CollabState,
+  CollabUpdate,
+  ProjectTree
+} from '../../shared/types'
 import type { CollabServerMessage } from './protocol'
 import { MAX_DRAFT_CHARS } from './protocol'
 
@@ -176,6 +183,34 @@ export class CollabClient {
     socket.send(JSON.stringify({ type: 'file.draft', path: filePath, content }))
   }
 
+  sendChat(text: string, context: ChatContext): void {
+    const socket = this.socket
+    if (!this.active || !socket || socket.readyState !== WebSocket.OPEN) return
+    socket.send(JSON.stringify({ type: 'chat.send', text, context }))
+  }
+
+  sendChatCancel(): void {
+    this.fire({ type: 'chat.cancel' })
+  }
+
+  sendChatReset(): void {
+    this.fire({ type: 'chat.reset' })
+  }
+
+  sendChatApprove(approvalId: string, allow: boolean): void {
+    this.fire({ type: 'chat.approve', approvalId, allow })
+  }
+
+  sendChatUndo(): Promise<ChatUndoResult> {
+    return this.request<ChatUndoResult>({ type: 'chat.undo' })
+  }
+
+  private fire(message: Record<string, unknown>): void {
+    const socket = this.socket
+    if (!this.active || !socket || socket.readyState !== WebSocket.OPEN) return
+    socket.send(JSON.stringify(message))
+  }
+
   private isSharedPath(filePath: string): boolean {
     const target = filePath.replace(/\\/g, '/').toLowerCase()
     return this.projects.some((tree) => {
@@ -232,6 +267,26 @@ export class CollabClient {
       void this.requestTree()
       return
     }
+    if (message.type === 'chat.delta') {
+      this.sendIde(IPC.chatDelta, message.text)
+      return
+    }
+    if (message.type === 'chat.tool') {
+      this.sendIde(IPC.chatTool, message.event)
+      return
+    }
+    if (message.type === 'chat.approval') {
+      this.sendIde(IPC.chatApproval, message.request)
+      return
+    }
+    if (message.type === 'chat.done') {
+      this.sendIde(IPC.chatDone, { aborted: message.aborted })
+      return
+    }
+    if (message.type === 'chat.error') {
+      this.sendIde(IPC.chatError, message.message)
+      return
+    }
     if (message.type === 'error') {
       const failure = new Error(message.message || 'The host rejected the request.')
       if (message.fatal) {
@@ -252,12 +307,23 @@ export class CollabClient {
       if (message.id) this.failPending(failure, message.id)
       return
     }
-    if (message.type === 'file' || message.type === 'tree' || message.type === 'ok') {
+    if (
+      message.type === 'file' ||
+      message.type === 'tree' ||
+      message.type === 'ok' ||
+      message.type === 'chat.undoResult'
+    ) {
       const pending = this.pending.get(message.id)
       if (!pending) return
       clearTimeout(pending.timer)
       this.pending.delete(message.id)
-      pending.resolve(message.type === 'tree' ? message.projects : message)
+      pending.resolve(
+        message.type === 'chat.undoResult'
+          ? message.result
+          : message.type === 'tree'
+            ? message.projects
+            : message
+      )
     }
   }
 

@@ -46,6 +46,7 @@ interface ChatPanelProps {
   activePath: string | null
   activeName: string | null
   dirty: boolean
+  guest?: boolean
   readSnapshot: () => EditorSnapshot | null
   onClose: () => void
 }
@@ -56,6 +57,7 @@ export function ChatPanel({
   activePath,
   activeName,
   dirty,
+  guest = false,
   readSnapshot,
   onClose
 }: ChatPanelProps): ReactElement {
@@ -69,7 +71,7 @@ export function ChatPanel({
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open || guest) return
     let cancelled = false
     void window.smartide.settings
       .status()
@@ -90,7 +92,7 @@ export function ChatPanel({
     return () => {
       cancelled = true
     }
-  }, [open])
+  }, [open, guest])
 
   useEffect(() => {
     const offs = [
@@ -308,24 +310,26 @@ export function ChatPanel({
       <div className="chat-head">
         <div className="chat-head-text">
           <span className="chat-title">Assistant</span>
-          <select
-            className="chat-model-select"
-            value={model}
-            onChange={(event) => void switchModel(event.target.value)}
-            disabled={busy || models.length === 0}
-            title={modelError ?? 'Model used for the repository chat'}
-            aria-label="Chat model"
-          >
-            {!model && <option value="">Loading…</option>}
-            {model && !models.some((option) => option.id === model) && (
-              <option value={model}>{model}</option>
-            )}
-            {models.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.displayName}
-              </option>
-            ))}
-          </select>
+          {!guest && (
+            <select
+              className="chat-model-select"
+              value={model}
+              onChange={(event) => void switchModel(event.target.value)}
+              disabled={busy || models.length === 0}
+              title={modelError ?? 'Model used for the repository chat'}
+              aria-label="Chat model"
+            >
+              {!model && <option value="">Loading…</option>}
+              {model && !models.some((option) => option.id === model) && (
+                <option value={model}>{model}</option>
+              )}
+              {models.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.displayName}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
         <div className="chat-head-actions">
           <button className="ide-mini" onClick={() => void newChat()} disabled={busy} title="Start a new chat">
@@ -353,8 +357,9 @@ export function ChatPanel({
         {entries.length === 0 && (
           <div className="chat-empty">
             <p>
-              Ask about this repository or request a change. I can list and search files, read
-              code, edit files, and run commands after you approve them.
+              {guest
+                ? 'Ask about the shared workspace. The assistant runs on the host with its API key; edits and commands happen on the host machine.'
+                : 'Ask about this repository or request a change. I can list and search files, read code, edit files, and run commands after you approve them.'}
             </p>
             <p className="hint">
               Try “Where is the entry point?”, “Explain how the validator works”, or “Add tests
@@ -448,7 +453,11 @@ export function ChatPanel({
           }
         />
         <div className="chat-compose-row">
-          <span className="chat-hint">Enter sends · Shift+Enter newline · edits apply immediately</span>
+          <span className="chat-hint">
+            {guest
+              ? 'Enter sends · Shift+Enter newline · edits apply on the host'
+              : 'Enter sends · Shift+Enter newline · edits apply immediately'}
+          </span>
           {busy ? (
             <button className="stop" onClick={stop}>
               Stop

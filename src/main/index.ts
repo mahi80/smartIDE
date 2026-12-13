@@ -449,31 +449,44 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.chatSend, (_event, text: unknown, context: unknown) => {
-    if (collabGuest?.isActive) {
-      sendIde(IPC.chatError, 'The repository chat runs on the host during a shared session.')
-      return
-    }
     const normalized = normalizeChatContext(context)
     if (!normalized) {
       sendIde(IPC.chatError, 'Could not read the editor context.')
+      return
+    }
+    if (collabGuest?.isActive) {
+      collabGuest.sendChat(String(text ?? ''), normalized)
       return
     }
     void chat?.sendMessage(String(text ?? ''), normalized)
   })
 
   ipcMain.handle(IPC.chatCancel, () => {
+    if (collabGuest?.isActive) {
+      collabGuest.sendChatCancel()
+      return
+    }
     chat?.cancel()
   })
 
   ipcMain.handle(IPC.chatReset, () => {
+    if (collabGuest?.isActive) {
+      collabGuest.sendChatReset()
+      return
+    }
     chat?.reset()
   })
 
   ipcMain.handle(IPC.chatUndo, () => {
+    if (collabGuest?.isActive) return collabGuest.sendChatUndo()
     return chat?.undo() ?? { ok: false, error: 'The chat agent is not ready.' }
   })
 
   ipcMain.handle(IPC.chatApprove, (_event, id: unknown, allow: unknown) => {
+    if (collabGuest?.isActive) {
+      collabGuest.sendChatApprove(String(id ?? ''), Boolean(allow))
+      return
+    }
     chat?.approve(String(id ?? ''), Boolean(allow))
   })
 
@@ -509,7 +522,19 @@ function registerIpc(): void {
           : []
         collabHost ??= new CollabHost(
           (update) => pushCollab(update),
-          (filePath, content) => sendIde(IPC.editorFileChanged, { path: filePath, content, live: true })
+          (filePath, content) => sendIde(IPC.editorFileChanged, { path: filePath, content, live: true }),
+          {
+            send: (text, context, sink) => {
+              void chat?.sendMessage(text, context, (channel, ...args) => {
+                sink(channel, ...args)
+                sendIde(channel, ...args)
+              })
+            },
+            cancel: () => chat?.cancel(),
+            reset: () => chat?.reset(),
+            undo: async () => chat?.undo() ?? { ok: false, error: 'The chat agent is not ready.' },
+            approve: (id, allow) => chat?.approve(id, allow)
+          }
         )
         const state = await collabHost.start(list)
         pushCollab({ state })
