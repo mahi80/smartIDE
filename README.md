@@ -4,7 +4,7 @@
 
 ![SmartIDE answering in the floating overlay while the IDE sits behind](docs/media/smartide-demo.gif)
 
-**[Watch the 2-minute walkthrough with voice-over (MP4)](https://github.com/mahi80/smartide-downloads/releases/download/v0.1.19/smartide-demo.mp4)** — one real take, recorded on Windows.
+**[Watch the 2-minute walkthrough with voice-over (MP4)](https://cdn.jsdelivr.net/gh/mahi80/smartide-downloads@main/docs/media/smartide-demo.mp4)** — one real take, recorded on Windows. It opens in the browser player with sound; to keep a copy, [download the MP4](https://github.com/mahi80/smartide-downloads/releases/download/v0.1.19/smartide-demo.mp4).
 
 The walkthrough shows the whole loop: press one shortcut and the answer streams into a floating panel that is excluded from screen capture; open a small IDE with a project tree, editor, terminal and git panel; ask the repository chat to summarize the code; start a live session and have a second laptop join over a one-time link, edit the same files and download the project as a zip; and the licence card — 3 months free, then $20 once, verified offline. API keys stay encrypted on the machine that saved them.
 
