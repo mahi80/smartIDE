@@ -497,6 +497,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.collabStatus, () => collabState())
 
+  ipcMain.handle(IPC.collabProjects, () => (collabGuest?.isActive ? collabGuest.projectTrees : []))
+
   ipcMain.handle(
     IPC.collabStart,
     async (_event, roots: unknown): Promise<CollabActionResult> => {
@@ -505,7 +507,10 @@ function registerIpc(): void {
         const list = Array.isArray(roots)
           ? roots.filter((root): root is string => typeof root === 'string' && root.trim().length > 0)
           : []
-        collabHost ??= new CollabHost((update) => pushCollab(update))
+        collabHost ??= new CollabHost(
+          (update) => pushCollab(update),
+          (filePath, content) => sendIde(IPC.editorFileChanged, { path: filePath, content, live: true })
+        )
         const state = await collabHost.start(list)
         pushCollab({ state })
         return { ok: true, state }
@@ -559,6 +564,12 @@ function registerIpc(): void {
       collabGuest = null
       return { ok: false, state: { role: 'none' }, error: errorText(error) }
     }
+  })
+
+  ipcMain.on(IPC.editorLive, (_event, rawPath: unknown, rawContent: unknown) => {
+    if (typeof rawPath !== 'string' || !rawPath || typeof rawContent !== 'string') return
+    if (collabHost?.active) collabHost.broadcastDraft(rawPath, rawContent)
+    else if (collabGuest?.isActive) collabGuest.sendDraft(rawPath, rawContent)
   })
 
   ipcMain.handle(IPC.windowHide, () => {

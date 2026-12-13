@@ -133,6 +133,7 @@ export interface EditorSnapshot {
 export interface EditorFileChanged {
   path: string
   content: string
+  live?: boolean
 }
 
 export interface ProjectEntry {
@@ -384,6 +385,7 @@ export interface SmartIdeApi {
   }
   collab: {
     status(): Promise<CollabState>
+    projects(): Promise<ProjectTree[]>
     startShare(roots: string[]): Promise<CollabActionResult>
     stopShare(): Promise<CollabActionResult>
     join(invite: string, name: string): Promise<CollabActionResult>
@@ -402,5 +404,6 @@ export interface SmartIdeApi {
   onIdeReplace(cb: (info: { find: string; replaceWith: string }) => void): () => void
   onEditorContext(cb: (snapshot: EditorSnapshot | null) => void): () => void
   onFileChanged(cb: (info: EditorFileChanged) => void): () => void
+  editorLive(path: string, content: string): void
   onUiMode(cb: (mode: Mode) => void): () => void
 }

@@ -124,6 +124,7 @@ export function EditorPane({
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const loadingRef = useRef(false)
+  const draftTimer = useRef<number | null>(null)
   const pathRef = useRef<string | null>(null)
   const nameRef = useRef('untitled.py')
   const dirtyRef = useRef(false)
@@ -209,7 +210,21 @@ export function EditorPane({
             `# Write Python here. ${MOD}+Enter runs the buffer. !pip install <pkg> installs a package.`
           ),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged && !loadingRef.current) setDirty(true)
+            if (update.docChanged && !loadingRef.current) {
+              setDirty(true)
+              const file = pathRef.current
+              if (file) {
+                if (draftTimer.current != null) window.clearTimeout(draftTimer.current)
+                draftTimer.current = window.setTimeout(() => {
+                  draftTimer.current = null
+                  const current = viewRef.current
+                  const filePath = pathRef.current
+                  if (current && filePath) {
+                    window.smartide.editorLive(filePath, current.state.doc.toString())
+                  }
+                }, 250)
+              }
+            }
             if (update.docChanged || update.selectionSet) {
               const head = update.state.selection.main.head
               const line = update.state.doc.lineAt(head)
@@ -223,6 +238,8 @@ export function EditorPane({
     viewRef.current = view
     setReady(true)
     return () => {
+      if (draftTimer.current != null) window.clearTimeout(draftTimer.current)
+      draftTimer.current = null
       view.destroy()
       viewRef.current = null
     }
@@ -332,7 +349,7 @@ export function EditorPane({
       const view = viewRef.current
       if (!view || pathRef.current !== info.path) return
       if (view.state.doc.toString() === info.content) return
-      if (dirtyRef.current) {
+      if (dirtyRef.current && !info.live) {
         flash('This file changed on disk — saving now would overwrite that change.')
         return
       }
@@ -344,7 +361,7 @@ export function EditorPane({
       })
       loadingRef.current = false
       setDirty(false)
-      flash('Reloaded after an external edit')
+      if (!info.live) flash('Reloaded after an external edit')
     })
   }, [])
 

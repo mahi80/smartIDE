@@ -134,10 +134,14 @@ export function IdeApp(): ReactElement {
     let cancelled = false
     void window.smartide.collab
       .status()
-      .then((state) => {
+      .then(async (state) => {
         if (cancelled) return
         collabRoleRef.current = state.role
         setCollab(state)
+        if (state.role === 'guest') {
+          const trees = await window.smartide.collab.projects().catch(() => [])
+          if (!cancelled && trees.length) setProjects(trees)
+        }
       })
       .catch(() => undefined)
     const off = window.smartide.collab.onUpdate((update) => {
@@ -153,6 +157,17 @@ export function IdeApp(): ReactElement {
       off()
     }
   }, [])
+
+  const openCollab = async (): Promise<void> => {
+    setCollabOpen(true)
+    try {
+      const state = await window.smartide.collab.status()
+      collabRoleRef.current = state.role
+      setCollab(state)
+    } catch {
+      /* keep the state we already have */
+    }
+  }
 
   const toggleDir = (root: string, relative: string): void => {
     const key = dirKey(root, relative)
@@ -333,7 +348,7 @@ export function IdeApp(): ReactElement {
           )}
           <button
             className={collab.role !== 'none' ? 'on' : undefined}
-            onClick={() => setCollabOpen(true)}
+            onClick={() => void openCollab()}
             title="Share this workspace over the internet or join a live session"
           >
             {collab.role === 'host'

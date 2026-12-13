@@ -9,6 +9,7 @@ import { isSecretName, scanProject } from '../project'
 import {
   AUTH_TIMEOUT_MS,
   INVITE_TTL_MS,
+  MAX_DRAFT_CHARS,
   MAX_FILE_BYTES,
   MAX_GUESTS,
   MAX_WRITE_CHARS,
@@ -52,7 +53,10 @@ export class CollabHost {
   private lastSent = new Map<string, string>()
   private treeTimer: NodeJS.Timeout | null = null
 
-  constructor(private readonly notify: (update: CollabUpdate) => void) {}
+  constructor(
+    private readonly notify: (update: CollabUpdate) => void,
+    private readonly applyDraft: (filePath: string, content: string) => void
+  ) {}
 
   get active(): boolean {
     return this.server !== null && this.tunnel !== null
@@ -174,11 +178,12 @@ export class CollabHost {
     })
     socket.on('close', () => {
       clearTimeout(authTimer)
-      if (connection.info) {
-        this.guests.delete(connection.info.id)
-        this.broadcastGuests()
-        this.notify({ state: this.state })
-      }
+      const departed = connection.info
+      if (!departed) return
+      this.guests.delete(departed.id)
+      if (!this.active) return
+      this.broadcastGuests()
+      this.notify({ state: this.state, notice: `${departed.name} left the live session.` })
     })
     socket.on('error', () => {
       clearTimeout(authTimer)
@@ -223,6 +228,14 @@ export class CollabHost {
         if (content.length > MAX_WRITE_CHARS) throw new Error('That file is too large to save.')
         await writeFile(path, content, 'utf8')
         this.send(connection, { type: 'ok', id })
+        return
+      }
+      if (message.type === 'file.draft') {
+        const path = await this.assertShared(String(message.path ?? ''))
+        const content = String(message.content ?? '')
+        if (content.length > MAX_DRAFT_CHARS) return
+        this.applyDraft(path, content)
+        this.broadcast({ type: 'file.draft', path, content })
         return
       }
       if (message.type === 'tree.list') {
@@ -276,7 +289,15 @@ export class CollabHost {
 
     this.send(connection, { type: 'welcome', projects: await this.scanRoots() })
     this.broadcastGuests()
-    this.notify({ state: this.state })
+    this.notify({ state: this.state, notice: `${info.name} joined the live session.` })
+  }
+
+  broadcastDraft(rawPath: string, content: string): void {
+    if (!this.active || !rawPath || content.length > MAX_DRAFT_CHARS) return
+    const absolute = resolve(rawPath)
+    if (isSecretName(basename(absolute))) return
+    if (!this.roots.some((root) => isInside(absolute, root))) return
+    this.broadcast({ type: 'file.draft', path: absolute, content })
   }
 
   private send(connection: GuestConnection, message: CollabServerMessage): void {

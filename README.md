@@ -111,7 +111,7 @@ The **Chat** panel (right side of the IDE) talks to Claude about the folders you
 
 Share an open workspace over the internet so another developer can browse, edit and save the same files in their own SmartIDE — their app talks to your PC, nothing is cloned.
 
-1. Install `cloudflared` once on the host: `winget install --id Cloudflare.cloudflared` on Windows, `brew install cloudflared` on macOS, or set `SMARTIDE_CLOUDFLARED` to the binary.
+1. The host needs `cloudflared`, but you don't have to install it: on first **Start sharing** SmartIDE downloads a pinned, checksum-verified Cloudflare Tunnel binary (~20–55 MB) into its app data folder. An installed copy on `PATH`, the usual package locations (`winget`, Homebrew, Scoop, Chocolatey) or `SMARTIDE_CLOUDFLARED` takes precedence, and without internet you can install it manually (`winget install --id Cloudflare.cloudflared` on Windows, `brew install cloudflared` on macOS).
 2. Host: click **Share** in the IDE header, then **Start sharing**. Copy the invite link (`https://….trycloudflare.com/#<session>.<token>`); it is reusable until it expires after 15 minutes, with up to 8 guests. Connected guests appear as chips in the dialog. The same start/stop, invite copy and join/leave controls also live in the assistant overlay under **Settings → Live sharing**.
 3. Guest: open SmartIDE → **Share** → **Join a session**, paste the invite and a display name. The host's project trees load in the sidebar; opening a file reads it from the host, and saving writes it to the host's disk.
 

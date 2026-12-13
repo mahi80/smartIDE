@@ -2,6 +2,7 @@ import { WebSocket } from 'ws'
 import { IPC } from '../../shared/ipc'
 import type { CollabGuest, CollabState, CollabUpdate, ProjectTree } from '../../shared/types'
 import type { CollabServerMessage } from './protocol'
+import { MAX_DRAFT_CHARS } from './protocol'
 
 const RECONNECT_BASE_MS = 1_000
 const RECONNECT_MAX_MS = 15_000
@@ -68,6 +69,10 @@ export class CollabClient {
         reconnecting: this.reconnecting || undefined
       }
     }
+  }
+
+  get projectTrees(): ProjectTree[] {
+    return this.projects
   }
 
   async join(invite: string, rawName: string): Promise<CollabState> {
@@ -163,6 +168,22 @@ export class CollabClient {
     await this.request({ type: 'file.write', path: filePath, content })
   }
 
+  sendDraft(filePath: string, content: string): void {
+    const socket = this.socket
+    if (!this.active || !socket || socket.readyState !== WebSocket.OPEN) return
+    if (!filePath || content.length > MAX_DRAFT_CHARS) return
+    if (!this.isSharedPath(filePath)) return
+    socket.send(JSON.stringify({ type: 'file.draft', path: filePath, content }))
+  }
+
+  private isSharedPath(filePath: string): boolean {
+    const target = filePath.replace(/\\/g, '/').toLowerCase()
+    return this.projects.some((tree) => {
+      const root = tree.root.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
+      return target === root || target.startsWith(`${root}/`)
+    })
+  }
+
   projectTree(root: string): ProjectTree | null {
     return this.projects.find((tree) => tree.root === root) ?? null
   }
@@ -201,6 +222,10 @@ export class CollabClient {
     }
     if (message.type === 'file.changed') {
       this.sendIde(IPC.editorFileChanged, { path: message.path, content: message.content })
+      return
+    }
+    if (message.type === 'file.draft') {
+      this.sendIde(IPC.editorFileChanged, { path: message.path, content: message.content, live: true })
       return
     }
     if (message.type === 'tree.changed') {

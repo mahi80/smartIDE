@@ -174,6 +174,7 @@ contextBridge.exposeInMainWorld('smartide', {
   },
   collab: {
     status: () => ipcRenderer.invoke(IPC.collabStatus) as Promise<CollabState>,
+    projects: () => ipcRenderer.invoke(IPC.collabProjects) as Promise<ProjectTree[]>,
     startShare: (roots: string[]) =>
       ipcRenderer.invoke(IPC.collabStart, roots) as Promise<CollabActionResult>,
     stopShare: () => ipcRenderer.invoke(IPC.collabStop) as Promise<CollabActionResult>,
@@ -203,5 +204,6 @@ contextBridge.exposeInMainWorld('smartide', {
     subscribe(IPC.editorContext, callback),
   onFileChanged: (callback: (info: EditorFileChanged) => void) =>
     subscribe(IPC.editorFileChanged, callback),
+  editorLive: (path: string, content: string) => ipcRenderer.send(IPC.editorLive, path, content),
   onUiMode: (callback: (mode: Mode) => void) => subscribe(IPC.uiMode, callback)
 })
