@@ -111,6 +111,91 @@ test('injected skills are capped and truncation is marked', () => {
   assert.ok(prompt.length < 13_000)
 })
 
+test('frontmatter survives a BOM and CRLF line endings', () => {
+  const parsed = parseSkillFile(
+    '\uFEFF---\r\nname: "crlf-skill"\r\ndescription: Handles CRLF.\r\n---\r\n\r\nBody line.\r\n',
+    'fallback'
+  )
+  assert.ok(parsed)
+  assert.equal(parsed.name, 'crlf-skill')
+  assert.equal(parsed.description, 'Handles CRLF.')
+  assert.match(parsed.body, /^Body line\./)
+})
+
+test('an @mention forces a skill just like a slash mention', () => {
+  const picked = matchSkills(SKILLS, '@code-review-and-quality take a look')
+  assert.equal(picked[0]?.name, 'code-review-and-quality')
+})
+
+test('explicit mentions are case-insensitive', () => {
+  const picked = matchSkills(SKILLS, '/CODE-Review-And-Quality take a look')
+  assert.equal(picked[0]?.name, 'code-review-and-quality')
+})
+
+test('at most two skills are selected even when three match equally', () => {
+  const corpus = [
+    skill('alpha-review', 'review code diffs'),
+    skill('beta-review', 'review code diffs'),
+    skill('gamma-review', 'review code diffs')
+  ]
+  assert.equal(matchSkills(corpus, 'review code diffs').length, 2)
+})
+
+test('the total prompt budget drops a skill that would overflow it', () => {
+  const first = skill('first', 'first body', 'a'.repeat(8000))
+  const second = skill('second', 'second body', 'b'.repeat(8000))
+  const prompt = formatSkillsForPrompt([first, second])
+  assert.match(prompt, /### Skill: first/)
+  assert.ok(!prompt.includes('### Skill: second'))
+})
+
+test('plural folding leaves css and status alone but folds properties', () => {
+  assert.deepEqual(tokenize('properties tests css status'), ['property', 'test', 'css', 'status'])
+})
+
+test('prefix matching is not applied to four-character query tokens', () => {
+  assert.deepEqual(matchSkills([skill('testing-and-qa', 'Testing workflows.')], 'test'), [])
+})
+
+test('discovery reads the .agents variant and ignores folders without SKILL.md', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'smartide-skills-agents-'))
+  try {
+    const dir = join(root, '.agents', 'skills', 'agent-helper')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'SKILL.md'), '---\nname: agent-helper\ndescription: Helps agents.\n---\nHelp.\n')
+    await mkdir(join(root, '.claude', 'skills', 'empty-dir'), { recursive: true })
+    const found = await discoverSkills([root])
+    assert.ok(found.some((entry) => entry.name === 'agent-helper'))
+    assert.ok(!found.some((entry) => entry.name === 'empty-dir'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a skill name is only loaded once across roots, first root wins', async () => {
+  const one = await mkdtemp(join(tmpdir(), 'smartide-skills-one-'))
+  const two = await mkdtemp(join(tmpdir(), 'smartide-skills-two-'))
+  try {
+    for (const [root, body] of [
+      [one, 'first copy'],
+      [two, 'second copy']
+    ]) {
+      const dir = join(root, '.claude', 'skills', 'duplicate')
+      await mkdir(dir, { recursive: true })
+      await writeFile(
+        join(dir, 'SKILL.md'),
+        `---\nname: duplicate\ndescription: A duplicate.\n---\n${body}\n`
+      )
+    }
+    const found = (await discoverSkills([one, two])).filter((entry) => entry.name === 'duplicate')
+    assert.equal(found.length, 1)
+    assert.match(found[0].body, /first copy/)
+  } finally {
+    await rm(one, { recursive: true, force: true })
+    await rm(two, { recursive: true, force: true })
+  }
+})
+
 test('discovery reads <root>/.claude/skills/<dir>/SKILL.md', async () => {
   const root = await mkdtemp(join(tmpdir(), 'smartide-skills-'))
   try {

@@ -79,7 +79,7 @@ export function parseSkillFile(raw: string, fallbackName: string, source = ''): 
     const end = text.indexOf('\n---', 3)
     if (end !== -1) {
       meta = parseFrontmatter(text.slice(3, end))
-      body = text.slice(end + 4).replace(/^\r?\n/, '')
+      body = text.slice(end + 4).replace(/^(?:\r?\n)+/, '')
     }
   }
   const name = (meta.name || fallbackName).trim()
@@ -99,7 +99,9 @@ export function parseSkillFile(raw: string, fallbackName: string, source = ''): 
 function parseFrontmatter(block: string): Record<string, string> {
   const meta: Record<string, string> = {}
   for (const rawLine of block.split(/\r?\n/)) {
-    const line = rawLine.replace(/^\s+/, '')
+    // A CRLF file leaves a bare \r on the last frontmatter line; "." does not
+    // match it, so the anchored value regex would fail without this trim.
+    const line = rawLine.trim()
     const match = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line)
     if (!match) continue
     let value = match[2].trim()

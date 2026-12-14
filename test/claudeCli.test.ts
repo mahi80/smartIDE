@@ -77,3 +77,19 @@ test('the CLI override is honoured and model aliases are listed', () => {
     else process.env.SMARTIDE_CLAUDE_CLI = previous
   }
 })
+
+test('every model alias is passed through untouched', () => {
+  for (const model of ['sonnet', 'opus', 'haiku', 'fable']) {
+    const args = buildClaudeCliArgs(model)
+    assert.equal(args[args.indexOf('--model') + 1], model)
+  }
+})
+
+test('cleaning the child env does not mutate the caller object', () => {
+  const base = { ANTHROPIC_API_KEY: 'sk-ant-test', PATH: '/bin' }
+  const cleaned = cleanClaudeEnv(base)
+  assert.equal(base.ANTHROPIC_API_KEY, 'sk-ant-test')
+  assert.equal(cleaned.ANTHROPIC_API_KEY, undefined)
+  assert.notEqual(cleaned, base)
+})
+
