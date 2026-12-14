@@ -1,0 +1,181 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, launchSmartIde, setEditorText, test, type SmartIde } from './support/app'
+
+function settingsFile(smart: SmartIde): any {
+  return JSON.parse(readFileSync(join(smart.home, '.config', 'smartide', 'settings.json'), 'utf8'))
+}
+
+async function overlayVisible(smart: SmartIde): Promise<boolean> {
+  return smart.app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().some((win) => win.webContents.getURL().includes('#overlay') && win.isVisible())
+  )
+}
+
+async function openSettings(smart: SmartIde) {
+  await smart.overlay.locator('.titlebar').getByRole('button', { name: 'Settings' }).click()
+  const panel = smart.overlay.locator('.settings, .sheet').filter({ has: smart.overlay.getByRole('heading', { name: 'Settings' }) })
+  await expect(smart.overlay.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  return panel.first()
+}
+
+test.describe('assistant overlay', () => {
+  test('the IDE Assistant button shows the overlay', async ({ smart }) => {
+    await smart.overlay.locator('.titlebar').getByRole('button', { name: 'Hide' }).click()
+    await expect.poll(() => overlayVisible(smart)).toBe(false)
+    await smart.ide.locator('.ide-actions').getByRole('button', { name: 'Assistant' }).click()
+    await expect.poll(() => overlayVisible(smart)).toBe(true)
+  })
+
+  test('answers a typed question with a streamed reply', async ({ smart, fake }) => {
+    fake.reply('Use a **dict** for O(1) lookups.')
+    const input = smart.overlay.locator('.composer textarea')
+    await input.fill('Fastest lookup structure in Python?')
+    await smart.overlay.getByRole('button', { name: 'Send' }).click()
+    await expect(smart.overlay.locator('.msg.user')).toContainText('Fastest lookup structure in Python?')
+    await expect(smart.overlay.locator('.msg.user .tag')).toHaveText('YOU')
+    await expect(smart.overlay.locator('.msg.assistant').last()).toContainText('Use a dict for O(1) lookups.')
+    expect(JSON.stringify(fake.messageRequests.at(-1)!.body.messages)).toContain('Fastest lookup structure')
+  })
+
+  test('the Send button is disabled for an empty prompt', async ({ smart }) => {
+    await expect(smart.overlay.getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+
+  test('mode buttons switch the overlay between plan, solve and explain', async ({ smart }) => {
+    const input = smart.overlay.locator('.composer textarea')
+    const modes = smart.overlay.locator('.composer .modes')
+    await modes.locator('button.mode').nth(0).click()
+    await expect(input).toHaveAttribute('placeholder', /P returns an end-to-end plan/)
+    await modes.locator('button.mode').nth(1).click()
+    await expect(input).toHaveAttribute('placeholder', /S answers with code and tests/)
+    await modes.locator('button.mode').nth(2).click()
+    await expect(input).toHaveAttribute('placeholder', /E answers the interviewer/)
+  })
+
+  test('the editor P/S/E buttons send the buffer to the overlay assistant', async ({ smart, fake }) => {
+    const ask = smart.ide.locator('.ide-ask')
+    await setEditorText(smart, '   ')
+    await ask.getByRole('button', { name: 'E' }).click()
+    await expect(smart.ide.locator('.ide-foot')).toContainText('Write a task or code in the editor first.')
+
+    fake.reply('This function adds two numbers.')
+    await setEditorText(smart, 'def add(a, b):\n    return a + b')
+    await ask.getByRole('button', { name: 'E' }).click()
+    await expect(smart.ide.locator('.ide-foot')).toContainText('Sent to the assistant.')
+    await expect(smart.overlay.locator('.msg.assistant').last()).toContainText('This function adds two numbers.')
+    expect(JSON.stringify(fake.messageRequests.at(-1)!.body.messages)).toContain('def add(a, b)')
+  })
+
+  test('the overlay mirrors the active editor file', async ({ smart }) => {
+    await setEditorText(smart, 'a = 1\nb = 2\nc = 3')
+    await expect(smart.overlay.locator('.mirror-file')).toHaveText('untitled.py')
+    await expect(smart.overlay.locator('.mirror-meta')).toContainText('/3', { timeout: 10_000 })
+  })
+
+  test('Max toggles the overlay size', async ({ smart }) => {
+    test.skip(process.platform === 'linux', 'Maximize needs a window manager, which Xvfb does not provide')
+    const titlebar = smart.overlay.locator('.titlebar')
+    await titlebar.getByRole('button', { name: 'Max' }).click()
+    await expect(titlebar.getByRole('button', { name: 'Restore' })).toBeVisible()
+    await titlebar.getByRole('button', { name: 'Restore' }).click()
+    await expect(titlebar.getByRole('button', { name: 'Max' })).toBeVisible()
+  })
+})
+
+test.describe('settings', () => {
+  test('saving an API key enables the assistant and stores it encrypted', async ({ fake }) => {
+    const smart = await launchSmartIde(fake, { withKey: false })
+    try {
+      const { overlay } = smart
+      await expect(overlay.locator('.banner')).toContainText('No API key.')
+      await openSettings(smart)
+      const keyInput = overlay.getByPlaceholder('sk-ant-...')
+      await keyInput.fill('short')
+      await overlay.getByRole('button', { name: 'Save key' }).click()
+      await expect(overlay.getByText('That key looks too short.')).toBeVisible()
+
+      const secret = 'sk-ant-e2e-saved-through-settings'
+      if (!(await smart.app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable()))) {
+        // No OS keyring (headless Linux): the key must be refused, never stored in plain text.
+        await keyInput.fill(secret)
+        await overlay.getByRole('button', { name: 'Save key' }).click()
+        await expect(overlay.getByText('Encrypted credential storage is unavailable on this system.')).toBeVisible()
+        // Stand in for a keyring so the rest of the flow can be exercised.
+        await smart.app.evaluate(({ safeStorage }) => safeStorage.setUsePlainTextEncryption(true))
+      }
+      await keyInput.fill(secret)
+      await overlay.getByRole('button', { name: 'Save key' }).click()
+      await expect(overlay.getByText('Key encrypted and saved.')).toBeVisible()
+      const stored = settingsFile(smart)
+      expect(typeof stored.apiKeyEnc).toBe('string')
+      expect(JSON.stringify(stored)).not.toContain(secret)
+
+      await overlay.getByRole('button', { name: 'Close settings' }).click()
+      await expect(overlay.locator('.banner', { hasText: 'No API key.' })).toHaveCount(0)
+
+      fake.reply('Key works.')
+      await overlay.locator('.composer textarea').fill('ping')
+      await overlay.getByRole('button', { name: 'Send' }).click()
+      await expect(overlay.locator('.msg.assistant').last()).toContainText('Key works.')
+      expect(fake.messageRequests).toHaveLength(1)
+    } finally {
+      await smart.close()
+    }
+  })
+
+  test('the model list loads and the chosen model is saved', async ({ smart }) => {
+    await openSettings(smart)
+    const select = smart.overlay.locator('label.field', { hasText: 'Model' }).locator('select')
+    await expect(select.locator('option')).toContainText(['Claude Test Large', 'Claude Test Small'])
+    await select.selectOption('claude-test-small')
+    await expect.poll(() => settingsFile(smart).model).toBe('claude-test-small')
+  })
+
+  test('click-through mode is saved and restored after a restart', async ({ fake }) => {
+    const first = await launchSmartIde(fake)
+    const home = first.home
+    try {
+      await openSettings(first)
+      const group = first.overlay.getByRole('group', { name: 'Overlay mouse mode' })
+      await group.getByRole('button', { name: 'Click-through' }).click()
+      await expect(group.getByRole('button', { name: 'Click-through' })).toHaveAttribute('aria-pressed', 'true')
+      await expect.poll(() => settingsFile(first).overlayClickThrough).toBe(true)
+    } finally {
+      await first.app.close()
+    }
+    const second = await launchSmartIde(fake, { home })
+    try {
+      await openSettings(second)
+      const group = second.overlay.getByRole('group', { name: 'Overlay mouse mode' })
+      await expect(group.getByRole('button', { name: 'Click-through' })).toHaveAttribute('aria-pressed', 'true')
+      await group.getByRole('button', { name: 'Interactive' }).click()
+      await expect(group.getByRole('button', { name: 'Interactive' })).toHaveAttribute('aria-pressed', 'true')
+      // Interactive is the default, so it is stored by removing the flag.
+      await expect.poll(() => settingsFile(second).overlayClickThrough).toBeUndefined()
+    } finally {
+      await second.close()
+    }
+  })
+
+  test('choosing the Claude CLI backend warns when the CLI is missing', async ({ fake }) => {
+    // Drop any directory that has a claude executable from PATH so the CLI is "missing".
+    const path = (process.env.PATH ?? '')
+      .split(':')
+      .filter((dir) => dir && !existsSync(join(dir, 'claude')))
+      .join(':')
+    const smart = await launchSmartIde(fake, { env: { PATH: path } })
+    try {
+    await openSettings(smart)
+    const group = smart.overlay.getByRole('group', { name: 'Backend' })
+    await group.getByRole('button', { name: 'Claude CLI' }).click()
+    await expect(group.getByRole('button', { name: 'Claude CLI' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(smart.overlay.getByText('Claude Code CLI not found on this machine.')).toBeVisible()
+    await expect.poll(() => settingsFile(smart).provider).toBe('claude-cli')
+    await group.getByRole('button', { name: 'Claude API' }).click()
+    await expect.poll(() => settingsFile(smart).provider).toBe('anthropic')
+    } finally {
+      await smart.close()
+    }
+  })
+})

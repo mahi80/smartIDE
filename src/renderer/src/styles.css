@@ -245,6 +245,38 @@ button:disabled {
   font-size: 12.8px;
 }
 
+.prose .md-h {
+  margin: 6px 0 2px;
+  line-height: 1.3;
+  font-weight: 650;
+  white-space: normal;
+}
+
+.prose .md-h1 {
+  font-size: 17px;
+}
+
+.prose .md-h2 {
+  font-size: 15px;
+}
+
+.prose .md-h3,
+.prose .md-h4,
+.prose .md-h5,
+.prose .md-h6 {
+  font-size: 13.5px;
+}
+
+.prose .md-list {
+  margin: 2px 0;
+  padding-left: 20px;
+  white-space: normal;
+}
+
+.prose .md-list li + li {
+  margin-top: 2px;
+}
+
 .msg.error .prose {
   color: #ffb4b4;
 }

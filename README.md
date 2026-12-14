@@ -246,6 +246,37 @@ npm run dist:win   # NSIS one-click installer in release/ (Windows)
 npm run dist:mac   # DMG in release/ (run on a Mac)
 ```
 
+## Testing
+
+```bash
+npm run typecheck   # tsc --noEmit
+npm test            # unit tests (node:test, test/**/*.test.ts)
+npm run test:e2e    # build, then drive the real Electron app with Playwright (e2e/**/*.spec.ts)
+npm run test:all    # all three
+```
+
+On Linux without a display, run the end-to-end suite under Xvfb: `xvfb-run -a npm run test:e2e`. The `Tests` workflow runs all three on every push to `main` and on pull requests.
+
+The end-to-end tests launch the built app once per test with an isolated `HOME`, so they never touch your settings, keys or licence. They need `git` and `python3` on `PATH`, and no network or API key:
+
+- `e2e/support/fakeAnthropic.ts` is a local, scripted stand-in for the Anthropic Messages API (streaming, tool use, errors). The app reaches it through `ANTHROPIC_BASE_URL`, so the repository chat, the overlay assistant, background runs and plans are tested against scripted replies.
+- Native file dialogs are stubbed in the main process (`smart.pickOpen` / `smart.pickSave`).
+- Clone uses a git `insteadOf` rule that points `https://github.com/e2e/` at a local bare repository.
+- The live-session test runs two app instances (host and guest) and replaces `cloudflared` with a script that prints a quick-tunnel URL, so the guest connects over loopback.
+
+| Spec | Covers |
+| --- | --- |
+| `launch.spec.ts` | Both windows open, version and trial badge, empty workspace, panel toggles, model list |
+| `projects.spec.ts` | Add/close projects, tree collapse, duplicate folders, open files, restore after restart |
+| `editor.spec.ts` | Edit/dirty/save, Save As, Open, tabs, close confirmation, reload on disk change, CSV table, Markdown preview, Docker actions |
+| `python-terminal.spec.ts` | Run buffer or selection, tracebacks, kernel state and restart, output dock, terminal shell and restart |
+| `git.spec.ts` | Status, commit, branches, merge (with confirmation), push/pull to a remote, PR form, Clone dialog |
+| `chat.spec.ts` | Streaming answers, history, list/read/write/replace tools, Undo, path sandbox, command approval/denial, API errors, Stop, New, model switch, no-key banner |
+| `overlay.spec.ts` | Overlay show/hide, ask, modes, editor P/S/E hand-off, editor mirror, Settings (API key, model, click-through, backend) |
+| `license.spec.ts` | Licence dialog, invalid key, expired-trial wall |
+| `collab.spec.ts` | Share dialog checks, invite validation, host and guest session end to end |
+| `runs.spec.ts` | Worktree runs, diff, merge, discard, stop, command approval, plans as a dependency graph |
+
 ## Platforms
 
 Windows 10/11 (x64), macOS (Apple Silicon and Intel) and Ubuntu (x64 AppImage + deb) are supported. The Windows one-click installer is published above; macOS DMGs are built by the `mac.yml` workflow and Linux packages by the `linux.yml` workflow on `v*` tags (or manually), then attached to the release. The macOS app is ad-hoc signed, so expect right-click → Open or the `xattr -cr` step on first launch. The AppImage needs `libfuse2`/`libfuse2t64` (or `--appimage-extract-and-run`), and system-audio loopback needs per-platform permissions (Screen Recording / audio capture on macOS, a PulseAudio/PipeWire monitor on Linux).

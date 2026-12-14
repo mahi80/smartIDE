@@ -192,11 +192,12 @@ export async function gitStatus(root: string): Promise<GitStatusInfo> {
   }
 }
 
-async function remoteInfo(root: string): Promise<ParsedRemote> {
+// Push and pull work with any origin git understands (local paths, file://,
+// self-hosted servers). The parsed host only picks a GitHub/GitLab token.
+async function originAuthEnv(root: string): Promise<NodeJS.ProcessEnv> {
   const url = (await git(root, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
-  const remote = parseRemote(url || null)
-  if (!remote) throw new Error('This repository has no usable origin remote.')
-  return remote
+  if (!url) throw new Error('This repository has no origin remote.')
+  return gitAuthEnv(parseRemote(url)?.hostName ?? '')
 }
 
 function safeBranch(name: string): string {
@@ -228,9 +229,9 @@ export async function gitCommit(root: string, message: string): Promise<GitActio
 }
 
 export async function gitPush(root: string): Promise<GitActionResult> {
-  const remote = await remoteInfo(root)
+  const env = await originAuthEnv(root)
   try {
-    await git(root, ['push', '-u', 'origin', 'HEAD'], NETWORK_TIMEOUT_MS, gitAuthEnv(remote.hostName))
+    await git(root, ['push', '-u', 'origin', 'HEAD'], NETWORK_TIMEOUT_MS, env)
   } catch (error) {
     throw new Error(describe(error))
   }
@@ -238,9 +239,9 @@ export async function gitPush(root: string): Promise<GitActionResult> {
 }
 
 export async function gitPull(root: string): Promise<GitActionResult> {
-  const remote = await remoteInfo(root)
+  const env = await originAuthEnv(root)
   try {
-    await git(root, ['pull', '--ff-only'], NETWORK_TIMEOUT_MS, gitAuthEnv(remote.hostName))
+    await git(root, ['pull', '--ff-only'], NETWORK_TIMEOUT_MS, env)
   } catch (error) {
     throw new Error(describe(error))
   }
