@@ -131,7 +131,7 @@ export function RunsMonitor(): ReactElement {
       <header className="monitor-head">
         <span className="monitor-title">Runs</span>
         <span className="monitor-count">
-          {active.length} active · max 2 · Ctrl+Alt+R
+          {active.length} active · max 10 · Ctrl+Alt+R
         </span>
         <button className="ghost" onClick={() => void window.smartide.showIde()} title="Open the IDE">
           IDE

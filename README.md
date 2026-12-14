@@ -151,7 +151,7 @@ The **Chat** panel (right side of the IDE) talks to Claude about the folders you
 
 For a larger change, ask the chat to plan it. The planner returns 2–6 steps with dependencies (independent steps can run in parallel, the last one verifies), and the **Runs** dock shows the plan.
 
-- **Run plan** turns each step into an autonomous agent session in its own git worktree, branched from the current HEAD. Later steps merge their prerequisites' branches before starting, and up to two steps run at the same time.
+- **Run plan** turns each step into an autonomous agent session in its own git worktree, branched from the current HEAD. Later steps merge their prerequisites' branches before starting, and up to ten steps run at the same time.
 - Every agent still asks before it runs a command, edits only inside its worktree, and commits its step when it finishes; **Diff** shows what it changed and **Discard** removes the worktree and branch.
 - A **floating runs monitor** opens by itself while agents work (`Ctrl+Alt+R` toggles it). It shows what every step is doing, pending commands with **Allow**/**Deny**, and lets you **Pause** a step, **Resume** it, **Stop** one step or **Stop plan**. Pause takes effect at the next safe point (before the next model step or tool call); paused steps free their concurrency slot, and pending approvals are kept, so a monitor reopened later still offers them.
 - Agents follow the bundled [ponytail](https://ponytail.dev) rules: the least code that works, no unasked abstractions, and a closing note on anything skipped or risky — while keeping validation, error handling, security and accessibility intact.

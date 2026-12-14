@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import type { PlanStepInfo, PlanStepStatus } from '../src/shared/types.ts'
 import {
   derivePlanStatus,
-  MAX_PLAN_STEPS,
   parsePlanText,
   planLayers,
   planProgress
@@ -45,8 +44,8 @@ test('parsePlanText reads fenced JSON and normalizes ids and deps', () => {
   assert.deepEqual(plan.steps[1].dependsOn, ['step1'])
 })
 
-test('parsePlanText drops forward deps, dedupes ids and caps steps', () => {
-  const many = Array.from({ length: MAX_PLAN_STEPS + 3 }, (_, index) => ({
+test('parsePlanText drops forward deps, dedupes ids and keeps every step', () => {
+  const many = Array.from({ length: 11 }, (_, index) => ({
     id: 'dup',
     title: `Step ${index}`,
     task: `Do ${index}`
@@ -62,7 +61,7 @@ test('parsePlanText drops forward deps, dedupes ids and caps steps', () => {
   const plan = parsePlanText(text, 'fallback')
   assert.deepEqual(plan.steps[0].dependsOn, [])
   assert.equal(plan.steps[1].id, 's2')
-  assert.equal(plan.steps.length, MAX_PLAN_STEPS)
+  assert.equal(plan.steps.length, 13)
   assert.equal(new Set(plan.steps.map((item) => item.id)).size, plan.steps.length)
 })
 

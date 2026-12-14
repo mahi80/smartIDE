@@ -419,7 +419,7 @@ export function RunsPanel({
         <span className="runs-count">
           {runs.filter((run) => ['queued', 'running', 'waiting', 'paused'].includes(run.status)).length}{' '}
           active
-          · max 2
+          · max 10
         </span>
         <button
           className="ide-mini"
@@ -786,7 +786,7 @@ export function RunsPanel({
           <div className="runs-empty">
             <p>
               Start a run and the agent works in its own Git worktree — your working tree stays
-              untouched. Two runs run at once; the rest queue.
+              untouched. Ten runs run at once; the rest queue.
             </p>
             <p className="hint">
               Runs need a project that is a Git repository with at least one commit. Commands

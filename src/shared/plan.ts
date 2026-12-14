@@ -12,8 +12,6 @@ export interface PlanDraft {
   steps: PlanDraftStep[]
 }
 
-export const MAX_PLAN_STEPS = 8
-
 function cleanText(value: unknown, cap: number): string {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, cap) : ''
 }
@@ -44,7 +42,7 @@ export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
   }
   const steps: PlanDraftStep[] = []
   const seen = new Set<string>()
-  for (const item of raw.steps.slice(0, MAX_PLAN_STEPS)) {
+  for (const item of raw.steps) {
     if (!item || typeof item !== 'object') continue
     const step = item as Record<string, unknown>
     let id = cleanText(step.id, 16).toLowerCase().replace(/[^a-z0-9_-]/g, '')
