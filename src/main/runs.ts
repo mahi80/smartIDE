@@ -148,7 +148,8 @@ export class RunManager {
       summary: null,
       baseSha,
       planId: String(request?.planId ?? '').trim() || null,
-      stepId: String(request?.stepId ?? '').trim() || null
+      stepId: String(request?.stepId ?? '').trim() || null,
+      pendingApproval: null
     }
     const record: RunRecord = {
       info,
@@ -181,10 +182,32 @@ export class RunManager {
     record.agent?.cancel()
   }
 
+  pause(id: string): void {
+    const record = this.records.get(id)
+    if (!record || record.finished) return
+    if (record.info.status !== 'running' && record.info.status !== 'waiting') return
+    if (!record.agent?.pause()) return
+    record.info.status = 'paused'
+    logLine('runs', `paused ${id}`)
+    this.emit({ type: 'status', run: this.snapshot(record) })
+    this.pump()
+  }
+
+  resume(id: string): void {
+    const record = this.records.get(id)
+    if (!record || record.finished) return
+    if (record.info.status !== 'paused') return
+    record.info.status = record.info.pendingApproval ? 'waiting' : 'running'
+    record.agent?.resume()
+    logLine('runs', `resumed ${id}`)
+    this.emit({ type: 'status', run: this.snapshot(record) })
+  }
+
   approve(id: string, approvalId: string, allow: boolean): void {
     const record = this.records.get(id)
     if (!record || record.finished) return
-    record.info.status = 'running'
+    if (record.info.pendingApproval?.id === approvalId) record.info.pendingApproval = null
+    if (record.info.status !== 'paused') record.info.status = 'running'
     this.emit({ type: 'status', run: this.snapshot(record) })
     record.agent?.approve(approvalId, allow)
   }
@@ -278,15 +301,14 @@ export class RunManager {
         this.markRunning(record)
         this.emit({ type: 'tool', runId: record.info.id, event: args[0] as ChatToolEvent })
         return
-      case IPC.chatApproval:
-        record.info.status = 'waiting'
-        this.emit({
-          type: 'approval',
-          runId: record.info.id,
-          request: args[0] as ChatApprovalRequest
-        })
+      case IPC.chatApproval: {
+        const request = args[0] as ChatApprovalRequest
+        record.info.pendingApproval = request
+        if (record.info.status !== 'paused') record.info.status = 'waiting'
+        this.emit({ type: 'approval', runId: record.info.id, request })
         this.emit({ type: 'status', run: this.snapshot(record) })
         return
+      }
       case IPC.chatDone: {
         const aborted = Boolean((args[0] as { aborted?: boolean } | undefined)?.aborted)
         void this.finish(record, aborted ? 'cancelled' : 'done')
@@ -311,6 +333,7 @@ export class RunManager {
     record.finished = true
     record.agent = null
     record.info.status = status
+    record.info.pendingApproval = null
     record.info.finishedAt = Date.now()
     if (error) record.info.error = error
     record.info.summary = record.output.trim().slice(-4_000) || null

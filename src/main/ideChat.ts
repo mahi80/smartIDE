@@ -20,6 +20,7 @@ import type {
   PlanInfo
 } from '../shared/types'
 import { logError } from './log'
+import { PauseGate } from './pauseGate'
 import { PONYTAIL_RULES } from './ponytail'
 import { resolveApiKey, resolveModel } from './settings'
 import { analyzableRoots, graphExplain, graphImpact, graphMap } from './repoGraph'
@@ -369,6 +370,7 @@ export class IdeChatAgent {
   private approvals = new Map<string, (allow: boolean) => void>()
   private chatSink: ChatSink | null = null
   private planAllowed = false
+  private gate: PauseGate | null = null
 
   constructor(
     private readonly send: (channel: string, ...args: unknown[]) => void,
@@ -379,9 +381,20 @@ export class IdeChatAgent {
     return this.busy
   }
 
+  pause(): boolean {
+    if (!this.busy || !this.gate) return false
+    this.gate.pause()
+    return true
+  }
+
+  resume(): void {
+    this.gate?.resume()
+  }
+
   cancel(): void {
     if (!this.busy) return
     this.cancelRequested = true
+    this.gate?.stop()
     this.activeStream?.abort()
     this.activeCommand?.kill()
     for (const resolve of this.approvals.values()) resolve(false)
@@ -436,21 +449,26 @@ export class IdeChatAgent {
 
     // Claim the run before the first await so two callers cannot interleave history.
     this.busy = true
+    this.gate = new PauseGate()
+    const gate = this.gate
     let roots: string[]
     try {
       roots = await resolveRoots(context.roots)
     } catch (error) {
       this.busy = false
+      this.gate = null
       throw error
     }
     if (!roots.length) {
       this.busy = false
+      this.gate = null
       emit(IPC.chatError, 'Open a project folder before asking about the code.')
       return
     }
     const apiKey = resolveApiKey()
     if (!apiKey) {
       this.busy = false
+      this.gate = null
       emit(IPC.chatError, NO_KEY)
       return
     }
@@ -482,6 +500,8 @@ export class IdeChatAgent {
       const client = new Anthropic({ apiKey })
       for (let round = 0; round < MAX_ITERATIONS; round += 1) {
         if (this.cancelRequested) break
+        await gate.wait()
+        if (this.cancelRequested) break
         const stream = client.messages.stream({
           model: resolveModel(),
           max_tokens: 4096,
@@ -510,6 +530,8 @@ export class IdeChatAgent {
 
         const results: Anthropic.ToolResultBlockParam[] = []
         for (const call of toolUses) {
+          if (this.cancelRequested) break
+          await gate.wait()
           if (this.cancelRequested) break
           const outcome = await this.runTool(call)
           results.push({
@@ -542,6 +564,7 @@ export class IdeChatAgent {
       this.planAllowed = false
       this.busy = false
       this.cancelRequested = false
+      this.gate = null
       this.roots = []
       this.graphRoots = []
       this.activeRoot = null
@@ -911,6 +934,10 @@ export class IdeChatAgent {
     const allowed = await this.requestApproval(id, command, cwd)
     if (!allowed) {
       return { text: 'The user denied this command.', summary: 'denied', isError: true }
+    }
+    await this.gate?.wait()
+    if (this.cancelRequested) {
+      return { text: 'The run was stopped before the command started.', summary: 'stopped' }
     }
 
     const timeoutSeconds = clampInt(input.timeout_seconds, 120, 5, 180)

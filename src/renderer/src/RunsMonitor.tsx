@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { ChatApprovalRequest, RunEvent, RunInfo } from '../../shared/types'
 
-const ACTIVE = new Set<RunInfo['status']>(['queued', 'running', 'waiting'])
+const ACTIVE = new Set<RunInfo['status']>(['queued', 'running', 'waiting', 'paused'])
 
 function upsert(list: RunInfo[], run: RunInfo): RunInfo[] {
   const next = list.filter((candidate) => candidate.id !== run.id)
@@ -12,6 +12,7 @@ function upsert(list: RunInfo[], run: RunInfo): RunInfo[] {
 function stateLabel(run: RunInfo): string {
   if (run.status === 'waiting') return 'waiting for approval'
   if (run.status === 'running') return 'working'
+  if (run.status === 'paused') return 'paused'
   return run.status
 }
 
@@ -21,7 +22,6 @@ function messageOf(error: unknown): string {
 
 export function RunsMonitor(): ReactElement {
   const [runs, setRuns] = useState<RunInfo[]>([])
-  const [approvals, setApprovals] = useState<Record<string, ChatApprovalRequest>>({})
   const [tail, setTail] = useState<Record<string, string[]>>({})
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<Set<string>>(new Set())
@@ -49,14 +49,6 @@ export function RunsMonitor(): ReactElement {
     const off = window.smartide.runs.onEvent((event: RunEvent) => {
       if (event.type === 'status' || event.type === 'done') {
         setRuns((previous) => upsert(previous, event.run))
-        if (event.run.status !== 'waiting') {
-          setApprovals((previous) => {
-            if (!previous[event.run.id]) return previous
-            const next = { ...previous }
-            delete next[event.run.id]
-            return next
-          })
-        }
         return
       }
       if (event.type === 'removed') {
@@ -64,7 +56,6 @@ export function RunsMonitor(): ReactElement {
         return
       }
       if (event.type === 'approval') {
-        setApprovals((previous) => ({ ...previous, [event.runId]: event.request }))
         push(event.runId, `Approval needed: ${event.request.command}`)
         return
       }
@@ -111,20 +102,20 @@ export function RunsMonitor(): ReactElement {
     void withBusy(run.id, () => window.smartide.runs.cancel(run.id))
   }
 
+  const pause = (run: RunInfo): void => {
+    void withBusy(run.id, () => window.smartide.runs.pause(run.id))
+  }
+
+  const resume = (run: RunInfo): void => {
+    void withBusy(run.id, () => window.smartide.runs.resume(run.id))
+  }
+
   const stopPlan = (planId: string): void => {
     void withBusy(planId, () => window.smartide.plans.cancel(planId))
   }
 
   const decide = (runId: string, request: ChatApprovalRequest, allow: boolean): void => {
-    void withBusy(request.id, async () => {
-      await window.smartide.runs.approve(runId, request.id, allow)
-      setApprovals((previous) => {
-        if (!previous[runId]) return previous
-        const next = { ...previous }
-        delete next[runId]
-        return next
-      })
-    })
+    void withBusy(request.id, () => window.smartide.runs.approve(runId, request.id, allow))
   }
 
   const active = runs
@@ -162,7 +153,7 @@ export function RunsMonitor(): ReactElement {
         )}
 
         {active.map((run) => {
-          const approval = approvals[run.id]
+          const approval = run.pendingApproval
           return (
             <article key={run.id} className={`monitor-card ${run.status}`}>
               <div className="monitor-card-top">
@@ -203,6 +194,27 @@ export function RunsMonitor(): ReactElement {
                 </div>
               )}
               <div className="monitor-actions">
+                {run.status === 'paused' ? (
+                  <button
+                    className="ghost"
+                    disabled={busy.has(run.id)}
+                    onClick={() => resume(run)}
+                    title="Continue this step"
+                  >
+                    Resume
+                  </button>
+                ) : (
+                  run.status !== 'queued' && (
+                    <button
+                      className="ghost"
+                      disabled={busy.has(run.id)}
+                      onClick={() => pause(run)}
+                      title="Pause before the next model step or tool call"
+                    >
+                      Pause
+                    </button>
+                  )
+                )}
                 <button
                   className="ghost monitor-stop"
                   disabled={busy.has(run.id)}

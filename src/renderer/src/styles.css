@@ -2522,6 +2522,10 @@ body.resizing-y {
   animation: runs-pulse 1.2s ease-in-out infinite;
 }
 
+.runs-dot.paused {
+  background: #b58ef7;
+}
+
 .runs-dot.done {
   background: #57c98b;
 }
@@ -2599,6 +2603,12 @@ body.resizing-y {
   color: #e5534b;
   border-color: rgba(229, 83, 75, 0.45);
   background: rgba(229, 83, 75, 0.08);
+}
+
+.runs-status.paused {
+  color: #b58ef7;
+  border-color: rgba(181, 142, 247, 0.45);
+  background: rgba(181, 142, 247, 0.08);
 }
 
 .runs-branch {

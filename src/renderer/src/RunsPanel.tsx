@@ -90,11 +90,23 @@ export function RunsPanel({
       setRuns((previous) => upsertRun(previous, run))
       setSelected((previous) => previous ?? run.id)
       setEntries((previous) => {
-        if (previous[run.id]) return previous
-        return {
-          ...previous,
-          [run.id]: [{ kind: 'task', id: nextEntryId++, text: run.task }]
+        const existing =
+          previous[run.id] ?? [{ kind: 'task' as const, id: nextEntryId++, text: run.task }]
+        const pending = run.pendingApproval
+        if (
+          pending &&
+          !existing.some((entry) => entry.kind === 'approval' && entry.id === pending.id)
+        ) {
+          return {
+            ...previous,
+            [run.id]: [
+              ...existing,
+              { kind: 'approval' as const, id: pending.id, request: pending }
+            ]
+          }
         }
+        if (previous[run.id]) return previous
+        return { ...previous, [run.id]: existing }
       })
       if (event.type === 'done') {
         setEntries((previous) => {
@@ -178,6 +190,20 @@ export function RunsPanel({
         if (cancelled) return
         setRuns(list)
         setSelected((previous) => previous ?? list[0]?.id ?? null)
+        setEntries((previous) => {
+          const next = { ...previous }
+          for (const run of list) {
+            const entries = [
+              ...(next[run.id] ?? [{ kind: 'task' as const, id: nextEntryId++, text: run.task }])
+            ]
+            const pending = run.pendingApproval
+            if (pending && !entries.some((entry) => entry.kind === 'approval' && entry.id === pending.id)) {
+              entries.push({ kind: 'approval', id: pending.id, request: pending })
+            }
+            next[run.id] = entries
+          }
+          return next
+        })
       })
       .catch(() => undefined)
     const off = window.smartide.runs.onEvent(handleEvent)
@@ -223,7 +249,7 @@ export function RunsPanel({
 
   useEffect(() => {
     const active = runs.filter((run) =>
-      ['queued', 'running', 'waiting'].includes(run.status)
+      ['queued', 'running', 'waiting', 'paused'].includes(run.status)
     ).length
     onActiveCount(active)
   }, [runs, onActiveCount])
@@ -366,7 +392,8 @@ export function RunsPanel({
       <div className="runs-head">
         <span className="runs-title">Runs</span>
         <span className="runs-count">
-          {runs.filter((run) => ['queued', 'running', 'waiting'].includes(run.status)).length} active
+          {runs.filter((run) => ['queued', 'running', 'waiting', 'paused'].includes(run.status)).length}{' '}
+          active
           · max 2
         </span>
         <button
@@ -541,7 +568,25 @@ export function RunsPanel({
                 )}
               </div>
               <div className="runs-run-actions">
-                {['queued', 'running', 'waiting'].includes(current.status) && (
+                {['running', 'waiting'].includes(current.status) && (
+                  <button
+                    className="ide-mini"
+                    onClick={() => void window.smartide.runs.pause(current.id)}
+                    title="Pause before the next model step or tool call"
+                  >
+                    Pause
+                  </button>
+                )}
+                {current.status === 'paused' && (
+                  <button
+                    className="ide-mini"
+                    onClick={() => void window.smartide.runs.resume(current.id)}
+                    title="Continue this step"
+                  >
+                    Resume
+                  </button>
+                )}
+                {['queued', 'running', 'waiting', 'paused'].includes(current.status) && (
                   <button className="ide-mini" onClick={() => stop(current)}>
                     Stop
                   </button>
@@ -553,7 +598,7 @@ export function RunsPanel({
                 >
                   {diffBusy === current.id ? 'Diff…' : 'Diff'}
                 </button>
-                {!['queued', 'running', 'waiting'].includes(current.status) && (
+                {!['queued', 'running', 'waiting', 'paused'].includes(current.status) && (
                   <>
                     {!current.planId && (
                       <button className="ide-mini danger" onClick={() => void discard(current)}>

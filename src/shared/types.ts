@@ -310,7 +310,7 @@ export interface ChatUndoResult {
   error?: string
 }
 
-export type RunStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'cancelled'
+export type RunStatus = 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled'
 
 export interface RunInfo {
   id: string
@@ -329,6 +329,7 @@ export interface RunInfo {
   baseSha: string | null
   planId: string | null
   stepId: string | null
+  pendingApproval: ChatApprovalRequest | null
 }
 
 export interface RunCreateRequest {
@@ -570,6 +571,8 @@ export interface SmartIdeApi {
     create(request: RunCreateRequest): Promise<RunInfo>
     list(): Promise<RunInfo[]>
     cancel(id: string): Promise<unknown>
+    pause(id: string): Promise<unknown>
+    resume(id: string): Promise<unknown>
     approve(id: string, approvalId: string, allow: boolean): Promise<unknown>
     diff(id: string): Promise<RunDiff>
     discard(id: string): Promise<unknown>

@@ -113,6 +113,8 @@ export const IPC = {
   runsCreate: 'runs:create',
   runsList: 'runs:list',
   runsCancel: 'runs:cancel',
+  runsPause: 'runs:pause',
+  runsResume: 'runs:resume',
   runsApprove: 'runs:approve',
   runsDiff: 'runs:diff',
   runsDiscard: 'runs:discard',

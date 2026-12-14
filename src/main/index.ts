@@ -645,6 +645,16 @@ function registerIpc(): void {
     runManager?.cancel(String(id ?? ''))
   })
 
+  ipcMain.handle(IPC.runsPause, (_event, id: unknown) => {
+    if (collabGuest?.isActive) return
+    runManager?.pause(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.runsResume, (_event, id: unknown) => {
+    if (collabGuest?.isActive) return
+    runManager?.resume(String(id ?? ''))
+  })
+
   ipcMain.handle(IPC.runsApprove, (_event, id: unknown, approvalId: unknown, allow: unknown) => {
     if (collabGuest?.isActive) return
     runManager?.approve(String(id ?? ''), String(approvalId ?? ''), Boolean(allow))

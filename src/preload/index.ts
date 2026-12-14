@@ -209,6 +209,8 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.runsCreate, request) as Promise<RunInfo>,
     list: () => ipcRenderer.invoke(IPC.runsList) as Promise<RunInfo[]>,
     cancel: (id: string) => ipcRenderer.invoke(IPC.runsCancel, id),
+    pause: (id: string) => ipcRenderer.invoke(IPC.runsPause, id),
+    resume: (id: string) => ipcRenderer.invoke(IPC.runsResume, id),
     approve: (id: string, approvalId: string, allow: boolean) =>
       ipcRenderer.invoke(IPC.runsApprove, id, approvalId, allow),
     diff: (id: string) => ipcRenderer.invoke(IPC.runsDiff, id) as Promise<RunDiff>,
