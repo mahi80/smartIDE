@@ -4,9 +4,9 @@
 
 [![SmartIDE answering in the floating overlay while the IDE sits behind](docs/media/smartide-demo.gif)](https://cdn.jsdelivr.net/gh/mahi80/smartide-downloads@main/docs/media/smartide-demo.mp4)
 
-**[Watch the 2-minute walkthrough with voice-over (MP4)](https://cdn.jsdelivr.net/gh/mahi80/smartide-downloads@main/docs/media/smartide-demo.mp4)** — one real take, recorded on Windows. It opens in the browser player with sound; to keep a copy, [download the MP4](https://github.com/mahi80/smartide-downloads/releases/download/v0.1.19/smartide-demo.mp4).
+**[Watch the 2-minute walkthrough with voice-over (MP4)](https://cdn.jsdelivr.net/gh/mahi80/smartide-downloads@main/docs/media/smartide-demo.mp4)** — one real take, recorded on Windows. It opens in the browser player with sound; to keep a copy, [download the MP4](https://github.com/mahi80/smartide-downloads/releases/download/v0.1.20/smartide-demo.mp4).
 
-The walkthrough shows the whole loop: press one shortcut and the answer streams into a floating panel that is excluded from screen capture; open a small IDE with a project tree, editor, terminal and git panel; ask the repository chat to summarize the code; start a live session and have a second laptop join over a one-time link, edit the same files and download the project as a zip; and the licence card — 3 months free, then $20 once, verified offline. API keys stay encrypted on the machine that saved them.
+The walkthrough shows the whole loop: press one shortcut and the answer streams into a floating panel that is excluded from screen capture; open a small IDE with a project tree, editor, terminal and git panel; ask the repository chat to summarize the code; hand it a plan and watch two agents work in parallel while a floating monitor shows each step and lets you pause, approve or stop it; start a live session and have a second laptop join over a one-time link, edit the same files and download the project as a zip; and the licence card — 3 months free, then $20 once, verified offline. API keys stay encrypted on the machine that saved them.
 
 ### Why this instead of Antigravity?
 
@@ -121,6 +121,7 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 | `Ctrl+Alt+Enter` | Capture the screen and answer |
 | `Ctrl+Alt+M` | Toggle click-through |
 | `Ctrl+Alt+I` | Focus the IDE window |
+| `Ctrl+Alt+R` | Toggle the floating runs monitor |
 | `Ctrl+Alt+Shift+Q` | Quit |
 
 - Open **Settings** in the overlay, paste an Anthropic API key (stored encrypted for your Windows user). An optional Groq key speeds up speech-to-text.
@@ -145,6 +146,16 @@ The **Chat** panel (right side of the IDE) talks to Claude about the folders you
 - The dropdown in the chat header picks the Anthropic model for repository chat (and for Anthropic-backed overlay answers). Switching mid-session keeps the conversation; **New chat** clears it. Long tool runs can be stopped while streaming.
 - Secrets are not readable through the chat tools: `.env`-style files, keys and credentials are skipped the same way the tree scan skips them, and edits are limited to the open folders.
 - During a live sharing session the same assistant is available to guests. Their messages run on the host's agent with the host's API key; command approvals show up in the guest's chat and the conversation is mirrored into the host's panel.
+
+## Plans and parallel runs
+
+For a larger change, ask the chat to plan it. The planner returns 2–6 steps with dependencies (independent steps can run in parallel, the last one verifies), and the **Runs** dock shows the plan.
+
+- **Run plan** turns each step into an autonomous agent session in its own git worktree, branched from the current HEAD. Later steps merge their prerequisites' branches before starting, and up to two steps run at the same time.
+- Every agent still asks before it runs a command, edits only inside its worktree, and commits its step when it finishes; **Diff** shows what it changed and **Discard** removes the worktree and branch.
+- A **floating runs monitor** opens by itself while agents work (`Ctrl+Alt+R` toggles it). It shows what every step is doing, pending commands with **Allow**/**Deny**, and lets you **Pause** a step, **Resume** it, **Stop** one step or **Stop plan**. Pause takes effect at the next safe point (before the next model step or tool call); paused steps free their concurrency slot, and pending approvals are kept, so a monitor reopened later still offers them.
+- Agents follow the bundled [ponytail](https://ponytail.dev) rules: the least code that works, no unasked abstractions, and a closing note on anything skipped or risky — while keeping validation, error handling, security and accessibility intact.
+- Plan progress is checkpointed to PostgreSQL when `SMARTIDE_PG_URL` or the encrypted setting is set (a file fallback otherwise), so an interrupted plan survives a restart and can resume its interrupted steps.
 
 ## Live workspace sharing
 
@@ -228,7 +239,7 @@ The installed app checks for a new release at launch and every six hours.
 ```bash
 npm install
 npm run dev        # development app
-npm test           # pairing, protocol and CSV parser unit tests
+npm test           # pairing, plan, run, WSL, updater and pause-gate unit tests
 npm run build      # bundle main/preload/renderer into out/
 npm run dist:win   # NSIS one-click installer in release/ (Windows)
 npm run dist:mac   # DMG in release/ (run on a Mac)

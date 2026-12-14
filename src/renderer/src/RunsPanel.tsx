@@ -90,22 +90,20 @@ export function RunsPanel({
       setRuns((previous) => upsertRun(previous, run))
       setSelected((previous) => previous ?? run.id)
       setEntries((previous) => {
-        const existing =
+        const base =
           previous[run.id] ?? [{ kind: 'task' as const, id: nextEntryId++, text: run.task }]
         const pending = run.pendingApproval
-        if (
-          pending &&
-          !existing.some((entry) => entry.kind === 'approval' && entry.id === pending.id)
-        ) {
-          return {
-            ...previous,
-            [run.id]: [
-              ...existing,
-              { kind: 'approval' as const, id: pending.id, request: pending }
-            ]
-          }
-        }
-        if (previous[run.id]) return previous
+        const kept = base.filter(
+          (entry) =>
+            entry.kind !== 'approval' ||
+            entry.decision !== undefined ||
+            (pending !== null && entry.id === pending.id)
+        )
+        const existing =
+          pending && !kept.some((entry) => entry.kind === 'approval' && entry.id === pending.id)
+            ? [...kept, { kind: 'approval' as const, id: pending.id, request: pending }]
+            : kept
+        if (previous[run.id] && existing === kept && kept.length === base.length) return previous
         return { ...previous, [run.id]: existing }
       })
       if (event.type === 'done') {
