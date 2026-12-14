@@ -2,6 +2,12 @@
 
 SmartIDE is a compact desktop coding workspace: a small IDE with a project tree, editor, terminal and git panel, a floating assistant overlay summoned with one shortcut, repository chat that reads your code and asks for approval before every edit, parallel plan runs in isolated worktrees, and a live session another machine can join from one link. API keys stay encrypted on the machine that saved them.
 
+## Demo
+
+https://github.com/user-attachments/assets/0a0a1d85-05fd-458e-b6af-f6ebecdbf8cd
+
+86-second feature tour — overlay assistant, embedded terminal, review-first edits, skills, and parallel agents. The same cut is in the [downloads README](https://github.com/mahi80/smartide-downloads#demo) and the [latest release](https://github.com/mahi80/smartide-downloads/releases/latest/download/smartide-demo.mp4).
+
 ## What's new in 0.1.23
 
 - Auto-merge: a finished run, or a completed plan, can now be merged back into your current branch with one click in the Runs panel. SmartIDE checkpoints the work, merges with a merge commit, removes the run's worktrees and branches, and leaves your branch untouched if the merge conflicts.
@@ -224,7 +230,7 @@ The installed app checks for a new release at launch and every six hours.
 
 - **Windows** downloads the update in the background and installs it when you restart (Settings → Updates, or the **Restart vX** button in the IDE header). Because the build is not code-signed, SmartScreen may warn once when the update runs; choose **More info → Run anyway**.
 - **macOS and Linux** builds are unsigned, so the app shows **Update vX** and opens the release download page instead of self-installing. Quit SmartIDE, run the new package, and reopen.
-- The feed is the public [smartide-downloads](https://github.com/mahi80/smartide-downloads) repository; source code and the licence signer stay private.
+- The feed is the public [smartide-downloads](https://github.com/mahi80/smartide-downloads) repository; only the licence signer stays in a separate private repository.
 - Updates never change your settings, keys, licence or cached data.
 
 ## Logs
