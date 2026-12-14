@@ -8,11 +8,12 @@ https://github.com/user-attachments/assets/0a0a1d85-05fd-458e-b6af-f6ebecdbf8cd
 
 86-second feature tour — overlay assistant, embedded terminal, review-first edits, skills, and parallel agents. The same cut is in the [downloads README](https://github.com/mahi80/smartide-downloads#demo) and the [latest release](https://github.com/mahi80/smartide-downloads/releases/latest/download/smartide-demo.mp4).
 
-## What's new in 0.1.23
+## What's new in 0.1.27
 
-- Auto-merge: a finished run, or a completed plan, can now be merged back into your current branch with one click in the Runs panel. SmartIDE checkpoints the work, merges with a merge commit, removes the run's worktrees and branches, and leaves your branch untouched if the merge conflicts.
-- Remote sessions: on Windows the floating overlay now stays visible inside Remote Desktop sessions, so whoever is remoting in sees it instead of clicking an invisible window that steals focus and keystrokes.
-- Click-through is remembered: the overlay's mouse mode survives restarts and has a toggle in Settings → Overlay window (Interactive / Click-through). Ctrl+Alt+M still toggles it anywhere.
+- **Up to ten background agents at once.** The Runs dock starts up to ten runs in parallel, each in its own git worktree; extra runs wait in the queue.
+- **No arbitrary limits on runs or plans.** Finished runs are no longer capped at 30 stored records, and multi-step plans are no longer cut off at 8 steps.
+- **Updates download reliably** (from 0.1.25): a second update check during an active download no longer starts a rival download into the same folder, which could make the finished file fail to install.
+- **Skills with Windows line endings** (from 0.1.25): a `SKILL.md` saved with CRLF endings now parses its frontmatter correctly, so its description and metadata are picked up instead of falling back to the body text.
 
 ### Why this instead of Antigravity?
 
