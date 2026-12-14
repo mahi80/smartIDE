@@ -32,7 +32,7 @@ import { IdeChatAgent, type ChatSink } from './ideChat'
 import { logError, logLine } from './log'
 import { runBranchName, runTitle, truncateText } from './runCore'
 
-const MAX_CONCURRENT = 2
+const MAX_CONCURRENT = 10
 const MAX_RUNS = 30
 const MAX_OUTPUT = 200_000
 const DIFF_CAP = 200_000
