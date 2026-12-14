@@ -63,7 +63,9 @@ const PROVIDER_HINTS: Record<Provider, string> = {
   anthropic:
     'Claude models are read from your Anthropic key. The key stays encrypted on this device.',
   qoder:
-    'Runs through the Qoder CLI signed in on this device, using your Qoder plan. No Anthropic key is needed.'
+    'Runs through the Qoder CLI signed in on this device, using your Qoder plan. No Anthropic key is needed.',
+  'claude-cli':
+    'Runs through the Claude Code CLI signed in with your Claude subscription seat. No Anthropic key is needed.'
 }
 
 function readStoredRoots(): string[] {
@@ -187,7 +189,13 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   useEffect(() => {
     if (!status) return
     setProvider(status.provider)
-    setSelectedModel(status.provider === 'qoder' ? status.qoderModel : status.model)
+    setSelectedModel(
+      status.provider === 'qoder'
+        ? status.qoderModel
+        : status.provider === 'claude-cli'
+          ? status.claudeModel
+          : status.model
+    )
     setRuntime(status.runtime)
     setDistro(status.wslDistro)
     setClickThrough(status.overlayClickThrough)
@@ -360,7 +368,13 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     setSaving(false)
     if (result.ok) {
       onStatus(result.status)
-      setMessage(next === 'qoder' ? 'Using the Qoder CLI.' : 'Using the Claude API.')
+      setMessage(
+        next === 'qoder'
+          ? 'Using the Qoder CLI.'
+          : next === 'claude-cli'
+            ? 'Using the Claude Code CLI.'
+            : 'Using the Claude API.'
+      )
     } else {
       setMessage(result.error ?? 'Could not switch providers.')
     }
@@ -469,7 +483,15 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setMessage('Model saved.')
     } else {
       setMessage(result.error ?? 'Could not save the model.')
-      if (status) setSelectedModel(provider === 'qoder' ? status.qoderModel : status.model)
+      if (status) {
+        setSelectedModel(
+          provider === 'qoder'
+            ? status.qoderModel
+            : provider === 'claude-cli'
+              ? status.claudeModel
+              : status.model
+        )
+      }
     }
   }
 
@@ -697,8 +719,23 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           >
             Qoder CLI
           </button>
+          <button
+            type="button"
+            className={provider === 'claude-cli' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'claude-cli'}
+            onClick={() => void chooseProvider('claude-cli')}
+            disabled={saving}
+          >
+            Claude CLI
+          </button>
         </div>
         <p className="hint">{PROVIDER_HINTS[provider]}</p>
+        {provider === 'claude-cli' && status && !status.claudeCliAvailable && (
+          <p className="hint warn">
+            Claude Code CLI not found on this machine. Install it, run "claude" once to sign in
+            with the subscription seat, then reopen Settings.
+          </p>
+        )}
 
         <label className="field">
           <span>Model</span>
@@ -727,7 +764,9 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
             {modelsLoading
               ? provider === 'qoder'
                 ? 'Reading your Qoder account…'
-                : 'Reading your Anthropic account…'
+                : provider === 'claude-cli'
+                  ? 'Using Claude Code model aliases…'
+                  : 'Reading your Anthropic account…'
               : `${models.length} available`}
           </span>
         </div>

@@ -551,7 +551,7 @@ export default function App(): ReactElement {
       {notice && <div className="banner quiet">{notice}</div>}
 
       <div className="chat-pane">
-        {status && !status.hasKey && (
+        {status && status.provider === 'anthropic' && !status.hasKey && (
           <div className="banner">
             No API key. <button onClick={openSettings}>Add one</button> to enable answers.
           </div>

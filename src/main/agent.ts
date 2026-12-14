@@ -7,11 +7,13 @@ import { IPC } from '../shared/ipc'
 import type { EditorSnapshot, Mode } from '../shared/types'
 import { parseHighlightTag } from '../shared/highlightTag'
 import { captureActiveDisplay } from './capture'
+import { startClaudeCliRun, type ClaudeCliRun } from './claudeCli'
 import { logError } from './log'
 import { getPrepContext } from './prep'
 import { startQoderRun, type QoderRun } from './qoder'
 import {
   resolveApiKey,
+  resolveClaudeCliModel,
   resolveModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
@@ -71,6 +73,7 @@ export class AgentRunner {
   private activeStream: ReturnType<Anthropic['messages']['stream']> | null = null
   private activeAbort: AbortController | null = null
   private activeQoder: QoderRun | null = null
+  private activeClaude: ClaudeCliRun | null = null
   private requestMode: Mode = 'explain'
 
   constructor(
@@ -101,6 +104,8 @@ export class AgentRunner {
       const prompt = `[MODE: ${mode}] ${CAPTURE_PROMPTS[mode]}`
       if (provider === 'qoder') {
         await this.qoderTurn(prompt, data, false)
+      } else if (provider === 'claude-cli') {
+        await this.claudeTurn(prompt, data, false)
       } else {
         await this.streamTurn(
           apiKey,
@@ -142,6 +147,8 @@ export class AgentRunner {
       const prompt = `[MODE: ${mode}] ${editorBlock}${focus}${request}`
       if (provider === 'qoder') {
         await this.qoderTurn(prompt)
+      } else if (provider === 'claude-cli') {
+        await this.claudeTurn(prompt)
       } else {
         await this.streamTurn(apiKey!, [{ type: 'text', text: prompt }])
       }
@@ -190,6 +197,10 @@ export class AgentRunner {
         await this.qoderTurn(prompt, data)
         return
       }
+      if (provider === 'claude-cli') {
+        await this.claudeTurn(prompt, data)
+        return
+      }
 
       const content: MessageParam['content'] = data
         ? [
@@ -208,8 +219,47 @@ export class AgentRunner {
     if (!this.busy) return
     this.cancelRequested = true
     this.activeQoder?.cancel()
+    this.activeClaude?.cancel()
     this.activeStream?.abort()
     this.activeAbort?.abort()
+  }
+
+  private async claudeTurn(
+    prompt: string,
+    imageData?: string | null,
+    includePrep = true
+  ): Promise<void> {
+    let imagePath: string | null = null
+    try {
+      if (imageData) {
+        imagePath = join(
+          tmpdir(),
+          `smartide-claude-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
+        )
+        await writeFile(imagePath, Buffer.from(imageData, 'base64'))
+      }
+
+      const prep = includePrep ? await getPrepContext() : ''
+      const fullPrompt = prep ? `${prep}\n\n${prompt}` : prompt
+      const run = startClaudeCliRun({
+        prompt: fullPrompt,
+        model: resolveClaudeCliModel(),
+        imagePath,
+        onText: (text) => this.send(IPC.agentDelta, text)
+      })
+      this.activeClaude = run
+      const text = await run.done
+      if (!text.trim() && !this.cancelRequested) {
+        throw new Error('Claude Code returned an empty response.')
+      }
+      this.maybeEmitHighlight(text)
+      this.send(IPC.agentFinal, { aborted: this.cancelRequested })
+    } finally {
+      this.activeClaude = null
+      if (imagePath) await unlink(imagePath).catch(() => undefined)
+      this.busy = false
+      this.cancelRequested = false
+    }
   }
 
   private async qoderTurn(
@@ -528,6 +578,8 @@ function friendlyError(error: unknown): string {
     return `Claude failed: ${direct} OpenRouter fallback also failed: ${friendlyError(error.fallback)}`
   }
   if (error.message.includes('Qoder CLI not found')) return error.message
+  if (error.message.includes('Claude Code CLI not found')) return error.message
+  if (/Claude Code CLI is not signed in/.test(error.message)) return error.message
   if (/\b(log ?in|sign ?in|unauthenticated|not authenticated)\b/i.test(error.message)) {
     return 'Qoder CLI is not signed in. Run "qodercli login" in a terminal, then retry.'
   }

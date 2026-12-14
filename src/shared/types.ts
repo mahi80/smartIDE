@@ -1,6 +1,6 @@
 export type Mode = 'plan' | 'solve' | 'explain'
 
-export type Provider = 'anthropic' | 'qoder'
+export type Provider = 'anthropic' | 'qoder' | 'claude-cli'
 
 export type RuntimeKind = 'host' | 'wsl'
 
@@ -32,6 +32,8 @@ export interface SettingsStatus {
   provider: Provider
   model: string
   qoderModel: string
+  claudeModel: string
+  claudeCliAvailable: boolean
   groqKeySource: 'env' | 'stored' | 'none'
   openRouterKeySource: 'env' | 'stored' | 'none'
   githubTokenSource: 'env' | 'stored' | 'none'

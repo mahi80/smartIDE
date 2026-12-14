@@ -19,11 +19,12 @@ import type {
   Mode,
   PlanInfo
 } from '../shared/types'
-import { logError } from './log'
+import { logError, logLine } from './log'
 import { PauseGate } from './pauseGate'
 import { PONYTAIL_RULES } from './ponytail'
 import { QUALITY_RULES } from './quality'
 import { resolveApiKey, resolveModel } from './settings'
+import { formatSkillsForPrompt, resolveSkillsForPrompt } from './skills'
 import { analyzableRoots, graphExplain, graphImpact, graphMap } from './repoGraph'
 
 const NO_KEY =
@@ -492,6 +493,11 @@ export class IdeChatAgent {
     const sections = [SYSTEM_PROMPT, PONYTAIL_RULES, QUALITY_RULES]
     if (graphAvailable) sections.push(GRAPH_PROMPT)
     if (this.planAllowed) sections.push(PLAN_PROMPT)
+    const attachedSkills = await resolveSkillsForPrompt(roots, prompt).catch(() => [])
+    if (attachedSkills.length) {
+      sections.push(formatSkillsForPrompt(attachedSkills))
+      logLine('chat', `skills attached: ${attachedSkills.map((skill) => skill.name).join(', ')}`)
+    }
     const systemPrompt = sections.join('\n\n')
     const tools = [
       ...(graphAvailable ? ALL_TOOLS : TOOLS),

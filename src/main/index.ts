@@ -61,6 +61,7 @@ import {
 } from './git'
 import { logError, logLine, logsDir } from './log'
 import { listAnthropicModels } from './models'
+import { listClaudeCliModels } from './claudeCli'
 import { PhoneBridge } from './phone/bridge'
 import { ensurePrep } from './prep'
 import { scanProject } from './project'
@@ -1425,7 +1426,11 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveProvider,
     (_event, requestedProvider: unknown): SaveResult => {
-      if (requestedProvider !== 'anthropic' && requestedProvider !== 'qoder') {
+      if (
+        requestedProvider !== 'anthropic' &&
+        requestedProvider !== 'qoder' &&
+        requestedProvider !== 'claude-cli'
+      ) {
         return { ok: false, status: getSettingsStatus(), error: 'Unknown provider.' }
       }
       try {
@@ -1443,7 +1448,12 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveModel,
     (_event, modelName: string, requestedProvider: unknown): SaveResult => {
-      const provider: Provider = requestedProvider === 'qoder' ? 'qoder' : 'anthropic'
+      const provider: Provider =
+        requestedProvider === 'qoder'
+          ? 'qoder'
+          : requestedProvider === 'claude-cli'
+            ? 'claude-cli'
+            : 'anthropic'
       try {
         return { ok: true, status: saveModel(String(modelName ?? ''), provider) }
       } catch (error) {
@@ -1459,14 +1469,26 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsListModels,
     async (_event, requestedProvider: unknown, refresh: unknown): Promise<ModelListResult> => {
-      const provider: Provider = requestedProvider === 'qoder' ? 'qoder' : 'anthropic'
+      const provider: Provider =
+        requestedProvider === 'qoder'
+          ? 'qoder'
+          : requestedProvider === 'claude-cli'
+            ? 'claude-cli'
+            : 'anthropic'
+      const status = getSettingsStatus()
       const current =
-        provider === 'qoder' ? getSettingsStatus().qoderModel : getSettingsStatus().model
+        provider === 'qoder'
+          ? status.qoderModel
+          : provider === 'claude-cli'
+            ? status.claudeModel
+            : status.model
       try {
         const models =
           provider === 'qoder'
             ? await listQoderModels(Boolean(refresh))
-            : await listAnthropicModels()
+            : provider === 'claude-cli'
+              ? listClaudeCliModels()
+              : await listAnthropicModels()
         const options = models.some((model) => model.id === current)
           ? models
           : [{ id: current, displayName: `${current} (current)` }, ...models]

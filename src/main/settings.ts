@@ -2,9 +2,11 @@ import { app, safeStorage } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Provider, RuntimeKind, SettingsStatus } from '../shared/types'
+import { claudeCliAvailable } from './claudeCli'
 
 const DEFAULT_MODEL = 'claude-sonnet-5-5'
 const DEFAULT_QODER_MODEL = 'Auto'
+const DEFAULT_CLAUDE_CLI_MODEL = 'sonnet'
 const DEFAULT_OPENROUTER_MODEL = 'openrouter/auto'
 
 interface StoredSettings {
@@ -17,6 +19,7 @@ interface StoredSettings {
   provider?: Provider
   model?: string
   qoderModel?: string
+  claudeModel?: string
   runtime?: RuntimeKind
   wslDistro?: string
   overlayClickThrough?: boolean
@@ -41,7 +44,7 @@ function writeSettings(settings: StoredSettings): void {
 }
 
 function isProvider(value: unknown): value is Provider {
-  return value === 'anthropic' || value === 'qoder'
+  return value === 'anthropic' || value === 'qoder' || value === 'claude-cli'
 }
 
 export function resolveApiKey(): string | null {
@@ -60,7 +63,7 @@ export function resolveApiKey(): string | null {
 
 export function resolveProvider(): Provider {
   const fromEnv = process.env.SMARTIDE_PROVIDER?.trim().toLowerCase()
-  if (fromEnv === 'anthropic' || fromEnv === 'qoder') return fromEnv
+  if (fromEnv === 'anthropic' || fromEnv === 'qoder' || fromEnv === 'claude-cli') return fromEnv
   const stored = readSettings().provider
   return isProvider(stored) ? stored : 'anthropic'
 }
@@ -74,6 +77,14 @@ export function resolveQoderModel(): string {
     process.env.SMARTIDE_QODER_MODEL?.trim() ||
     readSettings().qoderModel?.trim() ||
     DEFAULT_QODER_MODEL
+  )
+}
+
+export function resolveClaudeCliModel(): string {
+  return (
+    process.env.SMARTIDE_CLAUDE_MODEL?.trim() ||
+    readSettings().claudeModel?.trim() ||
+    DEFAULT_CLAUDE_CLI_MODEL
   )
 }
 
@@ -228,6 +239,8 @@ export function getSettingsStatus(): SettingsStatus {
     provider: resolveProvider(),
     model: resolveModel(),
     qoderModel: resolveQoderModel(),
+    claudeModel: resolveClaudeCliModel(),
+    claudeCliAvailable: claudeCliAvailable(),
     groqKeySource: groqEnv ? 'env' : groqStored ? 'stored' : 'none',
     openRouterKeySource: openRouterEnv ? 'env' : openRouterStored ? 'stored' : 'none',
     githubTokenSource: hasGithubEnv ? 'env' : githubStored ? 'stored' : 'none',
@@ -305,6 +318,9 @@ export function saveModel(model: string, provider: Provider = resolveProvider())
   if (provider === 'qoder') {
     if (trimmed) settings.qoderModel = trimmed
     else delete settings.qoderModel
+  } else if (provider === 'claude-cli') {
+    if (trimmed) settings.claudeModel = trimmed
+    else delete settings.claudeModel
   } else {
     if (trimmed) settings.model = trimmed
     else delete settings.model
