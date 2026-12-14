@@ -16,9 +16,13 @@ import type {
 } from '../shared/types'
 import {
   gitAddWorktree,
+  gitCommitWorktree,
+  gitCurrentBranch,
   gitDeleteBranch,
   gitHasCommits,
+  gitHasTrackedChanges,
   gitIsRepo,
+  gitMergeBranchIntoHead,
   gitMergeInto,
   gitRemoveWorktree,
   gitResolveRef,
@@ -149,7 +153,8 @@ export class RunManager {
       baseSha,
       planId: String(request?.planId ?? '').trim() || null,
       stepId: String(request?.stepId ?? '').trim() || null,
-      pendingApproval: null
+      pendingApproval: null,
+      merged: false
     }
     const record: RunRecord = {
       info,
@@ -227,8 +232,45 @@ export class RunManager {
     }
   }
 
-  async discard(id: string): Promise<void> {
+  async merge(id: string): Promise<RunInfo> {
     const record = this.records.get(id)
+    if (!record) throw new Error('Run not found.')
+    if (!record.finished || record.info.status !== 'done') {
+      throw new Error('Only finished runs can be merged.')
+    }
+    if (record.info.merged) throw new Error('This run is already merged.')
+    if (record.info.planId) {
+      throw new Error('This run belongs to a plan. Merge the plan instead.')
+    }
+    const { root, branch, worktree } = record.info
+    if (!branch || !worktree) throw new Error('This run has no worktree to merge.')
+    if (!existsSync(worktree)) throw new Error('The run worktree is missing on disk.')
+    if (await gitHasTrackedChanges(root)) {
+      throw new Error('Commit or stash changes in the project first — merging needs a clean working tree.')
+    }
+    const target = await gitCurrentBranch(root)
+    // Standalone runs leave their edits uncommitted in the worktree; checkpoint them first.
+    await gitCommitWorktree(worktree, `smartide run ${id}: ${record.info.title}`)
+    await gitMergeBranchIntoHead(root, branch, `smartide: merge run "${record.info.title}" into ${target}`)
+    await gitRemoveWorktree(root, worktree).catch((error) => logError('runs', error))
+    record.info.worktree = null
+    await gitDeleteBranch(root, branch)
+    record.info.merged = true
+    logLine('runs', `merged ${id} branch=${branch} into ${target}`)
+    this.emit({ type: 'status', run: this.snapshot(record) })
+    return this.snapshot(record)
+  }
+
+  markMerged(id: string | null): void {
+    if (!id) return
+    const record = this.records.get(id)
+    if (!record || record.info.merged) return
+    record.info.merged = true
+    record.info.worktree = null
+    this.emit({ type: 'status', run: this.snapshot(record) })
+  }
+
+  async discard(id: string): Promise<void> {    const record = this.records.get(id)
     if (!record) return
     if (!record.finished) throw new Error('Stop the run before discarding it.')
     if (record.info.planId) {

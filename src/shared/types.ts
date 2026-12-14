@@ -331,6 +331,7 @@ export interface RunInfo {
   planId: string | null
   stepId: string | null
   pendingApproval: ChatApprovalRequest | null
+  merged: boolean
 }
 
 export interface RunCreateRequest {
@@ -398,6 +399,7 @@ export interface PlanInfo {
   revision: number
   checkpoint: 'postgres' | 'file'
   error: string | null
+  merged: boolean
 }
 
 export interface PlanCreateRequest {
@@ -576,6 +578,7 @@ export interface SmartIdeApi {
     resume(id: string): Promise<unknown>
     approve(id: string, approvalId: string, allow: boolean): Promise<unknown>
     diff(id: string): Promise<RunDiff>
+    merge(id: string): Promise<RunInfo>
     discard(id: string): Promise<unknown>
     remove(id: string): Promise<unknown>
     onEvent(cb: (event: RunEvent) => void): () => void
@@ -587,6 +590,7 @@ export interface SmartIdeApi {
     approve(id: string): Promise<PlanInfo>
     resume(id: string): Promise<PlanInfo>
     cancel(id: string): Promise<PlanInfo>
+    merge(id: string): Promise<PlanInfo>
     remove(id: string): Promise<unknown>
     onEvent(cb: (event: PlanEvent) => void): () => void
   }

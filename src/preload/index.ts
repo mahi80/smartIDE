@@ -214,6 +214,7 @@ contextBridge.exposeInMainWorld('smartide', {
     approve: (id: string, approvalId: string, allow: boolean) =>
       ipcRenderer.invoke(IPC.runsApprove, id, approvalId, allow),
     diff: (id: string) => ipcRenderer.invoke(IPC.runsDiff, id) as Promise<RunDiff>,
+    merge: (id: string) => ipcRenderer.invoke(IPC.runsMerge, id) as Promise<RunInfo>,
     discard: (id: string) => ipcRenderer.invoke(IPC.runsDiscard, id),
     remove: (id: string) => ipcRenderer.invoke(IPC.runsRemove, id),
     onEvent: (callback: (event: RunEvent) => void) => subscribe(IPC.runsEvent, callback)
@@ -226,6 +227,7 @@ contextBridge.exposeInMainWorld('smartide', {
     approve: (id: string) => ipcRenderer.invoke(IPC.plansApprove, id) as Promise<PlanInfo>,
     resume: (id: string) => ipcRenderer.invoke(IPC.plansResume, id) as Promise<PlanInfo>,
     cancel: (id: string) => ipcRenderer.invoke(IPC.plansCancel, id) as Promise<PlanInfo>,
+    merge: (id: string) => ipcRenderer.invoke(IPC.plansMerge, id) as Promise<PlanInfo>,
     remove: (id: string) => ipcRenderer.invoke(IPC.plansRemove, id),
     onEvent: (callback: (event: PlanEvent) => void) => subscribe(IPC.plansEvent, callback)
   },

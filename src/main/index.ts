@@ -680,6 +680,14 @@ function registerIpc(): void {
     return runManager.diff(String(id ?? ''))
   })
 
+  ipcMain.handle(IPC.runsMerge, async (_event, id: unknown) => {
+    if (!runManager) throw new Error('Runs are not ready.')
+    if (collabGuest?.isActive) throw new Error('Background runs are host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    return runManager.merge(String(id ?? ''))
+  })
+
   ipcMain.handle(IPC.runsDiscard, (_event, id: unknown) => {
     if (collabGuest?.isActive) throw new Error('Background runs are host-only.')
     return runManager?.discard(String(id ?? ''))
@@ -728,6 +736,14 @@ function registerIpc(): void {
     if (!planManager) throw new Error('Plans are not ready.')
     if (collabGuest?.isActive) throw new Error('Planning is host-only.')
     return planManager.cancel(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.plansMerge, (_event, id: unknown) => {
+    if (!planManager) throw new Error('Plans are not ready.')
+    if (collabGuest?.isActive) throw new Error('Planning is host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    return planManager.merge(String(id ?? ''))
   })
 
   ipcMain.handle(IPC.plansRemove, (_event, id: unknown) => {

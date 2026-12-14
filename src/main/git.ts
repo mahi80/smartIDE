@@ -56,7 +56,10 @@ function parseRemote(url: string | null): ParsedRemote | null {
 
 function describe(error: unknown): string {
   const stderr = (error as { stderr?: unknown })?.stderr
-  const text = typeof stderr === 'string' ? stderr : error instanceof Error ? error.message : ''
+  const stdout = (error as { stdout?: unknown })?.stdout
+  const text =
+    [stderr, stdout].filter((part): part is string => typeof part === 'string' && part.trim().length > 0).join('\n') ||
+    (error instanceof Error ? error.message : '')
   const lines = text
     .split('\n')
     .map((line) => line.trim())
@@ -277,6 +280,54 @@ export async function gitMerge(root: string, branch: string): Promise<GitActionR
     )
   }
   return { ok: true, message: `Merged ${target}.` }
+}
+
+export async function gitCurrentBranch(root: string): Promise<string> {
+  const out = (await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'], READ_TIMEOUT_MS)).trim()
+  if (!out) throw new Error('Check out a branch before merging run work.')
+  return out
+}
+
+export async function gitHasTrackedChanges(root: string): Promise<boolean> {
+  const out = await git(root, ['status', '--porcelain', '--untracked-files=no'], READ_TIMEOUT_MS)
+  return out.trim().length > 0
+}
+
+export async function gitBranchIsMerged(root: string, branch: string): Promise<boolean> {
+  try {
+    await git(root, ['merge-base', '--is-ancestor', branch, 'HEAD'], READ_TIMEOUT_MS)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function gitMergeBranchIntoHead(
+  root: string,
+  branch: string,
+  message: string
+): Promise<void> {
+  const target = safeBranch(branch)
+  try {
+    // --no-ff keeps an attributable merge commit even when the branch is directly ahead.
+    await git(
+      root,
+      ['-c', 'commit.gpgsign=false', 'merge', '--no-ff', '--no-edit', '-m', message, target],
+      NETWORK_TIMEOUT_MS
+    )
+  } catch (error) {
+    const detail = describe(error)
+    const conflicted = await git(root, ['diff', '--name-only', '--diff-filter=U'], READ_TIMEOUT_MS)
+      .then((out) => out.trim().split('\n').filter(Boolean))
+      .catch(() => [] as string[])
+    await git(root, ['merge', '--abort'], READ_TIMEOUT_MS).catch(() => '')
+    if (conflicted.length > 0) {
+      throw new Error(
+        `Merge of ${target} stopped with conflicts in ${conflicted.join(', ')}; it was aborted and your branch is unchanged. ${detail}`
+      )
+    }
+    throw new Error(detail)
+  }
 }
 
 export async function gitRebase(root: string, branch: string): Promise<GitActionResult> {

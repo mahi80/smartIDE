@@ -70,6 +70,7 @@ export function RunsPanel({
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [diffBusy, setDiffBusy] = useState<string | null>(null)
+  const [mergeBusy, setMergeBusy] = useState<string | null>(null)
   const [plans, setPlans] = useState<PlanInfo[]>([])
   const [planId, setPlanId] = useState<string | null>(null)
   const [planStore, setPlanStore] = useState<PlanStoreStatus | null>(null)
@@ -317,10 +318,20 @@ export function RunsPanel({
     else void startRun()
   }
 
-  const planAction = async (kind: 'approve' | 'resume' | 'cancel' | 'remove'): Promise<void> => {
+  const planAction = async (
+    kind: 'approve' | 'resume' | 'cancel' | 'merge' | 'remove'
+  ): Promise<void> => {
     const plan = plans.find((entry) => entry.id === planId) ?? plans[0]
     if (!plan || planBusy) return
     if (kind === 'remove' && !window.confirm('Dismiss this plan? Its run worktrees stay on disk.')) {
+      return
+    }
+    if (
+      kind === 'merge' &&
+      !window.confirm(
+        'Merge the finished step branches into the current branch and remove their worktrees?'
+      )
+    ) {
       return
     }
     setPlanBusy(true)
@@ -333,11 +344,27 @@ export function RunsPanel({
       } else {
         const next = await window.smartide.plans[kind](plan.id)
         setPlans((previous) => upsertPlan(previous, next))
+        if (kind === 'merge') setNotice('Plan merged into the current branch; worktrees removed.')
       }
     } catch (error) {
       setNotice(cleanError(error))
     } finally {
       setPlanBusy(false)
+    }
+  }
+
+  const mergeRun = async (run: RunInfo): Promise<void> => {
+    if (mergeBusy) return
+    setMergeBusy(run.id)
+    setNotice(null)
+    try {
+      const info = await window.smartide.runs.merge(run.id)
+      setRuns((previous) => upsertRun(previous, info))
+      setNotice('Run merged into the current branch; its worktree was removed.')
+    } catch (error) {
+      setNotice(cleanError(error))
+    } finally {
+      setMergeBusy(null)
     }
   }
 
@@ -486,6 +513,21 @@ export function RunsPanel({
                   {planBusy ? 'Resuming…' : 'Resume'}
                 </button>
               )}
+              {currentPlan.status === 'done' && !currentPlan.merged && (
+                <button
+                  className="ide-mini primary"
+                  onClick={() => void planAction('merge')}
+                  disabled={planBusy}
+                  title="Merge the finished step branches into the repo's current branch and remove their worktrees"
+                >
+                  {planBusy ? 'Merging…' : 'Merge to main'}
+                </button>
+              )}
+              {currentPlan.merged && (
+                <span className="runs-files" title="Step branches are merged into the current branch">
+                  merged
+                </span>
+              )}
               {['draft', 'running', 'interrupted'].includes(currentPlan.status) && (
                 <button
                   className="ide-mini"
@@ -564,8 +606,23 @@ export function RunsPanel({
                     plan {current.stepId ?? ''}
                   </span>
                 )}
+                {current.merged && (
+                  <span className="runs-files" title="This run's branch is merged into the current branch">
+                    merged
+                  </span>
+                )}
               </div>
               <div className="runs-run-actions">
+                {current.status === 'done' && !current.planId && !current.merged && (
+                  <button
+                    className="ide-mini primary"
+                    onClick={() => void mergeRun(current)}
+                    disabled={mergeBusy === current.id}
+                    title="Merge this run's branch into the repo's current branch and remove its worktree"
+                  >
+                    {mergeBusy === current.id ? 'Merging…' : 'Merge to main'}
+                  </button>
+                )}
                 {['running', 'waiting'].includes(current.status) && (
                   <button
                     className="ide-mini"

@@ -117,6 +117,7 @@ export const IPC = {
   runsResume: 'runs:resume',
   runsApprove: 'runs:approve',
   runsDiff: 'runs:diff',
+  runsMerge: 'runs:merge',
   runsDiscard: 'runs:discard',
   runsRemove: 'runs:remove',
   runsEvent: 'runs:event',
@@ -126,6 +127,7 @@ export const IPC = {
   plansApprove: 'plans:approve',
   plansResume: 'plans:resume',
   plansCancel: 'plans:cancel',
+  plansMerge: 'plans:merge',
   plansRemove: 'plans:remove',
   plansEvent: 'plans:event'
 } as const

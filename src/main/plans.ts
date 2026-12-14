@@ -10,7 +10,15 @@ import type {
   PlanEvent,
   RunInfo
 } from '../shared/types'
-import { gitCommitWorktree } from './git'
+import {
+  gitBranchIsMerged,
+  gitCommitWorktree,
+  gitCurrentBranch,
+  gitDeleteBranch,
+  gitHasTrackedChanges,
+  gitMergeBranchIntoHead,
+  gitRemoveWorktree
+} from './git'
 import { logError, logLine } from './log'
 import { requestPlan } from './planner'
 import { createCheckpointStore, type CheckpointStore } from './planStore'
@@ -85,7 +93,8 @@ export class PlanManager {
       updatedAt: Date.now(),
       revision: 1,
       checkpoint: this.store?.kind ?? 'file',
-      error: null
+      error: null,
+      merged: false
     }
     this.records.set(plan.id, plan)
     await this.persist(plan)
@@ -166,6 +175,49 @@ export class PlanManager {
     return clonePlan(plan)
   }
 
+  async merge(id: string): Promise<PlanInfo> {
+    await this.ready
+    const plan = this.require(id)
+    if (plan.status !== 'done') throw new Error('Only completed plans can be merged.')
+    if (plan.merged) throw new Error('This plan is already merged.')
+    const branches = plan.steps.filter((step) => step.status === 'done' && step.branch)
+    if (branches.length === 0) throw new Error('This plan has no completed branches to merge.')
+    if (await gitHasTrackedChanges(plan.root)) {
+      throw new Error('Commit or stash changes in the project first — merging needs a clean working tree.')
+    }
+    const target = await gitCurrentBranch(plan.root)
+    const merged: string[] = []
+    for (const step of branches) {
+      const branch = step.branch as string
+      // A dependent step's branch already contains its prerequisites' commits.
+      if (await gitBranchIsMerged(plan.root, branch)) continue
+      try {
+        await gitMergeBranchIntoHead(
+          plan.root,
+          branch,
+          `smartide plan ${plan.id}: merge step ${step.id} — ${step.title} into ${target}`
+        )
+        merged.push(branch)
+      } catch (error) {
+        throw new Error(
+          `${messageOf(error)}${merged.length ? ` Merged before the failure: ${merged.join(', ')}.` : ''} Failed at step ${step.id}; earlier merges stay on ${target}.`
+        )
+      }
+    }
+    for (const step of plan.steps) {
+      if (step.worktree) {
+        await gitRemoveWorktree(plan.root, step.worktree).catch((error) => logError('plans', error))
+        step.worktree = null
+      }
+      if (step.branch) await gitDeleteBranch(plan.root, step.branch)
+      if (step.runId) this.runs.markMerged(step.runId)
+    }
+    plan.merged = true
+    logLine('plans', `merged ${id} into ${target} branches=${merged.length}`)
+    await this.refresh(plan)
+    return clonePlan(plan)
+  }
+
   async remove(id: string): Promise<void> {
     await this.ready
     const plan = this.records.get(id)
@@ -195,6 +247,7 @@ export class PlanManager {
       const plans = await this.store.loadAll()
       for (const plan of plans) {
         plan.checkpoint = this.store.kind
+        plan.merged = plan.merged === true
         if (plan.status === 'running') {
           plan.status = 'interrupted'
           for (const step of plan.steps) {
