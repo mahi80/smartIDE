@@ -70,6 +70,7 @@ import {
   getSettingsStatus,
   resolveApiKey,
   resolveModel,
+  resolveOverlayClickThrough,
   resolveProvider,
   resolveRuntime,
   saveApiKey,
@@ -78,6 +79,7 @@ import {
   saveGroqKey,
   saveModel,
   saveOpenRouterKey,
+  saveOverlayClickThrough,
   savePgUrl,
   saveProvider,
   saveRuntime
@@ -119,6 +121,11 @@ let lastRun: { ok: boolean; stdout: string; stderr: string } | null = null
 
 const pythonKernel = new PythonKernel()
 
+// Chromium excludes content-protected windows from capture inside remote sessions too,
+// which leaves the overlay invisible to remote operators and steals their clicks.
+// Remote users are the ones driving the machine, so the overlay must stay capturable.
+app.commandLine.appendSwitch('disable-features', 'AllowWindowCaptureExclusionInRemoteSessions')
+
 process.on('uncaughtExceptionMonitor', (error) => logError('uncaught', error))
 
 const gotLock = app.requestSingleInstanceLock()
@@ -138,6 +145,7 @@ if (!gotLock) {
     configureMenu()
     registerDisplayMedia()
     await ensurePrep()
+    ignoringMouse = resolveOverlayClickThrough()
     stt = new SttService(sendOverlay)
     createMainWindow()
     createOverlayWindow()
@@ -376,10 +384,14 @@ function createOverlayWindow(): void {
 
   overlayWindow.setAlwaysOnTop(true, 'screen-saver')
   overlayWindow.setContentProtection(true)
+  overlayWindow.setIgnoreMouseEvents(ignoringMouse, { forward: true })
   if (process.platform === 'darwin') {
     overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   }
-  overlayWindow.once('ready-to-show', () => overlayWindow?.showInactive())
+  overlayWindow.once('ready-to-show', () => {
+    overlayWindow?.showInactive()
+    sendOverlay(IPC.windowIgnoreMouseChanged, ignoringMouse)
+  })
   overlayWindow.on('maximize', () => sendOverlay(IPC.windowMaximized, true))
   overlayWindow.on('unmaximize', () => sendOverlay(IPC.windowMaximized, false))
   overlayWindow.on('closed', () => {
@@ -482,6 +494,7 @@ function toggleClickThrough(): void {
   if (!overlayWindow) return
   ignoringMouse = !ignoringMouse
   overlayWindow.setIgnoreMouseEvents(ignoringMouse, { forward: true })
+  saveOverlayClickThrough(ignoringMouse)
   sendOverlay(IPC.windowIgnoreMouseChanged, ignoringMouse)
 }
 

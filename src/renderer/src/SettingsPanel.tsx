@@ -117,6 +117,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [distro, setDistro] = useState('')
   const [wsl, setWsl] = useState<WslStatus | null>(null)
   const [wslBusy, setWslBusy] = useState(false)
+  const [clickThrough, setClickThrough] = useState(false)
   const copiedTimer = useRef<number | null>(null)
 
   useEffect(() => {
@@ -189,7 +190,21 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     setSelectedModel(status.provider === 'qoder' ? status.qoderModel : status.model)
     setRuntime(status.runtime)
     setDistro(status.wslDistro)
+    setClickThrough(status.overlayClickThrough)
   }, [status])
+
+  useEffect(() => window.smartide.onIgnoreMouse((ignored) => setClickThrough(ignored)), [])
+
+  const chooseClickThrough = async (next: boolean): Promise<void> => {
+    if (next === clickThrough) return
+    try {
+      const applied = await window.smartide.toggleClickThrough()
+      setClickThrough(applied)
+      if (status) onStatus({ ...status, overlayClickThrough: applied })
+    } catch (error) {
+      setMessage(cleanError(error))
+    }
+  }
 
   const refreshWsl = useCallback(async (): Promise<void> => {
     setWslBusy(true)
@@ -638,6 +653,29 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           </button>
         )}
         {updateMessage && <p className="hint">{updateMessage}</p>}
+
+        <span className="field-label">Overlay window</span>
+        <div className="segmented" role="group" aria-label="Overlay mouse mode">
+          <button
+            type="button"
+            className={clickThrough ? 'seg' : 'seg on'}
+            aria-pressed={!clickThrough}
+            onClick={() => void chooseClickThrough(false)}
+          >
+            Interactive
+          </button>
+          <button
+            type="button"
+            className={clickThrough ? 'seg on' : 'seg'}
+            aria-pressed={clickThrough}
+            onClick={() => void chooseClickThrough(true)}
+          >
+            Click-through
+          </button>
+        </div>
+        <p className="hint">
+          {`Click-through lets clicks reach the editor under the floating overlay and is saved across restarts; ${MOD_ALT}+M toggles it anywhere. The overlay is hidden from screen recording on Windows and macOS, and stays visible in Remote Desktop sessions so remote operators can see it.`}
+        </p>
 
         <span className="field-label">Backend</span>
         <div className="segmented" role="group" aria-label="Backend">

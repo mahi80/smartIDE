@@ -19,6 +19,7 @@ interface StoredSettings {
   qoderModel?: string
   runtime?: RuntimeKind
   wslDistro?: string
+  overlayClickThrough?: boolean
 }
 
 function settingsPath(): string {
@@ -196,6 +197,18 @@ export function saveGitlabToken(token: string): SettingsStatus {
   return saveGitToken('gitlabTokenEnc', token)
 }
 
+export function resolveOverlayClickThrough(): boolean {
+  return readSettings().overlayClickThrough === true
+}
+
+export function saveOverlayClickThrough(value: boolean): SettingsStatus {
+  const settings = readSettings()
+  if (value) settings.overlayClickThrough = true
+  else delete settings.overlayClickThrough
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
 export function getSettingsStatus(): SettingsStatus {
   const hasGithubEnv = Boolean(process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim())
   const hasGitlabEnv = Boolean(process.env.GITLAB_TOKEN?.trim() || process.env.GL_TOKEN?.trim())
@@ -221,7 +234,8 @@ export function getSettingsStatus(): SettingsStatus {
     gitlabTokenSource: hasGitlabEnv ? 'env' : gitlabStored ? 'stored' : 'none',
     pgUrlSource: pgEnv ? 'env' : pgStored ? 'stored' : 'none',
     runtime: resolveRuntime(),
-    wslDistro: resolveWslDistro()
+    wslDistro: resolveWslDistro(),
+    overlayClickThrough: resolveOverlayClickThrough()
   }
 }
 

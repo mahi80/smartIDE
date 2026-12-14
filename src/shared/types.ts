@@ -39,6 +39,7 @@ export interface SettingsStatus {
   pgUrlSource: 'env' | 'stored' | 'none'
   runtime: RuntimeKind
   wslDistro: string
+  overlayClickThrough: boolean
 }
 
 export interface LicenseStatus {
