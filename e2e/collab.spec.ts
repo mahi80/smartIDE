@@ -114,6 +114,22 @@ test.describe('live session between two SmartIDE instances', () => {
       await guest.ide.keyboard.press(`${MOD}+S`)
       await expect.poll(() => readFileSync(join(root, 'shared.py'), 'utf8')).toBe('value = "edited by guest"\n')
 
+      // The guest can ask the shared assistant for an edit, but only the host can approve it.
+      fake.enqueue(
+        { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'shared.py', content: 'value = "by agent"\n' } }] },
+        { blocks: [{ type: 'text', text: 'Agent edit done.' }] }
+      )
+      await guest.ide.locator('.chat-compose textarea').fill('Change the value')
+      await guest.ide.locator('.chat-compose textarea').press('Enter')
+      const guestCard = guest.ide.locator('.chat-approval')
+      await expect(guestCard.locator('.chat-approval-decision')).toHaveText('Waiting for the host to decide', { timeout: 30_000 })
+      await expect(guestCard.getByRole('button', { name: 'Allow' })).toHaveCount(0)
+      expect(readFileSync(join(root, 'shared.py'), 'utf8')).toBe('value = "edited by guest"\n')
+      await hostSheet.getByRole('button', { name: 'Close' }).click()
+      await host.ide.locator('.chat-approval').getByRole('button', { name: 'Allow' }).click()
+      await expect(guest.ide.locator('.chat-entry.assistant').last()).toContainText('Agent edit done.', { timeout: 30_000 })
+      expect(readFileSync(join(root, 'shared.py'), 'utf8')).toBe('value = "by agent"\n')
+
       // Leaving restores the guest's own workspace and frees the host's slot.
       const again = await openShare(guest)
       await again.getByRole('button', { name: 'Leave session' }).click()
@@ -122,7 +138,8 @@ test.describe('live session between two SmartIDE instances', () => {
       await expect(host.ide.locator('.ide-actions').getByRole('button', { name: 'Live' })).toBeVisible({ timeout: 20_000 })
 
       // The host stops sharing.
-      await hostSheet.getByRole('button', { name: 'Stop sharing' }).click()
+      const hostAgain = await openShare(host)
+      await hostAgain.getByRole('button', { name: 'Stop sharing' }).click()
       await expect(host.ide.locator('.ide-actions').getByRole('button', { name: 'Share' })).toBeVisible()
     } finally {
       await guest?.close()

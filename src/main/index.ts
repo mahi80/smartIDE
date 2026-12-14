@@ -807,8 +807,7 @@ function registerIpc(): void {
             },
             cancel: () => chat?.cancel(),
             reset: () => chat?.reset(),
-            undo: async () => chat?.undo() ?? { ok: false, error: 'The chat agent is not ready.' },
-            approve: (id, allow) => chat?.approve(id, allow)
+            undo: async () => chat?.undo() ?? { ok: false, error: 'The chat agent is not ready.' }
           }
         )
         const state = await collabHost.start(list)

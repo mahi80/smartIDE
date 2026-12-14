@@ -310,7 +310,7 @@ export class RunManager {
     record.info.startedAt = Date.now()
     this.emit({ type: 'status', run: this.snapshot(record) })
 
-    const agent = new IdeChatAgent(this.send)
+    const agent = new IdeChatAgent(this.send, undefined, { approveEdits: false })
     record.agent = agent
     const context: ChatContext = {
       roots: [worktree],
