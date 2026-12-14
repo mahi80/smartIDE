@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { PythonResult } from '../../shared/types'
 import { highlightToHtml } from './highlight'
+import { parseMarkdown, type ProseBlock } from './markdownBlocks'
 
 function CodeBlock({
   code,
@@ -93,10 +94,10 @@ function CodeBlock({
   )
 }
 
-function Prose({ text }: { text: string }): ReactElement {
+function Inline({ text }: { text: string }): ReactElement {
   const pieces = text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)
   return (
-    <div className="prose">
+    <>
       {pieces.map((piece, index) => {
         if (piece.length > 4 && piece.startsWith('**') && piece.endsWith('**')) {
           return <strong key={index}>{piece.slice(2, -2)}</strong>
@@ -109,6 +110,40 @@ function Prose({ text }: { text: string }): ReactElement {
           )
         }
         return <span key={index}>{piece}</span>
+      })}
+    </>
+  )
+}
+
+function Prose({ blocks }: { blocks: ProseBlock[] }): ReactElement {
+  return (
+    <div className="prose">
+      {blocks.map((block, index) => {
+        if (block.kind === 'heading') {
+          const Tag = `h${Math.min(block.level, 6)}` as 'h1'
+          return (
+            <Tag key={index} className={`md-h md-h${block.level}`}>
+              <Inline text={block.text} />
+            </Tag>
+          )
+        }
+        if (block.kind === 'list') {
+          const List = block.ordered ? 'ol' : 'ul'
+          return (
+            <List
+              key={index}
+              className="md-list"
+              start={block.ordered && block.start !== 1 ? block.start : undefined}
+            >
+              {block.items.map((item, itemIndex) => (
+                <li key={itemIndex}>
+                  <Inline text={item} />
+                </li>
+              ))}
+            </List>
+          )
+        }
+        return <Inline key={index} text={block.text} />
       })}
     </div>
   )
@@ -123,25 +158,23 @@ export function MarkdownLite({
   onEdit?: (code: string) => void
   onReplace?: (code: string) => void
 }): ReactElement {
-  const blocks = useMemo(() => {
-    return text.split('```').map((chunk, index) => {
-      if (index % 2 === 1) {
-        const newline = chunk.indexOf('\n')
-        const lang = newline >= 0 ? chunk.slice(0, newline).trim() : ''
-        const code = newline >= 0 ? chunk.slice(newline + 1) : chunk
-        return (
+  const blocks = useMemo(
+    () =>
+      parseMarkdown(text).map((segment, index) =>
+        segment.kind === 'code' ? (
           <CodeBlock
             key={`code-${index}`}
-            code={code.replace(/\n$/, '')}
-            lang={lang}
+            code={segment.code}
+            lang={segment.lang}
             onEdit={onEdit}
             onReplace={onReplace}
           />
+        ) : (
+          <Prose key={`prose-${index}`} blocks={segment.blocks} />
         )
-      }
-      return chunk ? <Prose key={`prose-${index}`} text={chunk} /> : null
-    })
-  }, [text, onEdit, onReplace])
+      ),
+    [text, onEdit, onReplace]
+  )
 
   return <div className="md">{blocks}</div>
 }

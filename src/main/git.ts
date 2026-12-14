@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type {
-  CloudProvider,
   GitActionResult,
   GitChange,
   GitStatusInfo,
@@ -9,50 +8,13 @@ import type {
 } from '../shared/types'
 import { gitBinary } from './binaries'
 import { createPullRequest, gitAuthEnv } from './cloud'
+import { parseRemote } from './gitRemote'
 import { logError } from './log'
 import { parseNameStatus } from './runCore'
 
 const execFileAsync = promisify(execFile)
 const READ_TIMEOUT_MS = 20_000
 const NETWORK_TIMEOUT_MS = 300_000
-
-interface ParsedRemote {
-  host: CloudProvider | null
-  hostName: string
-  owner: string
-  repo: string
-  url: string
-}
-
-function parseRemote(url: string | null): ParsedRemote | null {
-  if (!url) return null
-  const trimmed = url.trim()
-  let host = ''
-  let path = ''
-  const https = /^https?:\/\/([^/]+)\/(.+)$/i.exec(trimmed)
-  if (https) {
-    host = https[1]
-    path = https[2]
-  } else {
-    const scp = /^(?:ssh:\/\/)?(?:[^@/]+@)?([^/:]+)[:/](.+)$/i.exec(trimmed)
-    if (!scp) return null
-    host = scp[1]
-    path = scp[2]
-  }
-  host = host.toLowerCase()
-  path = path.replace(/^\/+/, '').replace(/\.git$/, '').replace(/\/+$/, '')
-  const parts = path.split('/').filter(Boolean)
-  if (parts.length < 2) return null
-  const hostProvider: CloudProvider | null =
-    host === 'github.com' ? 'github' : host === 'gitlab.com' ? 'gitlab' : null
-  return {
-    host: hostProvider,
-    owner: parts.slice(0, -1).join('/'),
-    repo: parts[parts.length - 1],
-    hostName: host,
-    url: trimmed
-  }
-}
 
 function describe(error: unknown): string {
   const stderr = (error as { stderr?: unknown })?.stderr
@@ -192,11 +154,12 @@ export async function gitStatus(root: string): Promise<GitStatusInfo> {
   }
 }
 
-async function remoteInfo(root: string): Promise<ParsedRemote> {
+// Push and pull work with any origin git understands (local paths, file://,
+// self-hosted servers). The parsed host only picks a GitHub/GitLab token.
+async function originAuthEnv(root: string): Promise<NodeJS.ProcessEnv> {
   const url = (await git(root, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
-  const remote = parseRemote(url || null)
-  if (!remote) throw new Error('This repository has no usable origin remote.')
-  return remote
+  if (!url) throw new Error('This repository has no origin remote.')
+  return gitAuthEnv(parseRemote(url)?.hostName ?? '')
 }
 
 function safeBranch(name: string): string {
@@ -228,9 +191,9 @@ export async function gitCommit(root: string, message: string): Promise<GitActio
 }
 
 export async function gitPush(root: string): Promise<GitActionResult> {
-  const remote = await remoteInfo(root)
+  const env = await originAuthEnv(root)
   try {
-    await git(root, ['push', '-u', 'origin', 'HEAD'], NETWORK_TIMEOUT_MS, gitAuthEnv(remote.hostName))
+    await git(root, ['push', '-u', 'origin', 'HEAD'], NETWORK_TIMEOUT_MS, env)
   } catch (error) {
     throw new Error(describe(error))
   }
@@ -238,9 +201,9 @@ export async function gitPush(root: string): Promise<GitActionResult> {
 }
 
 export async function gitPull(root: string): Promise<GitActionResult> {
-  const remote = await remoteInfo(root)
+  const env = await originAuthEnv(root)
   try {
-    await git(root, ['pull', '--ff-only'], NETWORK_TIMEOUT_MS, gitAuthEnv(remote.hostName))
+    await git(root, ['pull', '--ff-only'], NETWORK_TIMEOUT_MS, env)
   } catch (error) {
     throw new Error(describe(error))
   }

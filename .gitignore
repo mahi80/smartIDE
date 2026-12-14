@@ -6,3 +6,5 @@ release/
 .env
 .DS_Store
 __pycache__/
+test-results/
+playwright-report/

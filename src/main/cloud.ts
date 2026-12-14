@@ -11,6 +11,7 @@ import type {
 } from '../shared/types'
 import { gitBinary } from './binaries'
 import { logError } from './log'
+import { gitAuthEnvFor } from './gitRemote'
 import { resolveGithubToken, resolveGitlabToken } from './settings'
 
 const execFileAsync = promisify(execFile)
@@ -27,18 +28,7 @@ function tokenHint(provider: CloudProvider): string {
 }
 
 export function gitAuthEnv(host: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-  const provider: CloudProvider | null =
-    host === 'github.com' ? 'github' : host === 'gitlab.com' ? 'gitlab' : null
-  if (!provider) return env
-  const token = tokenFor(provider)
-  if (!token) return env
-  const user = provider === 'github' ? 'x-access-token' : 'oauth2'
-  const header = `Authorization: Basic ${Buffer.from(`${user}:${token}`).toString('base64')}`
-  env.GIT_CONFIG_COUNT = '1'
-  env.GIT_CONFIG_KEY_0 = `http.https://${host}/.extraheader`
-  env.GIT_CONFIG_VALUE_0 = header
-  return env
+  return gitAuthEnvFor(host, tokenFor, process.env)
 }
 
 async function apiMessage(response: Response): Promise<string> {
