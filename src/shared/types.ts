@@ -465,6 +465,7 @@ export interface SmartIdeApi {
   quit(): Promise<unknown>
   showIde(): Promise<unknown>
   showOverlay(): Promise<unknown>
+  showRunsMonitor(): Promise<unknown>
   toggleMaximize(): Promise<boolean>
   onMaximized(cb: (maximized: boolean) => void): () => void
   appVersion(): Promise<string>

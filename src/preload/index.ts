@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('smartide', {
   quit: () => ipcRenderer.invoke(IPC.windowQuit),
   showIde: () => ipcRenderer.invoke(IPC.windowShowIde),
   showOverlay: () => ipcRenderer.invoke(IPC.windowShowOverlay),
+  showRunsMonitor: () => ipcRenderer.invoke(IPC.windowShowRuns),
   toggleMaximize: () => ipcRenderer.invoke(IPC.windowToggleMaximize) as Promise<boolean>,
   onMaximized: (callback: (maximized: boolean) => void) =>
     subscribe(IPC.windowMaximized, callback),

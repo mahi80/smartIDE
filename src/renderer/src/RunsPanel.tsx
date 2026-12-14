@@ -371,6 +371,14 @@ export function RunsPanel({
         </span>
         <button
           className="ide-mini"
+          onClick={() => void window.smartide.showRunsMonitor()}
+          title="Open the floating runs monitor (Ctrl+Alt+R)"
+          aria-label="Open the floating runs monitor"
+        >
+          ⧉
+        </button>
+        <button
+          className="ide-mini"
           onClick={onToggleExpand}
           title={expanded ? 'Restore the editor' : 'Expand runs to the full window'}
         >

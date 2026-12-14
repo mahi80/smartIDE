@@ -20,6 +20,7 @@ import type {
   PlanInfo
 } from '../shared/types'
 import { logError } from './log'
+import { PONYTAIL_RULES } from './ponytail'
 import { resolveApiKey, resolveModel } from './settings'
 import { analyzableRoots, graphExplain, graphImpact, graphMap } from './repoGraph'
 
@@ -469,7 +470,7 @@ export class IdeChatAgent {
     })
 
     const graphAvailable = this.graphRoots.length > 0
-    const sections = [SYSTEM_PROMPT]
+    const sections = [SYSTEM_PROMPT, PONYTAIL_RULES]
     if (graphAvailable) sections.push(GRAPH_PROMPT)
     if (this.planAllowed) sections.push(PLAN_PROMPT)
     const systemPrompt = sections.join('\n\n')

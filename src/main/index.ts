@@ -34,6 +34,7 @@ import type {
   Provider,
   PullRequestResult,
   PythonResult,
+  RunEvent,
   SaveResult,
   SavedFile,
   WslStatus
@@ -99,6 +100,7 @@ import { getWslStatus, wslExecArgs, WSL_EXE } from './wsl'
 
 let mainWindow: BrowserWindow | null = null
 let overlayWindow: BrowserWindow | null = null
+let runsWindow: BrowserWindow | null = null
 let runner: AgentRunner | null = null
 let chat: IdeChatAgent | null = null
 let runManager: RunManager | null = null
@@ -162,7 +164,16 @@ if (!gotLock) {
       }
       return planManager.create(goal, root)
     })
-    runManager = new RunManager(sendIde)
+    runManager = new RunManager((channel, ...args) => {
+      sendIde(channel, ...args)
+      sendRuns(channel, ...args)
+      if (channel === IPC.runsEvent) {
+        const event = args[0] as RunEvent | undefined
+        if (event?.type === 'approval' || (event?.type === 'status' && event.run.status === 'running')) {
+          showRunsMonitor(true)
+        }
+      }
+    })
     planManager = new PlanManager(sendIde, runManager)
     registerIpc()
     registerShortcuts()
@@ -197,6 +208,12 @@ function sendOverlay(channel: string, ...args: unknown[]): void {
 function sendIde(channel: string, ...args: unknown[]): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, ...args)
+  }
+}
+
+function sendRuns(channel: string, ...args: unknown[]): void {
+  if (runsWindow && !runsWindow.isDestroyed()) {
+    runsWindow.webContents.send(channel, ...args)
   }
 }
 
@@ -269,7 +286,7 @@ function watchEditorFile(path: string | null): void {
   })
 }
 
-function loadRenderer(target: BrowserWindow, page: 'ide' | 'overlay'): void {
+function loadRenderer(target: BrowserWindow, page: 'ide' | 'overlay' | 'runs'): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
     void target.loadURL(`${devUrl}#${page}`)
@@ -373,6 +390,70 @@ function createOverlayWindow(): void {
   loadRenderer(overlayWindow, 'overlay')
 }
 
+function createRunsWindow(): void {
+  if (runsWindow) return
+  const display = screen.getPrimaryDisplay()
+  const { x, y, width, height } = display.workArea
+  const panelWidth = Math.min(440, width - 48)
+  const panelHeight = Math.min(640, height - 96)
+
+  runsWindow = new BrowserWindow({
+    x: x + width - panelWidth - 24,
+    y: y + 40,
+    width: panelWidth,
+    height: panelHeight,
+    minWidth: 360,
+    minHeight: 320,
+    show: false,
+    backgroundColor: '#0b0e14',
+    title: 'SmartIDE Runs',
+    alwaysOnTop: true,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  })
+
+  runsWindow.setAlwaysOnTop(true, 'screen-saver')
+  runsWindow.on('closed', () => {
+    runsWindow = null
+  })
+
+  lockNavigation(runsWindow, 'Runs')
+  loadRenderer(runsWindow, 'runs')
+}
+
+function showRunsMonitor(background = false): void {
+  if (!runsWindow) createRunsWindow()
+  const win = runsWindow
+  if (!win) return
+  const reveal = (): void => {
+    if (win.isDestroyed()) return
+    if (background) {
+      win.showInactive()
+      return
+    }
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
+  if (win.webContents.isLoadingMainFrame()) win.once('ready-to-show', reveal)
+  else reveal()
+}
+
+function toggleRunsMonitor(): void {
+  if (!runsWindow) {
+    showRunsMonitor()
+    return
+  }
+  if (runsWindow.isVisible()) runsWindow.hide()
+  else showRunsMonitor()
+}
+
 function showIde(): void {
   if (!mainWindow) return
   if (mainWindow.isMinimized()) mainWindow.restore()
@@ -450,6 +531,7 @@ function registerShortcuts(): void {
       }
     ],
     ['CommandOrControl+Alt+M', toggleClickThrough],
+    ['CommandOrControl+Alt+R', toggleRunsMonitor],
     ['CommandOrControl+Alt+I', showIde],
     ['CommandOrControl+Alt+Shift+Q', () => app.quit()]
   ]
@@ -787,6 +869,10 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.windowShowOverlay, () => {
     showOverlay()
+  })
+
+  ipcMain.handle(IPC.windowShowRuns, () => {
+    showRunsMonitor()
   })
 
   ipcMain.handle(IPC.appVersion, () => app.getVersion())
