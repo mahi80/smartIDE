@@ -1,7 +1,7 @@
 import { app, safeStorage } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { Provider, SettingsStatus } from '../shared/types'
+import type { Provider, RuntimeKind, SettingsStatus } from '../shared/types'
 
 const DEFAULT_MODEL = 'claude-sonnet-5-5'
 const DEFAULT_QODER_MODEL = 'Auto'
@@ -13,9 +13,12 @@ interface StoredSettings {
   groqKeyEnc?: string
   githubTokenEnc?: string
   gitlabTokenEnc?: string
+  pgUrlEnc?: string
   provider?: Provider
   model?: string
   qoderModel?: string
+  runtime?: RuntimeKind
+  wslDistro?: string
 }
 
 function settingsPath(): string {
@@ -73,6 +76,20 @@ export function resolveQoderModel(): string {
   )
 }
 
+export function resolveRuntime(): RuntimeKind {
+  if (process.platform !== 'win32') return 'host'
+  const fromEnv = process.env.SMARTIDE_RUNTIME?.trim().toLowerCase()
+  if (fromEnv === 'wsl') return 'wsl'
+  if (fromEnv === 'host') return 'host'
+  return readSettings().runtime === 'wsl' ? 'wsl' : 'host'
+}
+
+export function resolveWslDistro(): string {
+  return (
+    process.env.SMARTIDE_WSL_DISTRO?.trim() || readSettings().wslDistro?.trim() || 'Ubuntu'
+  )
+}
+
 export function resolveGroqKey(): string | null {
   const fromEnv = process.env.GROQ_API_KEY?.trim()
   if (fromEnv) return fromEnv
@@ -126,6 +143,37 @@ export function resolveGitlabToken(): string | null {
   return resolveGitToken(['GITLAB_TOKEN', 'GL_TOKEN'], readSettings().gitlabTokenEnc)
 }
 
+export function resolvePgUrl(): string | null {
+  const fromEnv = process.env.SMARTIDE_PG_URL?.trim()
+  if (fromEnv) return fromEnv
+  const encrypted = readSettings().pgUrlEnc
+  if (!encrypted) return null
+  try {
+    return safeStorage.decryptString(Buffer.from(encrypted, 'base64'))
+  } catch {
+    return null
+  }
+}
+
+export function savePgUrl(url: string): SettingsStatus {
+  const trimmed = url.trim()
+  const settings = readSettings()
+  if (!trimmed) {
+    delete settings.pgUrlEnc
+    writeSettings(settings)
+    return getSettingsStatus()
+  }
+  if (!/^postgres(ql)?:\/\//i.test(trimmed)) {
+    throw new Error('Use a postgres:// or postgresql:// connection URL.')
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Encrypted credential storage is unavailable on this system.')
+  }
+  settings.pgUrlEnc = safeStorage.encryptString(trimmed).toString('base64')
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
 function saveGitToken(field: 'githubTokenEnc' | 'gitlabTokenEnc', key: string): SettingsStatus {
   const trimmed = key.trim()
   if (trimmed.length < 10) {
@@ -159,6 +207,8 @@ export function getSettingsStatus(): SettingsStatus {
   const openRouterStored = Boolean(readSettings().openRouterKeyEnc)
   const githubStored = Boolean(readSettings().githubTokenEnc)
   const gitlabStored = Boolean(readSettings().gitlabTokenEnc)
+  const pgEnv = Boolean(process.env.SMARTIDE_PG_URL?.trim())
+  const pgStored = Boolean(readSettings().pgUrlEnc)
   return {
     hasKey: hasEnv || hasStored,
     keySource: hasEnv ? 'env' : hasStored ? 'stored' : 'none',
@@ -168,8 +218,22 @@ export function getSettingsStatus(): SettingsStatus {
     groqKeySource: groqEnv ? 'env' : groqStored ? 'stored' : 'none',
     openRouterKeySource: openRouterEnv ? 'env' : openRouterStored ? 'stored' : 'none',
     githubTokenSource: hasGithubEnv ? 'env' : githubStored ? 'stored' : 'none',
-    gitlabTokenSource: hasGitlabEnv ? 'env' : gitlabStored ? 'stored' : 'none'
+    gitlabTokenSource: hasGitlabEnv ? 'env' : gitlabStored ? 'stored' : 'none',
+    pgUrlSource: pgEnv ? 'env' : pgStored ? 'stored' : 'none',
+    runtime: resolveRuntime(),
+    wslDistro: resolveWslDistro()
   }
+}
+
+export function saveRuntime(runtime: RuntimeKind, distro: string): SettingsStatus {
+  const settings = readSettings()
+  if (runtime === 'wsl') settings.runtime = 'wsl'
+  else delete settings.runtime
+  const trimmed = distro.trim()
+  if (trimmed) settings.wslDistro = trimmed
+  else delete settings.wslDistro
+  writeSettings(settings)
+  return getSettingsStatus()
 }
 
 export function saveApiKey(key: string): SettingsStatus {

@@ -1,0 +1,379 @@
+import { randomBytes } from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
+import { basename, join, resolve, sep } from 'node:path'
+import { app } from 'electron'
+import { IPC } from '../shared/ipc'
+import type {
+  ChatApprovalRequest,
+  ChatContext,
+  ChatToolEvent,
+  RunCreateRequest,
+  RunDiff,
+  RunEvent,
+  RunInfo,
+  RunStatus
+} from '../shared/types'
+import {
+  gitAddWorktree,
+  gitDeleteBranch,
+  gitHasCommits,
+  gitIsRepo,
+  gitMergeInto,
+  gitRemoveWorktree,
+  gitResolveRef,
+  gitWorktreeChanges
+} from './git'
+import { IdeChatAgent, type ChatSink } from './ideChat'
+import { logError, logLine } from './log'
+import { runBranchName, runTitle, truncateText } from './runCore'
+
+const MAX_CONCURRENT = 2
+const MAX_RUNS = 30
+const MAX_OUTPUT = 200_000
+const DIFF_CAP = 200_000
+
+export const RUN_DIRECTIVE = `Mode for this request: autonomous coding run inside an isolated Git worktree.
+- Work only inside this worktree. Inspect the code before editing. After editing, run the relevant tests, build or typecheck with run_command and fix failures until they pass or you need my approval.
+- Commands need my approval; keep them focused and say briefly what each one verifies.
+- Do not ask questions or wait for clarification. Make reasonable assumptions and state them at the end.
+- Finish with a short summary: files changed, commands or tests run and their results, and anything still open.`
+
+export type RunSend = (channel: string, ...args: unknown[]) => void
+
+interface RunRecord {
+  info: RunInfo
+  agent: IdeChatAgent | null
+  finished: boolean
+  output: string
+  directive: string | null
+}
+
+function assertOwnWorktree(dir: string): void {
+  const base = resolve(app.getPath('userData'), 'runs')
+  const target = resolve(dir)
+  if (target !== base && !target.startsWith(`${base}${sep}`)) {
+    throw new Error('Only SmartIDE run worktrees can be resumed.')
+  }
+}
+
+export class RunManager {
+  private readonly records = new Map<string, RunRecord>()
+  private readonly listeners = new Set<(run: RunInfo) => void>()
+  private queue: string[] = []
+  private creation: Promise<unknown> = Promise.resolve()
+
+  constructor(private readonly send: RunSend) {}
+
+  subscribe(listener: (run: RunInfo) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  info(id: string): RunInfo | null {
+    const record = this.records.get(id)
+    return record ? this.snapshot(record) : null
+  }
+
+  list(): RunInfo[] {
+    return [...this.records.values()]
+      .map((record) => this.snapshot(record))
+      .sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  async create(request: RunCreateRequest): Promise<RunInfo> {
+    const task = String(request?.task ?? '').replace(/\r\n/g, '\n').trim()
+    const root = String(request?.root ?? '').trim()
+    if (task.length < 4) throw new Error('Describe the task first.')
+    if (task.length > 20_000) throw new Error('Keep the task under 20,000 characters.')
+    if (!root) throw new Error('Choose a project folder.')
+    if (this.records.size >= MAX_RUNS) throw new Error('Too many runs. Dismiss finished runs first.')
+    if (!(await gitIsRepo(root))) {
+      throw new Error('Runs need a Git repository so each one gets an isolated worktree.')
+    }
+    if (!(await gitHasCommits(root))) {
+      throw new Error('Make an initial commit first; runs branch from HEAD.')
+    }
+
+    const id = `r${Date.now().toString(36)}${randomBytes(3).toString('hex')}`
+    const reviveDir = typeof request?.worktree === 'string' ? request.worktree.trim() : ''
+    let worktree: string
+    let branch: string | null
+    let baseSha: string | null = null
+    if (reviveDir) {
+      assertOwnWorktree(reviveDir)
+      if (!existsSync(reviveDir) || !statSync(reviveDir).isDirectory()) {
+        throw new Error('The checkpointed worktree is missing on disk.')
+      }
+      worktree = reviveDir
+      branch = String(request?.branch ?? '').trim() || null
+      baseSha =
+        String(request?.baseSha ?? '').trim() || (await gitResolveRef(worktree, 'HEAD').catch(() => null))
+    } else {
+      branch = runBranchName(id)
+      worktree = join(app.getPath('userData'), 'runs', id, basename(root) || 'repo')
+      await mkdir(join(app.getPath('userData'), 'runs', id), { recursive: true })
+      const base = String(request?.base ?? '').trim() || 'HEAD'
+      const extra = Array.isArray(request?.merge)
+        ? request.merge
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .map((item) => item.trim())
+            .slice(0, 8)
+        : []
+      await this.serialize(async () => {
+        await gitAddWorktree(root, worktree, branch as string, base)
+        for (const target of extra) await gitMergeInto(worktree, target)
+      }).catch((error) => {
+        throw new Error(`Could not create the isolated worktree: ${messageOf(error)}`)
+      })
+      baseSha = await gitResolveRef(worktree, 'HEAD').catch(() => null)
+    }
+
+    const requestedTitle = String(request?.title ?? '').trim()
+    const info: RunInfo = {
+      id,
+      title: requestedTitle ? runTitle(requestedTitle) : runTitle(task),
+      task,
+      root,
+      worktree,
+      branch,
+      status: 'queued',
+      createdAt: Date.now(),
+      startedAt: null,
+      finishedAt: null,
+      error: null,
+      changedFiles: [],
+      summary: null,
+      baseSha,
+      planId: String(request?.planId ?? '').trim() || null,
+      stepId: String(request?.stepId ?? '').trim() || null
+    }
+    const record: RunRecord = {
+      info,
+      agent: null,
+      finished: false,
+      output: '',
+      directive: typeof request?.directive === 'string' ? request.directive.slice(0, 20_000) : null
+    }
+    this.records.set(id, record)
+    this.queue.push(id)
+    logLine('runs', `created ${id} root=${root} branch=${branch ?? '-'} revive=${Boolean(reviveDir)}`)
+    this.emit({ type: 'status', run: this.snapshot(record) })
+    this.pump()
+    return this.snapshot(record)
+  }
+
+  cancel(id: string): void {
+    const record = this.records.get(id)
+    if (!record || record.finished) return
+    if (record.info.status === 'queued') {
+      record.finished = true
+      record.info.status = 'cancelled'
+      record.info.finishedAt = Date.now()
+      this.queue = this.queue.filter((queued) => queued !== id)
+      this.emit({ type: 'status', run: this.snapshot(record) })
+      this.emit({ type: 'done', run: this.snapshot(record) })
+      this.pump()
+      return
+    }
+    record.agent?.cancel()
+  }
+
+  approve(id: string, approvalId: string, allow: boolean): void {
+    const record = this.records.get(id)
+    if (!record || record.finished) return
+    record.info.status = 'running'
+    this.emit({ type: 'status', run: this.snapshot(record) })
+    record.agent?.approve(approvalId, allow)
+  }
+
+  async diff(id: string): Promise<RunDiff> {
+    const record = this.records.get(id)
+    const worktree = record?.info.worktree
+    if (!worktree) {
+      return { files: [], diff: '', truncated: false, error: 'This run has no worktree.' }
+    }
+    try {
+      const changes = await gitWorktreeChanges(worktree, record.info.baseSha)
+      const cut = truncateText(changes.diff, DIFF_CAP)
+      return { files: changes.files, diff: cut.text, truncated: cut.truncated }
+    } catch (error) {
+      return { files: [], diff: '', truncated: false, error: messageOf(error) }
+    }
+  }
+
+  async discard(id: string): Promise<void> {
+    const record = this.records.get(id)
+    if (!record) return
+    if (!record.finished) throw new Error('Stop the run before discarding it.')
+    if (record.info.planId) {
+      throw new Error('This run belongs to a plan. Dismiss the plan instead of its steps.')
+    }
+    const { root, worktree, branch } = record.info
+    if (worktree) {
+      await gitRemoveWorktree(root, worktree).catch((error) => {
+        throw new Error(`Could not remove the worktree: ${messageOf(error)}`)
+      })
+    }
+    if (branch) await gitDeleteBranch(root, branch)
+    this.records.delete(id)
+    logLine('runs', `discarded ${id}`)
+    this.emit({ type: 'removed', runId: id })
+  }
+
+  remove(id: string): void {
+    const record = this.records.get(id)
+    if (!record) return
+    if (!record.finished) throw new Error('Stop the run before dismissing it.')
+    this.records.delete(id)
+    this.emit({ type: 'removed', runId: id })
+  }
+
+  dispose(): void {
+    for (const record of this.records.values()) {
+      if (!record.finished) record.agent?.cancel()
+    }
+  }
+
+  private start(record: RunRecord): void {
+    const worktree = record.info.worktree
+    if (!worktree) {
+      void this.finish(record, 'failed', 'The run has no worktree.')
+      return
+    }
+    record.info.status = 'running'
+    record.info.startedAt = Date.now()
+    this.emit({ type: 'status', run: this.snapshot(record) })
+
+    const agent = new IdeChatAgent(this.send)
+    record.agent = agent
+    const context: ChatContext = {
+      roots: [worktree],
+      activePath: null,
+      activeName: null,
+      dirty: false,
+      snapshot: null,
+      directive: record.directive ?? RUN_DIRECTIVE
+    }
+    const sink: ChatSink = (channel, ...args) => this.onAgentEvent(record, channel, args)
+    void agent.sendMessage(record.info.task, context, sink).catch((error) => {
+      void this.finish(record, 'failed', messageOf(error))
+    })
+  }
+
+  private onAgentEvent(record: RunRecord, channel: string, args: unknown[]): void {
+    if (record.finished) return
+    switch (channel) {
+      case IPC.chatDelta: {
+        const text = String(args[0] ?? '')
+        if (!text) return
+        record.output = (record.output + text).slice(-MAX_OUTPUT)
+        this.markRunning(record)
+        this.emit({ type: 'delta', runId: record.info.id, text })
+        return
+      }
+      case IPC.chatTool:
+        this.markRunning(record)
+        this.emit({ type: 'tool', runId: record.info.id, event: args[0] as ChatToolEvent })
+        return
+      case IPC.chatApproval:
+        record.info.status = 'waiting'
+        this.emit({
+          type: 'approval',
+          runId: record.info.id,
+          request: args[0] as ChatApprovalRequest
+        })
+        this.emit({ type: 'status', run: this.snapshot(record) })
+        return
+      case IPC.chatDone: {
+        const aborted = Boolean((args[0] as { aborted?: boolean } | undefined)?.aborted)
+        void this.finish(record, aborted ? 'cancelled' : 'done')
+        return
+      }
+      case IPC.chatError:
+        void this.finish(record, 'failed', String(args[0] ?? 'The run failed.'))
+        return
+      default:
+        return
+    }
+  }
+
+  private markRunning(record: RunRecord): void {
+    if (record.info.status !== 'waiting') return
+    record.info.status = 'running'
+    this.emit({ type: 'status', run: this.snapshot(record) })
+  }
+
+  private async finish(record: RunRecord, status: RunStatus, error?: string): Promise<void> {
+    if (record.finished) return
+    record.finished = true
+    record.agent = null
+    record.info.status = status
+    record.info.finishedAt = Date.now()
+    if (error) record.info.error = error
+    record.info.summary = record.output.trim().slice(-4_000) || null
+    const worktree = record.info.worktree
+    if (worktree) {
+      try {
+        const changes = await gitWorktreeChanges(worktree, record.info.baseSha)
+        record.info.changedFiles = changes.files
+      } catch (failure) {
+        logError('runs', failure)
+      }
+    }
+    logLine(
+      'runs',
+      `finished ${record.info.id} status=${status} files=${record.info.changedFiles.length}`
+    )
+    this.emit({ type: 'status', run: this.snapshot(record) })
+    this.emit({ type: 'done', run: this.snapshot(record) })
+    this.queue = this.queue.filter((queued) => queued !== record.info.id)
+    this.pump()
+  }
+
+  private runningCount(): number {
+    let count = 0
+    for (const record of this.records.values()) {
+      if (record.info.status === 'running' || record.info.status === 'waiting') count += 1
+    }
+    return count
+  }
+
+  private pump(): void {
+    while (this.runningCount() < MAX_CONCURRENT && this.queue.length) {
+      const id = this.queue.shift()
+      if (!id) break
+      const record = this.records.get(id)
+      if (!record || record.finished) continue
+      this.start(record)
+    }
+  }
+
+  private serialize<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.creation.then(work, work)
+    this.creation = next.catch(() => undefined)
+    return next
+  }
+
+  private snapshot(record: RunRecord): RunInfo {
+    return { ...record.info, changedFiles: [...record.info.changedFiles] }
+  }
+
+  private emit(event: RunEvent): void {
+    this.send(IPC.runsEvent, event)
+    if (event.type !== 'status') return
+    for (const listener of this.listeners) {
+      try {
+        listener({ ...event.run, changedFiles: [...event.run.changedFiles] })
+      } catch (error) {
+        logError('runs', error)
+      }
+    }
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}

@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import type {
   CollabState,
   EditorSnapshot,
+  HighlightTarget,
   LicenseStatus,
   Mode,
   ProjectEntry,
@@ -17,6 +18,7 @@ import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 import { GitPanel } from './GitPanel'
 import { LicenseCard, LicenseDialog } from './LicenseCard'
 import { MOD } from './platform'
+import { RunsPanel } from './RunsPanel'
 import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
 
 function cleanError(error: unknown): string {
@@ -40,6 +42,9 @@ export function IdeApp(): ReactElement {
   const [cloneOpen, setCloneOpen] = useState(false)
   const [gitOpen, setGitOpen] = useState<string | null>(null)
   const [chatOpen, setChatOpen] = useState(true)
+  const [runsOpen, setRunsOpen] = useState(false)
+  const [runsExpanded, setRunsExpanded] = useState(false)
+  const [activeRuns, setActiveRuns] = useState(0)
   const [collabOpen, setCollabOpen] = useState(false)
   const [collab, setCollab] = useState<CollabState>({ role: 'none' })
   const collabRoleRef = useRef<CollabState['role']>('none')
@@ -50,6 +55,11 @@ export function IdeApp(): ReactElement {
   const [license, setLicense] = useState<LicenseStatus | null>(null)
   const [licenseOpen, setLicenseOpen] = useState(false)
   const [update, setUpdate] = useState<UpdateStatus | null>(null)
+  const [highlight, setHighlight] = useState<HighlightTarget | null>(null)
+
+  useEffect(() => {
+    return window.smartide.onIdeHighlight((target) => setHighlight({ ...target }))
+  }, [])
 
   useEffect(() => {
     void window.smartide
@@ -90,6 +100,13 @@ export function IdeApp(): ReactElement {
       off()
     }
   }, [])
+
+  useEffect(() => {
+    if (isGuest) return
+    return window.smartide.plans.onEvent((event) => {
+      if (event.type === 'plan' && event.plan.status === 'draft') setRunsOpen(true)
+    })
+  }, [isGuest])
 
   useEffect(() => {
     saveLayoutNumber('smartide.layout.side', sideWidth)
@@ -348,7 +365,11 @@ export function IdeApp(): ReactElement {
     setNotice(
       askMode === 'explain' && read.selected
         ? 'Explaining the highlighted code.'
-        : 'Sent to the assistant.'
+        : askMode === 'solve'
+          ? 'Highlighting the relevant code and explaining that portion.'
+          : askMode === 'plan'
+            ? 'Planning from the editor content.'
+            : 'Sent to the assistant.'
     )
     void window.smartide.ideQuery(read.text, askMode, read.selected)
   }
@@ -469,6 +490,18 @@ export function IdeApp(): ReactElement {
           >
             Chat
           </button>
+          {!isGuest && (
+            <button
+              className={runsOpen ? 'on' : undefined}
+              onClick={() => {
+                setRunsOpen((value) => !value)
+                if (runsOpen) setRunsExpanded(false)
+              }}
+              title="Background agent runs in isolated Git worktrees"
+            >
+              {activeRuns > 0 ? `Runs ${activeRuns}` : 'Runs'}
+            </button>
+          )}
           <button onClick={() => void window.smartide.restartPython()} title="Restart the Python kernel">
             Restart Kernel
           </button>
@@ -628,7 +661,21 @@ export function IdeApp(): ReactElement {
             readCodeRef={readCodeRef}
             contextRef={contextRef}
             replaceRef={replaceRef}
+            highlight={highlight}
           />
+          {!isGuest && (
+            <RunsPanel
+              open={runsOpen}
+              expanded={runsExpanded}
+              projects={projects}
+              onToggleExpand={() => setRunsExpanded((value) => !value)}
+              onClose={() => {
+                setRunsOpen(false)
+                setRunsExpanded(false)
+              }}
+              onActiveCount={setActiveRuns}
+            />
+          )}
         </main>
 
         {chatOpen && <SplitGrip axis="x" onDelta={resizeChat} label="Resize the assistant" />}

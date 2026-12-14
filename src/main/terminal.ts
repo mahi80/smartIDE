@@ -3,9 +3,18 @@ import { homedir } from 'node:os'
 import { spawn, type IPty } from 'node-pty'
 import type { TerminalExit, TerminalSessionInfo } from '../shared/types'
 import { logError, logLine } from './log'
+import { resolveRuntime, resolveWslDistro } from './settings'
+import { toWslPath } from './wslCore'
+import { WSL_EXE } from './wsl'
 
 interface Session {
   pty: IPty
+}
+
+interface ShellSpec {
+  file: string
+  args: string[]
+  label: string
 }
 
 const sessions = new Map<string, Session>()
@@ -27,23 +36,37 @@ function defaultShell(): string {
   return process.env.SHELL || '/bin/zsh'
 }
 
+function shellSpec(dir: string): ShellSpec {
+  if (process.platform === 'win32' && resolveRuntime() === 'wsl') {
+    const distro = resolveWslDistro()
+    const wslDir = toWslPath(dir)
+    return {
+      file: WSL_EXE,
+      args: ['-d', distro, ...(wslDir ? ['--cd', wslDir] : [])],
+      label: `wsl:${distro}`
+    }
+  }
+  const shell = defaultShell()
+  return { file: shell, args: [], label: shell }
+}
+
 export function startTerminal(
   cwd: unknown,
   emitData: (id: string, data: string) => void,
   emitExit: (id: string, exit: TerminalExit) => void
 ): TerminalSessionInfo {
   const id = `term-${++counter}`
-  const shell = defaultShell()
   const dir = resolveCwd(cwd)
-  const pty = spawn(shell, [], {
+  const spec = shellSpec(dir)
+  const pty = spawn(spec.file, spec.args, {
     name: 'xterm-256color',
     cols: 80,
     rows: 24,
     cwd: dir,
-    env: { ...process.env, TERM: 'xterm-256color' }
+    env: { ...process.env, TERM: 'xterm-256color', WSL_UTF8: '1' }
   })
   sessions.set(id, { pty })
-  logLine('terminal', `start ${id} pid=${pty.pid} cwd=${dir}`)
+  logLine('terminal', `start ${id} pid=${pty.pid} shell=${spec.label} cwd=${dir}`)
   pty.onData((data) => emitData(id, data))
   pty.onExit(({ exitCode, signal }) => {
     sessions.delete(id)

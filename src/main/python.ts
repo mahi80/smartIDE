@@ -5,6 +5,9 @@ import { createInterface, type Interface } from 'node:readline'
 import { app } from 'electron'
 import type { PythonResult } from '../shared/types'
 import { resolvePython } from './pythonPath'
+import { resolveRuntime, resolveWslDistro } from './settings'
+import { ensureWslPython, wslExecArgs, WSL_EXE } from './wsl'
+import { shellQuote, toWslPath } from './wslCore'
 
 const TIMEOUT_MS = 60_000
 const PIP_TIMEOUT_MS = 300_000
@@ -97,59 +100,104 @@ export class PythonKernel {
   }
 
   private startProcess(): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const python = resolvePython()
+    return this.launchSpec().then(
+      (spec) =>
+        new Promise<void>((resolve, reject) => {
+          const proc = spawn(spec.file, spec.args, {
+            cwd: app.getPath('home'),
+            windowsHide: true,
+            env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+            stdio: ['pipe', 'pipe', 'pipe']
+          })
+          this.proc = proc
+          this.lastError = ''
+          let settled = false
 
-      const proc = spawn(python, ['-u', runnerPath()], {
-        cwd: app.getPath('home'),
-        windowsHide: true,
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
-        stdio: ['pipe', 'pipe', 'pipe']
-      })
-      this.proc = proc
-      this.lastError = ''
-      let settled = false
+          proc.stdout?.setEncoding('utf8')
+          proc.stderr?.setEncoding('utf8')
+          proc.stderr?.on('data', (chunk: string) => {
+            this.lastError = chunk
+          })
 
-      proc.stdout?.setEncoding('utf8')
-      proc.stderr?.setEncoding('utf8')
-      proc.stderr?.on('data', (chunk: string) => {
-        this.lastError = chunk
-      })
+          const reader = createInterface({ input: proc.stdout! })
+          this.rl = reader
+          reader.on('line', (line) => this.handleLine(line))
 
-      const reader = createInterface({ input: proc.stdout! })
-      this.rl = reader
-      reader.on('line', (line) => this.handleLine(line))
+          proc.once('spawn', () => {
+            settled = true
+            resolve()
+          })
 
-      proc.once('spawn', () => {
-        settled = true
-        resolve()
-      })
+          proc.on('error', (error) => {
+            this.lastError = error.message
+            if (!settled) {
+              settled = true
+              reject(
+                new Error(
+                  `Could not start Python with "${spec.label}": ${error.message}. ${spec.hint}`
+                )
+              )
+            }
+            if (this.proc === proc) this.proc = null
+            this.failAll(`Python failed: ${error.message}`)
+          })
 
-      proc.on('error', (error) => {
-        this.lastError = error.message
-        if (!settled) {
-          settled = true
-          reject(
-            new Error(
-              `Could not start Python with "${python}": ${error.message}. Set SMARTIDE_PYTHON to your interpreter path.`
+          proc.on('exit', (code) => {
+            if (this.proc === proc) this.proc = null
+            this.rl = null
+            const detail = this.lastError.trim()
+            this.failAll(
+              detail
+                ? `Python kernel exited (${code ?? 'unknown'}): ${detail}`
+                : `Python kernel exited (${code ?? 'unknown'}).`
             )
-          )
-        }
-        if (this.proc === proc) this.proc = null
-        this.failAll(`Python failed: ${error.message}`)
-      })
+          })
+        })
+    )
+  }
 
-      proc.on('exit', (code) => {
-        if (this.proc === proc) this.proc = null
-        this.rl = null
-        const detail = this.lastError.trim()
-        this.failAll(
-          detail
-            ? `Python kernel exited (${code ?? 'unknown'}): ${detail}`
-            : `Python kernel exited (${code ?? 'unknown'}).`
+  private async launchSpec(): Promise<{
+    file: string
+    args: string[]
+    label: string
+    hint: string
+  }> {
+    if (process.platform === 'win32' && resolveRuntime() === 'wsl') {
+      const distro = resolveWslDistro()
+      const runner = toWslPath(runnerPath())
+      if (!runner) {
+        throw new Error(
+          'The SmartIDE install folder is on a network path that WSL cannot reach. Install SmartIDE on a local drive or switch the runtime to Local Windows.'
         )
-      })
-    })
+      }
+      let python: string
+      try {
+        python = await ensureWslPython(distro)
+      } catch (error) {
+        throw new Error(
+          `WSL Python is not ready in ${distro}: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        )
+      }
+      return {
+        file: WSL_EXE,
+        args: wslExecArgs(distro, [
+          'bash',
+          '-c',
+          `exec ${shellQuote(python)} -u ${shellQuote(runner)}`
+        ]),
+        label: `wsl:${distro}`,
+        hint: 'Check that WSL and the distro are installed (wsl --install -d Ubuntu), then retry.'
+      }
+    }
+    const python = resolvePython()
+    return {
+      file: python,
+      args: ['-u', runnerPath()],
+      label: python,
+      hint: 'Set SMARTIDE_PYTHON to your interpreter path.'
+    }
   }
 
   private handleLine(line: string): void {

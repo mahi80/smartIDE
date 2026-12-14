@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { MutableRefObject, ReactElement } from 'react'
 import { basicSetup } from 'codemirror'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
-import { EditorView, keymap, placeholder } from '@codemirror/view'
+import { Decoration, EditorView, keymap, placeholder } from '@codemirror/view'
+import type { DecorationSet } from '@codemirror/view'
 import {
   completeFromList,
   snippetCompletion,
@@ -18,7 +19,7 @@ import { markdown } from '@codemirror/lang-markdown'
 import { sql } from '@codemirror/lang-sql'
 import { yaml } from '@codemirror/lang-yaml'
 import { oneDark } from '@codemirror/theme-one-dark'
-import type { EditorSnapshot, PythonResult } from '../../shared/types'
+import type { EditorSnapshot, HighlightTarget, PythonResult } from '../../shared/types'
 import { aiCompletion } from './aiComplete'
 import { CsvTable } from './DataViews'
 import { MarkdownLite } from './MarkdownLite'
@@ -48,6 +49,7 @@ interface EditorPaneProps {
   load: EditorLoad | null
   workspace?: string | null
   remoteGuest?: boolean
+  highlight?: HighlightTarget | null
   onStateChange?: (state: EditorStateInfo) => void
   readCodeRef?: MutableRefObject<(() => EditorRead) | null>
   contextRef?: MutableRefObject<(() => EditorSnapshot | null) | null>
@@ -113,6 +115,26 @@ const smartCompletion = [
 ]
 
 const languageSlot = new Compartment()
+
+const setAiHighlight = StateEffect.define<{ from: number; to: number } | null>()
+
+const aiHighlightField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    for (const effect of transaction.effects) {
+      if (!effect.is(setAiHighlight)) continue
+      if (!effect.value) return Decoration.none
+      return Decoration.set([
+        Decoration.mark({ class: 'cm-ai-highlight' }).range(
+          effect.value.from,
+          effect.value.to
+        )
+      ])
+    }
+    return value.map(transaction.changes)
+  },
+  provide: (field) => EditorView.decorations.from(field)
+})
 
 function isMarkdown(name: string): boolean {
   return /\.(md|markdown|mdx)$/i.test(name)
@@ -197,6 +219,11 @@ const theme = EditorView.theme(
     '.cm-activeLineGutter': { backgroundColor: 'rgba(255, 255, 255, 0.05)' },
     '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
       backgroundColor: 'rgba(95, 124, 247, 0.3)'
+    },
+    '.cm-ai-highlight': {
+      backgroundColor: 'rgba(255, 196, 0, 0.2)',
+      borderRadius: '2px',
+      boxShadow: 'inset 0 0 0 1px rgba(255, 196, 0, 0.45)'
     }
   },
   { dark: true }
@@ -211,6 +238,7 @@ export function EditorPane({
   load,
   workspace = null,
   remoteGuest = false,
+  highlight = null,
   onStateChange,
   readCodeRef,
   contextRef,
@@ -244,6 +272,13 @@ export function EditorPane({
   const [running, setRunning] = useState(false)
   const [dockPct, setDockPct] = useState(() => loadLayoutNumber('smartide.layout.dock', 42))
   const [outputPct, setOutputPct] = useState(() => loadLayoutNumber('smartide.layout.output', 42))
+  const [dockOpen, setDockOpen] = useState(() => {
+    try {
+      return window.localStorage.getItem('smartide.layout.dockOpen') !== '0'
+    } catch {
+      return true
+    }
+  })
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? tabs[0]
 
@@ -254,6 +289,14 @@ export function EditorPane({
   useEffect(() => {
     saveLayoutNumber('smartide.layout.output', outputPct)
   }, [outputPct])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('smartide.layout.dockOpen', dockOpen ? '1' : '0')
+    } catch {
+      /* storage unavailable */
+    }
+  }, [dockOpen])
 
   const resizeDock = (delta: number): void => {
     const height = paneRef.current?.clientHeight ?? 0
@@ -379,6 +422,7 @@ export function EditorPane({
         basicSetup,
         languageSlot.of(languageFor(tab.name)),
         aiCompletion(),
+        aiHighlightField,
         oneDark,
         theme,
         placeholder(placeholderFor(tab.name)),
@@ -493,6 +537,27 @@ export function EditorPane({
     // The editor view is created once; tabs are swapped through setState.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view || !highlight) return
+    const tab = tabsRef.current.find((entry) => entry.id === activeIdRef.current)
+    if (highlight.path && tab?.path && highlight.path !== tab.path) return
+    const doc = view.state.doc
+    const fromLine = Math.max(1, Math.min(doc.lines, Math.trunc(highlight.fromLine)))
+    const toLine = Math.max(fromLine, Math.min(doc.lines, Math.trunc(highlight.toLine)))
+    const from = doc.line(fromLine).from
+    const to = doc.line(toLine).to
+    view.dispatch({
+      effects: [
+        setAiHighlight.of({ from, to }),
+        EditorView.scrollIntoView(from, { y: 'center' })
+      ]
+    })
+    flash(`S · highlighted lines ${fromLine}–${toLine}`)
+    // flash only sets a transient status note.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlight])
 
   useEffect(() => {
     if (!activeTab) return
@@ -660,6 +725,7 @@ export function EditorPane({
     }
     runningRef.current = true
     setRunning(true)
+    setDockOpen(true)
     try {
       setOutput(await window.smartide.runPython(code))
     } catch (error) {
@@ -729,6 +795,7 @@ export function EditorPane({
   }
 
   const focusTerminal = (): void => {
+    setDockOpen(true)
     setTermFocus((value) => value + 1)
   }
 
@@ -747,11 +814,13 @@ export function EditorPane({
     try {
       const status = await window.smartide.dockerStatus()
       if (!status.installed) {
-        flash('Docker Desktop is not installed. The installer can add it, or install it from docker.com.')
+        flash(
+          'Docker was not found. With the Local Windows runtime install Docker Desktop; with the WSL runtime install Docker in the distro or enable its Docker Desktop WSL integration.'
+        )
         return
       }
       if (!status.running) {
-        flash('Docker Desktop is installed but the engine is not running — start it, then retry.')
+        flash('Docker is installed but the engine is not running — start it, then retry.')
         return
       }
     } catch {
@@ -919,68 +988,91 @@ export function EditorPane({
         )}
       </div>
 
-      <SplitGrip axis="y" onDelta={resizeDock} label="Resize the output and terminal dock" />
+      {dockOpen ? (
+        <>
+          <SplitGrip axis="y" onDelta={resizeDock} label="Resize the output and terminal dock" />
 
-      <div className="editor-output" ref={dockRef} style={{ flexBasis: `${dockPct}%` }}>
-        <div className="dock-section dock-output" style={{ flexBasis: `${outputPct}%` }}>
-          <div className="editor-output-head">
-            <span>Output</span>
-            <div className="output-actions">
-              <button onClick={() => setOutput(null)} disabled={running}>
-                Clear
-              </button>
+          <div className="editor-output" ref={dockRef} style={{ flexBasis: `${dockPct}%` }}>
+            <div className="dock-section dock-output" style={{ flexBasis: `${outputPct}%` }}>
+              <div className="editor-output-head">
+                <span>Output</span>
+                <div className="output-actions">
+                  <button onClick={() => setOutput(null)} disabled={running}>
+                    Clear
+                  </button>
+                  <button
+                    onClick={() => setDockOpen(false)}
+                    title="Hide the output and terminal panel"
+                  >
+                    Hide
+                  </button>
+                </div>
+              </div>
+              <div className="editor-output-body">
+                {running && <span className="hint">Running…</span>}
+                {output?.stdout && <pre className="out">{output.stdout}</pre>}
+                {output?.stderr && <pre className="err">{output.stderr}</pre>}
+                {output?.images.map((image, index) => (
+                  <img
+                    key={index}
+                    className="plot"
+                    alt={`Plot ${index + 1}`}
+                    src={`data:image/png;base64,${image}`}
+                  />
+                ))}
+                {!running &&
+                  output &&
+                  !output.stdout &&
+                  !output.stderr &&
+                  output.images.length === 0 && <span className="hint">No output.</span>}
+              </div>
+            </div>
+            <SplitGrip axis="x" onDelta={resizeOutput} label="Resize the output and terminal split" />
+            <div className="dock-section dock-terminal">
+              <div className="editor-output-head">
+                <span>Terminal</span>
+                <div className="output-actions">
+                  <button onClick={restartTerminal} title="Stop this shell and start a new one">
+                    Restart
+                  </button>
+                  <button
+                    onClick={() => setDockOpen(false)}
+                    title="Hide the output and terminal panel"
+                  >
+                    Hide
+                  </button>
+                </div>
+              </div>
+              {remoteGuest ? (
+                <div className="terminal-pane">
+                  <span className="hint">The terminal runs on the host during a shared session.</span>
+                </div>
+              ) : terminalCwd ? (
+                <div className="terminal-pane">
+                  <TerminalPane
+                    key={termKey}
+                    workspace={terminalCwd}
+                    active
+                    focusToken={termFocus}
+                    command={termCommand}
+                  />
+                </div>
+              ) : (
+                <div className="terminal-pane">
+                  <span className="hint">Open a folder to start a terminal.</span>
+                </div>
+              )}
             </div>
           </div>
-          <div className="editor-output-body">
-            {running && <span className="hint">Running…</span>}
-            {output?.stdout && <pre className="out">{output.stdout}</pre>}
-            {output?.stderr && <pre className="err">{output.stderr}</pre>}
-            {output?.images.map((image, index) => (
-              <img
-                key={index}
-                className="plot"
-                alt={`Plot ${index + 1}`}
-                src={`data:image/png;base64,${image}`}
-              />
-            ))}
-            {!running &&
-              output &&
-              !output.stdout &&
-              !output.stderr &&
-              output.images.length === 0 && <span className="hint">No output.</span>}
-          </div>
+        </>
+      ) : (
+        <div className="editor-dock-collapsed">
+          <span>Output · Terminal</span>
+          <button onClick={() => setDockOpen(true)} title="Show the output and terminal panel">
+            Show
+          </button>
         </div>
-        <SplitGrip axis="x" onDelta={resizeOutput} label="Resize the output and terminal split" />
-        <div className="dock-section dock-terminal">
-          <div className="editor-output-head">
-            <span>Terminal</span>
-            <div className="output-actions">
-              <button onClick={restartTerminal} title="Stop this shell and start a new one">
-                Restart
-              </button>
-            </div>
-          </div>
-          {remoteGuest ? (
-            <div className="terminal-pane">
-              <span className="hint">The terminal runs on the host during a shared session.</span>
-            </div>
-          ) : terminalCwd ? (
-            <div className="terminal-pane">
-              <TerminalPane
-                key={termKey}
-                workspace={terminalCwd}
-                active
-                focusToken={termFocus}
-                command={termCommand}
-              />
-            </div>
-          ) : (
-            <div className="terminal-pane">
-              <span className="hint">Open a folder to start a terminal.</span>
-            </div>
-          )}
-        </div>
-      </div>
+      )}
 
       <div className="editor-status">
         <span>{note ?? `Ln ${cursor}`}</span>

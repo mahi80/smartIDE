@@ -10,6 +10,7 @@ import type {
 import { gitBinary } from './binaries'
 import { createPullRequest, gitAuthEnv } from './cloud'
 import { logError } from './log'
+import { parseNameStatus } from './runCore'
 
 const execFileAsync = promisify(execFile)
 const READ_TIMEOUT_MS = 20_000
@@ -314,4 +315,78 @@ export async function gitCreatePullRequest(
     title.trim(),
     ''
   )
+}
+
+export async function gitIsRepo(root: string): Promise<boolean> {
+  try {
+    const out = await git(root, ['rev-parse', '--is-inside-work-tree'])
+    return out.trim() === 'true'
+  } catch {
+    return false
+  }
+}
+
+export async function gitHasCommits(root: string): Promise<boolean> {
+  try {
+    await git(root, ['rev-parse', '--verify', 'HEAD'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function gitAddWorktree(
+  root: string,
+  dir: string,
+  branch: string,
+  base = 'HEAD'
+): Promise<void> {
+  await git(root, ['worktree', 'add', '-b', branch, dir, base], 120_000)
+}
+
+export async function gitMergeInto(dir: string, branch: string): Promise<void> {
+  try {
+    await git(dir, ['-c', 'commit.gpgsign=false', 'merge', '--no-edit', branch], 120_000)
+  } catch (error) {
+    throw new Error(`Could not merge ${branch} into the step worktree: ${describe(error)}`)
+  }
+}
+
+export async function gitResolveRef(dir: string, ref: string): Promise<string> {
+  return (await git(dir, ['rev-parse', '--verify', '--quiet', ref], READ_TIMEOUT_MS)).trim()
+}
+
+export async function gitRemoveWorktree(root: string, dir: string): Promise<void> {
+  try {
+    await git(root, ['worktree', 'remove', '--force', dir], 120_000)
+  } catch (error) {
+    throw new Error(describe(error))
+  }
+  await git(root, ['worktree', 'prune'], READ_TIMEOUT_MS).catch(() => '')
+}
+
+export async function gitDeleteBranch(root: string, branch: string): Promise<void> {
+  await git(root, ['branch', '-D', branch], READ_TIMEOUT_MS).catch(() => '')
+}
+
+export async function gitWorktreeChanges(
+  dir: string,
+  baseSha?: string | null
+): Promise<{ files: GitChange[]; diff: string }> {
+  await git(dir, ['add', '-A', '-N'], READ_TIMEOUT_MS)
+  const base = baseSha || 'HEAD'
+  const [statusOut, diffOut] = await Promise.all([
+    git(dir, ['-c', 'core.quotepath=false', 'diff', '--name-status', base], READ_TIMEOUT_MS),
+    git(dir, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', base], READ_TIMEOUT_MS)
+  ])
+  return { files: parseNameStatus(statusOut), diff: diffOut }
+}
+
+export async function gitCommitWorktree(dir: string, message: string): Promise<boolean> {
+  await git(dir, ['add', '-A'], READ_TIMEOUT_MS)
+  const status = await git(dir, ['status', '--porcelain'], READ_TIMEOUT_MS)
+  if (!status.trim()) return false
+  // Runs are unattended: skip hooks and signing so a global user config cannot block the checkpoint.
+  await git(dir, ['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', message], 120_000)
+  return true
 }

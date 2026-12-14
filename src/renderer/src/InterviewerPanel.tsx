@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react'
-import type { TranscriptEntry } from '../../shared/types'
+import type { Mode, TranscriptEntry } from '../../shared/types'
 
 interface Props {
+  mode: Mode
+  active: boolean
   listening: boolean
   level: number
   items: TranscriptEntry[]
@@ -18,6 +20,8 @@ interface Props {
 }
 
 export function InterviewerPanel({
+  mode,
+  active,
   listening,
   level,
   items,
@@ -71,7 +75,15 @@ export function InterviewerPanel({
         <button
           className="ghost"
           onClick={onToggle}
+          disabled={mode === 'plan'}
           aria-label={listening ? 'Pause listening' : 'Start listening'}
+          title={
+            mode === 'solve'
+              ? 'S listens silently and answers coding tasks automatically'
+              : mode === 'plan'
+                ? 'Listening is off in P'
+                : undefined
+          }
         >
           {listening ? '❚❚' : '▸'}
         </button>
@@ -91,13 +103,14 @@ export function InterviewerPanel({
           <div className="interview-tools">
             <label
               className="interview-auto"
-              title="Auto-answer heard questions while Explain (E) is selected"
+              title="In E, answer every interviewer line. In S, coding tasks and code questions are answered automatically."
             >
               <input
                 type="checkbox"
                 checked={autoAnswer}
                 onChange={(event) => onAutoAnswer(event.target.checked)}
                 aria-label="Auto-answer heard questions in Explain mode"
+                disabled={!active}
               />
               <span>auto · E</span>
             </label>
@@ -125,6 +138,13 @@ export function InterviewerPanel({
             ref={linesRef}
             style={linesHeight != null ? { height: linesHeight, maxHeight: 'none' } : undefined}
           >
+            {!active && (
+              <div className="interview-inactive">
+                {mode === 'solve'
+                  ? 'S listens silently. Coding tasks and code questions are answered in chat with code, tests and an IDE highlight; the transcript stays hidden.'
+                  : 'P plans from your requirements only. Switch to E to transcribe, or S for code highlights and code + tests.'}
+              </div>
+            )}
             {visible.map((item) => (
               <div
                 key={item.id}

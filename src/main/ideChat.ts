@@ -11,10 +11,13 @@ import {
 } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { IPC } from '../shared/ipc'
+import { parseHighlightTag } from '../shared/highlightTag'
 import type {
   ChatContext,
   ChatToolEvent,
-  ChatUndoResult
+  ChatUndoResult,
+  Mode,
+  PlanInfo
 } from '../shared/types'
 import { logError } from './log'
 import { resolveApiKey, resolveModel } from './settings'
@@ -129,6 +132,39 @@ const GRAPH_PROMPT = `This project also has static analysis (Python and Java onl
 - Use repo_impact before changing or removing code, and again after edits, to get the blast radius and the tests to run.
 - The graph reads files on disk and skips the unsaved editor buffer. It is static: confirm anything surprising with read_file before editing.
 - For files in other languages keep using list_files, search_files and read_file.`
+
+const MODE_RULES: Record<Mode, string> = {
+  plan: `Mode for this request: P (end-to-end planning).
+Turn my functional and non-functional requirements into a complete plan: scope and assumptions, architecture and component responsibilities, data flow, APIs and data model, how each non-functional requirement is met (scale, latency, availability, security, observability, cost), phased milestones with acceptance criteria, key risks with mitigations, and a test/validation strategy. Explore the repo as needed. Use short bold section labels and bullets. Do not write the full implementation.`,
+  solve: `Mode for this request: S (highlight, or solve a coding task).
+Never modify files in this mode; code answers go in chat.
+If my request asks to write, implement or solve a coding exercise, give one or two one-line bullets on the approach and complexity, then a complete correct implementation in one code block, then unit tests in a second code block covering empty input, case, duplicates and edge cases.
+Otherwise, work out which portion of my active editor file answers the request, explain what that portion does in two to four one-line bullets (include any bug or risk), and end with one final line exactly like [HIGHLIGHT 12-34] using 1-based line numbers of that portion in the editor buffer. Only emit the marker when the relevant code is my active editor file; if it is another file, name the file instead and omit the marker.`,
+  explain: `Mode for this request: E (explain).
+Answer in two to four one-line bullets: what the relevant code does and any bug or risk. Treat my active editor window as the code under discussion. If I explicitly ask for a code change or a command, do it after the explanation, under the normal editing rules.`
+}
+
+const PLAN_PROMPT = `This chat can also turn a large goal into an execution plan: create_plan.
+- Use create_plan when the request spans several files or subsystems and benefits from several isolated agents working in parallel.
+- Do not use it for small fixes, questions, or single-file edits; do those directly.
+- After it returns, list the planned steps in one short bullet each and tell the user to review the plan in the Runs dock and press Run plan. Never run the plan yourself.`
+
+const PLAN_TOOL: Anthropic.Tool = {
+  name: 'create_plan',
+  description:
+    'Turn a multi-step goal into a draft execution plan: an ordered DAG of 2-8 steps on separate git worktrees. The user reviews the plan and starts it from the Runs dock. Use only for goals that span several files or subsystems.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      goal: {
+        type: 'string',
+        description:
+          'The concrete goal in one or two sentences, including anything the user already agreed on.'
+      }
+    },
+    required: ['goal']
+  }
+}
 
 const TOOLS: Anthropic.Tool[] = [
   {
@@ -331,8 +367,12 @@ export class IdeChatAgent {
   private backups: Backup[] = []
   private approvals = new Map<string, (allow: boolean) => void>()
   private chatSink: ChatSink | null = null
+  private planAllowed = false
 
-  constructor(private readonly send: (channel: string, ...args: unknown[]) => void) {}
+  constructor(
+    private readonly send: (channel: string, ...args: unknown[]) => void,
+    private readonly createPlan?: (goal: string, root: string) => Promise<PlanInfo>
+  ) {}
 
   get isBusy(): boolean {
     return this.busy
@@ -379,7 +419,12 @@ export class IdeChatAgent {
     }
   }
 
-  async sendMessage(text: string, context: ChatContext, sink?: ChatSink): Promise<void> {
+  async sendMessage(
+    text: string,
+    context: ChatContext,
+    sink?: ChatSink,
+    options?: { allowPlan?: boolean }
+  ): Promise<void> {
     const emit = sink ?? this.send
     if (this.busy) {
       emit(IPC.chatError, 'The assistant is still working. Stop it or wait for it to finish.')
@@ -411,6 +456,7 @@ export class IdeChatAgent {
 
     this.cancelRequested = false
     this.chatSink = sink ?? null
+    this.planAllowed = Boolean(this.createPlan) && options?.allowPlan !== false
     this.roots = roots
     this.graphRoots = await analyzableRoots(roots).catch(() => [])
     this.activeRoot = pickActiveRoot(roots, context.activePath)
@@ -423,8 +469,14 @@ export class IdeChatAgent {
     })
 
     const graphAvailable = this.graphRoots.length > 0
-    const systemPrompt = graphAvailable ? `${SYSTEM_PROMPT}\n\n${GRAPH_PROMPT}` : SYSTEM_PROMPT
-    const tools = graphAvailable ? ALL_TOOLS : TOOLS
+    const sections = [SYSTEM_PROMPT]
+    if (graphAvailable) sections.push(GRAPH_PROMPT)
+    if (this.planAllowed) sections.push(PLAN_PROMPT)
+    const systemPrompt = sections.join('\n\n')
+    const tools = [
+      ...(graphAvailable ? ALL_TOOLS : TOOLS),
+      ...(this.planAllowed ? [PLAN_TOOL] : [])
+    ]
     try {
       const client = new Anthropic({ apiKey })
       for (let round = 0; round < MAX_ITERATIONS; round += 1) {
@@ -471,6 +523,7 @@ export class IdeChatAgent {
       }
 
       if (this.cancelRequested) this.history = this.history.slice(0, mark)
+      if (!this.cancelRequested) this.emitHighlight(mark)
       this.trimHistory()
       this.chatEmit(IPC.chatDone, { aborted: this.cancelRequested })
     } catch (error) {
@@ -485,6 +538,7 @@ export class IdeChatAgent {
       this.activeStream = null
       this.activeCommand = null
       this.chatSink = null
+      this.planAllowed = false
       this.busy = false
       this.cancelRequested = false
       this.roots = []
@@ -496,6 +550,23 @@ export class IdeChatAgent {
 
   private chatEmit(channel: string, ...args: unknown[]): void {
     ;(this.chatSink ?? this.send)(channel, ...args)
+  }
+
+  private emitHighlight(from: number): void {
+    for (let i = this.history.length - 1; i >= from; i -= 1) {
+      const message = this.history[i]
+      if (message.role !== 'assistant') continue
+      const text =
+        typeof message.content === 'string'
+          ? message.content
+          : message.content
+              .filter((block): block is Anthropic.TextBlockParam => block.type === 'text')
+              .map((block) => block.text)
+              .join('\n')
+      const target = parseHighlightTag(text)
+      if (target) this.chatEmit(IPC.ideHighlight, target)
+      return
+    }
   }
 
   private trimHistory(): void {
@@ -561,6 +632,8 @@ export class IdeChatAgent {
         return this.toolGraphExplain(input)
       case 'repo_impact':
         return this.toolGraphImpact(input)
+      case 'create_plan':
+        return this.toolCreatePlan(input)
       default:
         return { text: `Unknown tool "${name}".`, summary: 'unknown tool', isError: true }
     }
@@ -924,6 +997,22 @@ export class IdeChatAgent {
     return graphImpact(root, input.symbols, { remove: input.remove === true, depth })
   }
 
+  private async toolCreatePlan(input: Record<string, unknown>): Promise<ToolResult> {
+    if (!this.createPlan || !this.planAllowed) {
+      throw new Error('Plans can only be drafted from the host chat.')
+    }
+    const goal = typeof input.goal === 'string' ? input.goal.trim() : ''
+    if (goal.length < 12) throw new Error('Describe the goal in one or two sentences.')
+    const root = this.activeRoot ?? this.roots[0]
+    if (!root) throw new Error('Open a project folder before creating a plan.')
+    const plan = await this.createPlan(goal, root)
+    const steps = plan.steps.map((step) => `- ${step.id}: ${step.title}`).join('\n')
+    return {
+      text: `Drafted plan "${plan.title}" (id ${plan.id}) with ${plan.steps.length} steps:\n${steps}\n\nThe plan is waiting for the user in the Runs dock. Show the steps as short bullets and tell the user to press Run plan there; do not execute it yourself.`,
+      summary: `${plan.steps.length} steps drafted`
+    }
+  }
+
   private requestApproval(id: string, command: string, cwd: string): Promise<boolean> {
     if (this.cancelRequested) return Promise.resolve(false)
     this.chatEmit(IPC.chatApproval, { id, command, cwd })
@@ -1030,9 +1119,10 @@ function buildUserMessage(prompt: string, context: ChatContext, roots: string[])
     )
   } else if (context.dirty && snapshot?.windowText.trim()) {
     parts.push(
-      `Unsaved editor buffer around the cursor:\n~~~\n${truncate(snapshot.windowText, 10_000)}\n~~~`
+      `Unsaved editor buffer around the cursor (from line ${snapshot.windowStartLine}):\n~~~\n${truncate(snapshot.windowText, 10_000)}\n~~~`
     )
   }
+  parts.push(context.directive ?? MODE_RULES[context.mode ?? 'explain'])
   parts.push(`User request:\n${prompt}`)
   return parts.join('\n\n')
 }
@@ -1064,6 +1154,8 @@ function describeTool(name: string, input: Record<string, unknown>): string {
         : []
       return `Impact ${truncate(list.join(', '), 60)}`
     }
+    case 'create_plan':
+      return `Plan ${truncate(typeof input.goal === 'string' ? input.goal : '', 60)}`
     default:
       return name
   }

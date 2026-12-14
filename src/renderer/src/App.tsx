@@ -12,6 +12,8 @@ import type {
   SttResult,
   TranscriptEntry
 } from '../../shared/types'
+import { stripHighlightTag } from '../../shared/highlightTag'
+import { isCodeQuestion, isCodingTask } from '../../shared/interviewIntent'
 import { SystemAudioListener } from './audio'
 import { highlightToHtml } from './highlight'
 import { InterviewerPanel } from './InterviewerPanel'
@@ -35,10 +37,13 @@ const MODE_LETTER: Record<Mode, string> = {
 }
 
 const MODE_TITLE: Record<Mode, string> = {
-  plan: 'Plan',
-  solve: 'Solve — selected or highlighted editor code',
-  explain: 'Explain — interviewer questions and code'
+  plan: 'Plan — end-to-end from functional and non-functional requirements',
+  solve: 'S — highlight editor code, or answer a coding task with code and tests',
+  explain: 'E — interviewer questions (auto-answered)'
 }
+
+const FILLER_LINE =
+  /^(okay|ok|mm+|hmm+|uh huh|right|yeah|yes|sure|alright|so|well|let's (start|begin)|thank you|thanks)\.?$/i
 
 let nextId = 1
 
@@ -65,7 +70,7 @@ function mergeEntries(first: TranscriptEntry[], second: TranscriptEntry[]): Tran
 export default function App(): ReactElement {
   const [items, setItems] = useState<ChatItem[]>([])
   const [input, setInput] = useState('')
-  const [mode, setMode] = useState<Mode>('solve')
+  const [mode, setMode] = useState<Mode>('explain')
   const [mirrorSel, setMirrorSel] = useState('')
   const mirrorRef = useRef<HTMLPreElement>(null)
   const [busy, setBusy] = useState(false)
@@ -92,9 +97,11 @@ export default function App(): ReactElement {
   const listenerRef = useRef<SystemAudioListener | null>(null)
   const startingRef = useRef(false)
   const autoAnswerRef = useRef(false)
-  const modeRef = useRef<Mode>('solve')
+  const modeRef = useRef<Mode>('explain')
   const busyRef = useRef(false)
   const lastLineRef = useRef<{ text: string; at: number } | null>(null)
+  const pendingCallRef = useRef<TranscriptEntry | null>(null)
+  const pendingSolveRef = useRef<string | null>(null)
 
   autoAnswerRef.current = autoAnswer
   modeRef.current = mode
@@ -254,7 +261,13 @@ export default function App(): ReactElement {
     const excerpt = mirrorSel
       ? `\n\nThe code I highlighted in the editor pane:\n\`\`\`\n${mirrorSel.slice(0, 6000)}\n\`\`\``
       : ''
-    const request = text || 'Explain the highlighted selection.'
+    const request =
+      text ||
+      (mode === 'plan'
+        ? 'Plan end to end from this editor content.'
+        : mode === 'solve'
+          ? 'Which part of this editor code is the core logic, and what does it do?'
+          : 'Explain the highlighted selection.')
     setBusy(true)
     setMirrorSel('')
     void window.smartide.prompt(`${request}${excerpt}`, text ? mode : 'explain')
@@ -280,12 +293,13 @@ export default function App(): ReactElement {
   }
 
   const answerFromCall = (item: TranscriptEntry): void => {
-    if (modeRef.current === 'solve') {
-      setListenNotice('S is for editor code. Switch to E to answer interviewer questions.')
+    if (modeRef.current !== 'explain') {
+      setListenNotice('Interviewer answers run in E. P plans, S highlights editor code.')
       return
     }
     if (busyRef.current) {
-      setListenNotice('The assistant is still answering the previous request.')
+      pendingCallRef.current = item
+      setListenNotice('Queued — answering when the current response finishes.')
       return
     }
     setListenNotice(null)
@@ -295,10 +309,38 @@ export default function App(): ReactElement {
     void window.smartide.transcript.markAnswered(item.id).catch((error) => {
       setListenNotice(`Could not update the transcript: ${cleanError(error)}`)
     })
-    void window.smartide.answerCall(item.text, modeRef.current)
+    void window.smartide.answerCall(item.text, 'explain')
   }
 
+  const answerCodingTask = (text: string): void => {
+    if (busyRef.current) {
+      pendingSolveRef.current = text
+      setListenNotice('Queued — answering the coding task when the current response finishes.')
+      return
+    }
+    setListenNotice('Coding task detected — answering with code and tests.')
+    void window.smartide.answerCall(text, 'solve')
+  }
+
+  useEffect(() => {
+    if (busy) return
+    const pending = pendingCallRef.current
+    const pendingSolve = pendingSolveRef.current
+    if (!pending && !pendingSolve) return
+    pendingCallRef.current = null
+    pendingSolveRef.current = null
+    const timer = window.setTimeout(() => {
+      if (pending) answerFromCall(pending)
+      else if (pendingSolve) answerCodingTask(pendingSolve)
+    }, 150)
+    return () => window.clearTimeout(timer)
+    // answerFromCall/answerCodingTask are recreated per render; the busy transition is the trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy])
+
   const transcribeSegment = async (samples: Float32Array): Promise<void> => {
+    const activeMode = modeRef.current
+    if (activeMode === 'plan') return
     let result: SttResult
     try {
       result = await window.smartide.transcribe(samples)
@@ -310,16 +352,14 @@ export default function App(): ReactElement {
       setListenNotice(result.error ?? 'Speech-to-text failed.')
       return
     }
+    if (modeRef.current !== activeMode) return
 
     const text = result.text.replace(/\s+/g, ' ').trim()
     if (text.length < 3) return
+    if (FILLER_LINE.test(text)) return
     const question = looksLikeQuestion(text)
-    if (
-      !question &&
-      (text.split(/\s+/).length < 2 || /^(thank you|thanks for watching|subscribe)\.?$/i.test(text))
-    ) {
-      return
-    }
+    if (activeMode === 'explain' && !question && text.split(/\s+/).length < 2) return
+    if (activeMode === 'solve' && !isCodingTask(text) && !isCodeQuestion(text)) return
     const normalized = text.toLowerCase()
     const now = Date.now()
     if (
@@ -331,6 +371,11 @@ export default function App(): ReactElement {
     }
     lastLineRef.current = { text: normalized, at: now }
 
+    if (activeMode === 'solve') {
+      answerCodingTask(text)
+      return
+    }
+
     let item: TranscriptEntry
     try {
       item = await window.smartide.transcript.append({ text, question })
@@ -340,12 +385,8 @@ export default function App(): ReactElement {
     }
     setCallItems((previous) => [...previous, item])
     setListenNotice(null)
-    if (question && autoAnswerRef.current) {
-      if (modeRef.current === 'explain') {
-        answerFromCall(item)
-      } else {
-        setListenNotice('Heard a question — switch to E to auto-answer, or click the line.')
-      }
+    if (autoAnswerRef.current && modeRef.current === 'explain') {
+      answerFromCall(item)
     }
   }
 
@@ -369,6 +410,11 @@ export default function App(): ReactElement {
       )
       listenerRef.current = listener
       setListening(true)
+      if (modeRef.current === 'plan') {
+        listener.stop()
+        listenerRef.current = null
+        setListening(false)
+      }
     } catch (error) {
       setListening(false)
       setLevel(0)
@@ -386,6 +432,10 @@ export default function App(): ReactElement {
   }
 
   const toggleListening = (): void => {
+    if (modeRef.current === 'plan') {
+      setListenNotice('Listening is off in P. Switch to E to transcribe or S for code answers.')
+      return
+    }
     if (listenerRef.current) stopListening()
     else void startListening()
   }
@@ -402,11 +452,22 @@ export default function App(): ReactElement {
   }
 
   useEffect(() => {
+    if (mode === 'plan') return
     const timer = window.setTimeout(() => {
       void startListening()
-    }, 350)
+    }, 300)
+    return () => window.clearTimeout(timer)
+    // startListening reads the live mode through modeRef.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode])
+
+  useEffect(() => {
+    if (mode === 'plan') stopListening()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode])
+
+  useEffect(() => {
     return () => {
-      window.clearTimeout(timer)
       listenerRef.current?.stop()
       listenerRef.current = null
     }
@@ -497,11 +558,13 @@ export default function App(): ReactElement {
         )}
 
         <InterviewerPanel
-          listening={listening}
-          level={level}
-          items={callItems}
+          mode={mode}
+          active={mode === 'explain'}
+          listening={mode !== 'plan' && listening}
+          level={mode !== 'plan' ? level : 0}
+          items={mode === 'explain' ? callItems : []}
           autoAnswer={autoAnswer}
-          notice={listenNotice}
+          notice={mode === 'plan' ? null : listenNotice}
           path={transcriptPath}
           open={transcriptOpen}
           onToggle={toggleListening}
@@ -528,7 +591,7 @@ export default function App(): ReactElement {
                 ) : (
                   <>
                     <MarkdownLite
-                      text={item.text}
+                      text={stripHighlightTag(item.text)}
                       onEdit={openInIde}
                       onReplace={editor?.selection ? replaceInIde : undefined}
                     />
@@ -603,10 +666,12 @@ export default function App(): ReactElement {
               rows={2}
               spellCheck={false}
               placeholder={
-              mode === 'solve'
-                ? 'Ask about the highlighted code — Enter sends, Shift+Enter adds a line'
-                : 'Ask a question — Enter sends, Shift+Enter adds a line'
-            }
+                mode === 'plan'
+                  ? 'Paste functional and non-functional requirements — P returns an end-to-end plan'
+                  : mode === 'solve'
+                    ? 'Ask about a code portion (S highlights it), or paste a coding task — S answers with code and tests'
+                    : 'E answers the interviewer automatically — click a line or type a question'
+              }
             />
             <div className="row-actions">
               <button

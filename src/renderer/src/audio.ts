@@ -109,7 +109,7 @@ export class SystemAudioListener {
       this.preroll.push(frame)
       while (this.preroll.length > 3) this.preroll.shift()
       this.noiseFloor = this.noiseFloor * 0.9 + rms * 0.1
-      const threshold = Math.max(0.006, this.noiseFloor * 2.8 + 0.001)
+      const threshold = Math.max(0.0045, this.noiseFloor * 2.2 + 0.001)
       if (rms > threshold) {
         this.speaking = true
         this.speech = [...this.preroll]
@@ -122,9 +122,9 @@ export class SystemAudioListener {
 
     this.speech.push(frame)
     this.speechMs += frameMs
-    const quiet = rms < Math.max(0.005, this.noiseFloor * 2.4 + 0.001)
+    const quiet = rms < Math.max(0.004, this.noiseFloor * 1.9 + 0.001)
     this.silenceMs = quiet ? this.silenceMs + frameMs : 0
-    if ((this.silenceMs >= 750 && this.speechMs >= 600) || this.speechMs >= 14000) {
+    if ((this.silenceMs >= 850 && this.speechMs >= 600) || this.speechMs >= 14000) {
       this.finalize()
     }
   }

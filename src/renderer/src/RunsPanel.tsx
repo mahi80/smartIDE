@@ -1,0 +1,753 @@
+import { useEffect, useRef, useState } from 'react'
+import type { ReactElement } from 'react'
+import type {
+  ChatApprovalRequest,
+  ChatToolEvent,
+  PlanInfo,
+  PlanStoreStatus,
+  ProjectTree,
+  RunDiff,
+  RunEvent,
+  RunInfo
+} from '../../shared/types'
+import { planLayers, planProgress } from '../../shared/plan'
+import { MarkdownLite } from './MarkdownLite'
+
+interface Props {
+  open: boolean
+  expanded: boolean
+  projects: ProjectTree[]
+  onToggleExpand: () => void
+  onClose: () => void
+  onActiveCount: (count: number) => void
+}
+
+type RunEntry =
+  | { kind: 'task'; id: number; text: string }
+  | { kind: 'assistant'; id: number; text: string; streaming: boolean; error?: boolean }
+  | { kind: 'tool'; id: string; event: ChatToolEvent }
+  | { kind: 'approval'; id: string; request: ChatApprovalRequest; decision?: 'allowed' | 'denied' }
+  | { kind: 'note'; id: number; text: string }
+
+let nextEntryId = 1
+
+function cleanError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+function upsertRun(list: RunInfo[], run: RunInfo): RunInfo[] {
+  const index = list.findIndex((entry) => entry.id === run.id)
+  if (index < 0) return [...list, run]
+  const next = [...list]
+  next[index] = run
+  return next
+}
+
+function baseName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path
+}
+
+function upsertPlan(list: PlanInfo[], plan: PlanInfo): PlanInfo[] {
+  const next = [plan, ...list.filter((item) => item.id !== plan.id)]
+  return next.sort((a, b) => b.createdAt - a.createdAt)
+}
+
+export function RunsPanel({
+  open,
+  expanded,
+  projects,
+  onToggleExpand,
+  onClose,
+  onActiveCount
+}: Props): ReactElement {
+  const [runs, setRuns] = useState<RunInfo[]>([])
+  const [selected, setSelected] = useState<string | null>(null)
+  const [entries, setEntries] = useState<Record<string, RunEntry[]>>({})
+  const [diffs, setDiffs] = useState<Record<string, RunDiff>>({})
+  const [task, setTask] = useState('')
+  const [root, setRoot] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [diffBusy, setDiffBusy] = useState<string | null>(null)
+  const [plans, setPlans] = useState<PlanInfo[]>([])
+  const [planId, setPlanId] = useState<string | null>(null)
+  const [planStore, setPlanStore] = useState<PlanStoreStatus | null>(null)
+  const [planBusy, setPlanBusy] = useState(false)
+  const [composeMode, setComposeMode] = useState<'run' | 'plan'>('run')
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  const append = (runId: string, add: (list: RunEntry[]) => RunEntry[]): void => {
+    setEntries((previous) => ({
+      ...previous,
+      [runId]: add(previous[runId] ?? [])
+    }))
+  }
+
+  const handleEvent = (event: RunEvent): void => {
+    if (event.type === 'status' || event.type === 'done') {
+      const run = event.run
+      setRuns((previous) => upsertRun(previous, run))
+      setSelected((previous) => previous ?? run.id)
+      setEntries((previous) => {
+        if (previous[run.id]) return previous
+        return {
+          ...previous,
+          [run.id]: [{ kind: 'task', id: nextEntryId++, text: run.task }]
+        }
+      })
+      if (event.type === 'done') {
+        setEntries((previous) => {
+          const list = previous[run.id]
+          if (!list) return previous
+          const next = list.map((entry) =>
+            entry.kind === 'assistant' && entry.streaming
+              ? { ...entry, streaming: false }
+              : entry
+          )
+          if (run.error) {
+            next.push({ kind: 'note', id: nextEntryId++, text: `Run ended: ${run.error}` })
+          }
+          return { ...previous, [run.id]: next }
+        })
+      }
+      return
+    }
+    if (event.type === 'delta') {
+      append(event.runId, (list) => {
+        const next = [...list]
+        const last = next[next.length - 1]
+        if (last && last.kind === 'assistant' && last.streaming) {
+          next[next.length - 1] = { ...last, text: last.text + event.text }
+        } else {
+          next.push({ kind: 'assistant', id: nextEntryId++, text: event.text, streaming: true })
+        }
+        return next
+      })
+      return
+    }
+    if (event.type === 'tool') {
+      append(event.runId, (list) => {
+        const index = list.findIndex(
+          (entry) => entry.kind === 'tool' && entry.id === event.event.id
+        )
+        const next = [...list]
+        if (index < 0) next.push({ kind: 'tool', id: event.event.id, event: event.event })
+        else next[index] = { kind: 'tool', id: event.event.id, event: event.event }
+        return next
+      })
+      return
+    }
+    if (event.type === 'approval') {
+      append(event.runId, (list) => {
+        if (list.some((entry) => entry.kind === 'approval' && entry.id === event.request.id)) {
+          return list
+        }
+        return [...list, { kind: 'approval', id: event.request.id, request: event.request }]
+      })
+      return
+    }
+    if (event.type === 'error') {
+      append(event.runId, (list) => [
+        ...list,
+        { kind: 'note', id: nextEntryId++, text: event.message }
+      ])
+      return
+    }
+    if (event.type === 'removed') {
+      setRuns((previous) => previous.filter((run) => run.id !== event.runId))
+      setEntries((previous) => {
+        const next = { ...previous }
+        delete next[event.runId]
+        return next
+      })
+      setDiffs((previous) => {
+        const next = { ...previous }
+        delete next[event.runId]
+        return next
+      })
+      setSelected((previous) => (previous === event.runId ? null : previous))
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    void window.smartide.runs
+      .list()
+      .then((list) => {
+        if (cancelled) return
+        setRuns(list)
+        setSelected((previous) => previous ?? list[0]?.id ?? null)
+      })
+      .catch(() => undefined)
+    const off = window.smartide.runs.onEvent(handleEvent)
+    return () => {
+      cancelled = true
+      off()
+    }
+    // handleEvent reads only setters and refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void window.smartide.plans
+      .status()
+      .then((status) => {
+        if (!cancelled) setPlanStore(status)
+      })
+      .catch(() => undefined)
+    void window.smartide.plans
+      .list()
+      .then((list) => {
+        if (cancelled) return
+        setPlans(list)
+        setPlanId((previous) => previous ?? list[0]?.id ?? null)
+      })
+      .catch(() => undefined)
+    const off = window.smartide.plans.onEvent((event) => {
+      if (event.type === 'removed') {
+        setPlans((previous) => previous.filter((plan) => plan.id !== event.planId))
+        setPlanId((previous) => (previous === event.planId ? null : previous))
+        return
+      }
+      const plan = event.plan
+      setPlans((previous) => upsertPlan(previous, plan))
+      setPlanId((previous) => (plan.status === 'draft' || !previous ? plan.id : previous))
+    })
+    return () => {
+      cancelled = true
+      off()
+    }
+  }, [])
+
+  useEffect(() => {
+    const active = runs.filter((run) =>
+      ['queued', 'running', 'waiting'].includes(run.status)
+    ).length
+    onActiveCount(active)
+  }, [runs, onActiveCount])
+
+  useEffect(() => {
+    if (!projects.length) {
+      setRoot('')
+      return
+    }
+    setRoot((previous) =>
+      projects.some((project) => project.root === previous) ? previous : projects[0].root
+    )
+  }, [projects])
+
+  const current = runs.find((run) => run.id === selected) ?? runs[0] ?? null
+  const currentEntries = current ? entries[current.id] ?? [] : []
+  const currentDiff = current ? diffs[current.id] : undefined
+  const currentPlan = plans.find((plan) => plan.id === planId) ?? plans[0] ?? null
+  const progress = currentPlan ? planProgress(currentPlan.steps) : { done: 0, total: 0 }
+  const layers = currentPlan ? planLayers(currentPlan.steps) : []
+
+  useEffect(() => {
+    const scroll = scrollRef.current
+    if (scroll) scroll.scrollTop = scroll.scrollHeight
+  }, [currentEntries.length, current?.status, selected])
+
+  const startRun = async (): Promise<void> => {
+    const text = task.trim()
+    if (!text || busy) return
+    setBusy(true)
+    setNotice(null)
+    try {
+      const info = await window.smartide.runs.create({ task: text, root })
+      setTask('')
+      setSelected(info.id)
+      setRuns((previous) => upsertRun(previous, info))
+      setEntries((previous) => ({
+        ...previous,
+        [info.id]: previous[info.id] ?? [{ kind: 'task', id: nextEntryId++, text: info.task }]
+      }))
+    } catch (error) {
+      setNotice(cleanError(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const createPlan = async (): Promise<void> => {
+    const text = task.trim()
+    if (!text || planBusy) return
+    setPlanBusy(true)
+    setNotice(null)
+    try {
+      const plan = await window.smartide.plans.create({ goal: text, root })
+      setPlans((previous) => upsertPlan(previous, plan))
+      setPlanId(plan.id)
+      setTask('')
+    } catch (error) {
+      setNotice(cleanError(error))
+    } finally {
+      setPlanBusy(false)
+    }
+  }
+
+  const submit = (): void => {
+    if (composeMode === 'plan') void createPlan()
+    else void startRun()
+  }
+
+  const planAction = async (kind: 'approve' | 'resume' | 'cancel' | 'remove'): Promise<void> => {
+    const plan = plans.find((entry) => entry.id === planId) ?? plans[0]
+    if (!plan || planBusy) return
+    if (kind === 'remove' && !window.confirm('Dismiss this plan? Its run worktrees stay on disk.')) {
+      return
+    }
+    setPlanBusy(true)
+    setNotice(null)
+    try {
+      if (kind === 'remove') {
+        await window.smartide.plans.remove(plan.id)
+        setPlans((previous) => previous.filter((entry) => entry.id !== plan.id))
+        setPlanId(null)
+      } else {
+        const next = await window.smartide.plans[kind](plan.id)
+        setPlans((previous) => upsertPlan(previous, next))
+      }
+    } catch (error) {
+      setNotice(cleanError(error))
+    } finally {
+      setPlanBusy(false)
+    }
+  }
+
+  const decide = (runId: string, approvalId: string, allow: boolean): void => {
+    setEntries((previous) => ({
+      ...previous,
+      [runId]: (previous[runId] ?? []).map((entry) =>
+        entry.kind === 'approval' && entry.id === approvalId
+          ? { ...entry, decision: allow ? 'allowed' : 'denied' }
+          : entry
+      )
+    }))
+    void window.smartide.runs.approve(runId, approvalId, allow)
+  }
+
+  const loadDiff = async (runId: string): Promise<void> => {
+    if (diffBusy) return
+    setDiffBusy(runId)
+    try {
+      const diff = await window.smartide.runs.diff(runId)
+      setDiffs((previous) => ({ ...previous, [runId]: diff }))
+    } catch (error) {
+      setNotice(cleanError(error))
+    } finally {
+      setDiffBusy(null)
+    }
+  }
+
+  const discard = async (run: RunInfo): Promise<void> => {
+    if (!window.confirm('Delete this run\'s worktree and branch? Unmerged changes are lost.')) {
+      return
+    }
+    try {
+      await window.smartide.runs.discard(run.id)
+    } catch (error) {
+      setNotice(cleanError(error))
+    }
+  }
+
+  const dismiss = (run: RunInfo): void => {
+    void window.smartide.runs.remove(run.id).catch((error) => setNotice(cleanError(error)))
+  }
+
+  const stop = (run: RunInfo): void => {
+    void window.smartide.runs.cancel(run.id)
+  }
+
+  return (
+    <section className={`ide-runs ${open ? '' : 'closed'} ${expanded ? 'expanded' : ''}`}>
+      <div className="runs-head">
+        <span className="runs-title">Runs</span>
+        <span className="runs-count">
+          {runs.filter((run) => ['queued', 'running', 'waiting'].includes(run.status)).length} active
+          · max 2
+        </span>
+        <button
+          className="ide-mini"
+          onClick={onToggleExpand}
+          title={expanded ? 'Restore the editor' : 'Expand runs to the full window'}
+        >
+          {expanded ? '⤡' : '⤢'}
+        </button>
+        <button className="ide-mini" onClick={onClose} title="Hide runs" aria-label="Hide runs">
+          ×
+        </button>
+      </div>
+
+      <div className="runs-tabs">
+        {runs.length === 0 && <span className="runs-tab-empty">No runs yet</span>}
+        {runs.map((run) => (
+          <button
+            key={run.id}
+            className={`runs-tab ${current?.id === run.id ? 'on' : ''}`}
+            onClick={() => setSelected(run.id)}
+            title={`${run.title}\n${run.status}${run.branch ? ` · ${run.branch}` : ''}`}
+          >
+            <span className={`runs-dot ${run.status}`} />
+            <span className="runs-tab-title">{run.title}</span>
+          </button>
+        ))}
+      </div>
+
+      {currentPlan && (
+        <div className="runs-plan">
+          <div className="runs-plan-head">
+            <span className="runs-plan-name" title={currentPlan.goal}>
+              {currentPlan.title}
+            </span>
+            <span className={`runs-status ${currentPlan.status}`}>{currentPlan.status}</span>
+            <span className="runs-plan-progress">
+              {progress.done}/{progress.total}
+            </span>
+            <span
+              className="runs-plan-store"
+              title={
+                planStore?.error
+                  ? `Postgres unavailable: ${planStore.error}`
+                  : currentPlan.checkpoint === 'postgres'
+                    ? 'Plan checkpoints are stored in PostgreSQL'
+                    : 'Plan checkpoints are stored in a local file (configure PostgreSQL in Settings)'
+              }
+            >
+              {currentPlan.checkpoint === 'postgres' ? 'PG' : 'file'}
+            </span>
+            {plans.length > 1 && (
+              <select
+                className="runs-plan-select"
+                value={currentPlan.id}
+                onChange={(event) => setPlanId(event.target.value)}
+                aria-label="Select plan"
+              >
+                {plans.map((plan) => (
+                  <option key={plan.id} value={plan.id}>
+                    {plan.title}
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="runs-plan-actions">
+              {currentPlan.status === 'draft' && (
+                <button
+                  className="ide-mini"
+                  onClick={() => void planAction('approve')}
+                  disabled={planBusy}
+                  title="Create one run per step and honor the dependency graph"
+                >
+                  {planBusy ? 'Starting…' : 'Run plan'}
+                </button>
+              )}
+              {currentPlan.status === 'interrupted' && (
+                <button
+                  className="ide-mini"
+                  onClick={() => void planAction('resume')}
+                  disabled={planBusy}
+                  title="Continue from the checkpointed worktrees"
+                >
+                  {planBusy ? 'Resuming…' : 'Resume'}
+                </button>
+              )}
+              {['draft', 'running', 'interrupted'].includes(currentPlan.status) && (
+                <button
+                  className="ide-mini"
+                  onClick={() => void planAction('cancel')}
+                  disabled={planBusy}
+                  title="Stop queued and running steps"
+                >
+                  Cancel plan
+                </button>
+              )}
+              {['done', 'failed', 'cancelled'].includes(currentPlan.status) && (
+                <button
+                  className="ide-mini"
+                  onClick={() => void planAction('remove')}
+                  disabled={planBusy}
+                  title="Remove the plan from the dock; worktrees stay on disk"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          </div>
+          {currentPlan.error && <div className="runs-plan-warn">{currentPlan.error}</div>}
+          {planStore?.error && (
+            <div className="runs-plan-warn">
+              PostgreSQL unavailable ({planStore.error}). Using file checkpoints.
+            </div>
+          )}
+          <div className="plan-layers">
+            {layers.map((layer, index) => (
+              <div className="plan-layer" key={index}>
+                {layer.map((stepId) => {
+                  const step = currentPlan.steps.find((entry) => entry.id === stepId)
+                  if (!step) return null
+                  return (
+                    <button
+                      key={step.id}
+                      className={`plan-card ${step.status} ${
+                        step.runId && step.runId === selected ? 'on' : ''
+                      }`}
+                      onClick={() => {
+                        if (step.runId) setSelected(step.runId)
+                      }}
+                      title={step.task}
+                    >
+                      <span className="plan-card-top">
+                        <span className={`runs-dot ${step.status}`} />
+                        <span className="plan-card-id">{step.id}</span>
+                        <span className="plan-card-status">{step.status}</span>
+                      </span>
+                      <span className="plan-card-title">{step.title}</span>
+                      {step.dependsOn.length > 0 && (
+                        <span className="plan-card-deps">after {step.dependsOn.join(', ')}</span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="runs-main">
+        {current ? (
+          <>
+            <div className="runs-run-head">
+              <div className="runs-run-meta">
+                <span className={`runs-status ${current.status}`}>{current.status}</span>
+                {current.branch && <code className="runs-branch">{current.branch}</code>}
+                {current.changedFiles.length > 0 && (
+                  <span className="runs-files">{current.changedFiles.length} file(s)</span>
+                )}
+                {current.planId && (
+                  <span className="runs-files" title="This run is a step of a plan">
+                    plan {current.stepId ?? ''}
+                  </span>
+                )}
+              </div>
+              <div className="runs-run-actions">
+                {['queued', 'running', 'waiting'].includes(current.status) && (
+                  <button className="ide-mini" onClick={() => stop(current)}>
+                    Stop
+                  </button>
+                )}
+                <button
+                  className="ide-mini"
+                  onClick={() => void loadDiff(current.id)}
+                  disabled={diffBusy === current.id}
+                >
+                  {diffBusy === current.id ? 'Diff…' : 'Diff'}
+                </button>
+                {!['queued', 'running', 'waiting'].includes(current.status) && (
+                  <>
+                    {!current.planId && (
+                      <button className="ide-mini danger" onClick={() => void discard(current)}>
+                        Discard
+                      </button>
+                    )}
+                    <button className="ide-mini" onClick={() => dismiss(current)}>
+                      Dismiss
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {current.worktree && (
+              <div className="runs-path" title={current.worktree}>
+                {current.worktree}
+              </div>
+            )}
+            <div className="runs-scroll" ref={scrollRef}>
+              {currentEntries.map((entry, index) => {
+                if (entry.kind === 'task') {
+                  return (
+                    <div key={`task-${entry.id}`} className="runs-entry task">
+                      {entry.text}
+                    </div>
+                  )
+                }
+                if (entry.kind === 'assistant') {
+                  return (
+                    <div
+                      key={`a-${entry.id}-${index}`}
+                      className={`runs-entry assistant ${entry.error ? 'error' : ''}`}
+                    >
+                      <MarkdownLite
+                        text={entry.text}
+                        onEdit={(code) => void window.smartide.openInIde(code)}
+                      />
+                      {entry.streaming && <span className="caret" />}
+                    </div>
+                  )
+                }
+                if (entry.kind === 'tool') {
+                  return (
+                    <div key={`t-${entry.id}`} className={`chat-tool ${entry.event.status}`}>
+                      <span className="chat-tool-dot" />
+                      <span className="chat-tool-label" title={entry.event.label}>
+                        {entry.event.label}
+                      </span>
+                      {entry.event.detail && (
+                        <span className="chat-tool-detail">{entry.event.detail}</span>
+                      )}
+                    </div>
+                  )
+                }
+                if (entry.kind === 'approval') {
+                  return (
+                    <div key={`c-${entry.id}`} className="chat-approval">
+                      <div className="chat-approval-title">Run this command?</div>
+                      <code className="chat-approval-command">{entry.request.command}</code>
+                      <span className="chat-approval-cwd">{entry.request.cwd}</span>
+                      {entry.decision ? (
+                        <span className={`chat-approval-decision ${entry.decision}`}>
+                          {entry.decision === 'allowed' ? 'Allowed' : 'Denied'}
+                        </span>
+                      ) : (
+                        <div className="chat-approval-actions">
+                          <button
+                            className="primary"
+                            onClick={() => current && decide(current.id, entry.id, true)}
+                          >
+                            Allow
+                          </button>
+                          <button
+                            className="danger"
+                            onClick={() => current && decide(current.id, entry.id, false)}
+                          >
+                            Deny
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                }
+                return (
+                  <div key={`n-${entry.id}`} className="chat-note">
+                    {entry.text}
+                  </div>
+                )
+              })}
+            </div>
+            {currentDiff && (
+              <div className="runs-diff">
+                <div className="runs-diff-head">
+                  <span>
+                    {currentDiff.files.length} changed file(s)
+                    {currentDiff.truncated ? ' · truncated' : ''}
+                  </span>
+                  <button
+                    className="ide-mini"
+                    onClick={() =>
+                      setDiffs((previous) => {
+                        const next = { ...previous }
+                        delete next[current.id]
+                        return next
+                      })
+                    }
+                  >
+                    Close diff
+                  </button>
+                </div>
+                {currentDiff.error ? (
+                  <div className="runs-diff-error">{currentDiff.error}</div>
+                ) : (
+                  <>
+                    <ul className="runs-diff-files">
+                      {currentDiff.files.map((file) => (
+                        <li key={file.path}>
+                          <span className={`runs-file-status ${file.status}`}>{file.status}</span>
+                          {file.path}
+                        </li>
+                      ))}
+                    </ul>
+                    <pre className="runs-diff-text">{currentDiff.diff || 'No changes.'}</pre>
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="runs-empty">
+            <p>
+              Start a run and the agent works in its own Git worktree — your working tree stays
+              untouched. Two runs run at once; the rest queue.
+            </p>
+            <p className="hint">
+              Runs need a project that is a Git repository with at least one commit. Commands
+              still require your approval inside the tab.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {notice && <div className="runs-notice">{notice}</div>}
+
+      <div className="runs-compose">
+        <select
+          value={root}
+          onChange={(event) => setRoot(event.target.value)}
+          disabled={busy || projects.length === 0}
+          title="Project for the run"
+          aria-label="Project for the run"
+        >
+          {projects.length === 0 && <option value="">No projects open</option>}
+          {projects.map((project) => (
+            <option key={project.root} value={project.root}>
+              {project.name}
+            </option>
+          ))}
+        </select>
+        <textarea
+          value={task}
+          onChange={(event) => setTask(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault()
+              submit()
+            }
+          }}
+          rows={2}
+          spellCheck={false}
+          placeholder={
+            composeMode === 'plan'
+              ? 'Describe a goal — the planner splits it into a dependency graph of steps'
+              : 'Describe a task for a background agent, e.g. add tests for the pairing token sweep'
+          }
+        />
+        <div className="runs-compose-side">
+          <div className="runs-mode" role="group" aria-label="Composer mode">
+            <button
+              className={composeMode === 'run' ? 'on' : ''}
+              onClick={() => setComposeMode('run')}
+              title="Start one background run"
+            >
+              Run
+            </button>
+            <button
+              className={composeMode === 'plan' ? 'on' : ''}
+              onClick={() => setComposeMode('plan')}
+              title="Plan the goal as a DAG of agent runs"
+            >
+              Plan
+            </button>
+          </div>
+          <button
+            className="primary"
+            onClick={submit}
+            disabled={busy || planBusy || !task.trim() || !root}
+          >
+            {planBusy ? 'Planning…' : composeMode === 'plan' ? 'Make plan' : 'Start run'}
+          </button>
+        </div>
+      </div>
+    </section>
+  )
+}

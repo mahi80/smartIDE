@@ -2,6 +2,16 @@ export type Mode = 'plan' | 'solve' | 'explain'
 
 export type Provider = 'anthropic' | 'qoder'
 
+export type RuntimeKind = 'host' | 'wsl'
+
+export interface WslStatus {
+  supported: boolean
+  available: boolean
+  distros: string[]
+  defaultDistro: string | null
+  error?: string
+}
+
 export type SttProvider = 'local' | 'groq' | 'none'
 
 export interface ModelOption {
@@ -26,6 +36,9 @@ export interface SettingsStatus {
   openRouterKeySource: 'env' | 'stored' | 'none'
   githubTokenSource: 'env' | 'stored' | 'none'
   gitlabTokenSource: 'env' | 'stored' | 'none'
+  pgUrlSource: 'env' | 'stored' | 'none'
+  runtime: RuntimeKind
+  wslDistro: string
 }
 
 export interface LicenseStatus {
@@ -265,6 +278,14 @@ export interface ChatContext {
   activeName: string | null
   dirty: boolean
   snapshot: EditorSnapshot | null
+  mode?: Mode
+  directive?: string
+}
+
+export interface HighlightTarget {
+  fromLine: number
+  toLine: number
+  path?: string | null
 }
 
 export type ChatToolStatus = 'running' | 'done' | 'error'
@@ -288,6 +309,109 @@ export interface ChatUndoResult {
   path?: string
   error?: string
 }
+
+export type RunStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'cancelled'
+
+export interface RunInfo {
+  id: string
+  title: string
+  task: string
+  root: string
+  worktree: string | null
+  branch: string | null
+  status: RunStatus
+  createdAt: number
+  startedAt: number | null
+  finishedAt: number | null
+  error: string | null
+  changedFiles: GitChange[]
+  summary: string | null
+  baseSha: string | null
+  planId: string | null
+  stepId: string | null
+}
+
+export interface RunCreateRequest {
+  task: string
+  root: string
+  title?: string
+  base?: string
+  merge?: string[]
+  planId?: string
+  stepId?: string
+  directive?: string
+  worktree?: string
+  branch?: string
+  baseSha?: string
+}
+
+export interface RunDiff {
+  files: GitChange[]
+  diff: string
+  truncated: boolean
+  error?: string
+}
+
+export type RunEvent =
+  | { type: 'status'; run: RunInfo }
+  | { type: 'delta'; runId: string; text: string }
+  | { type: 'tool'; runId: string; event: ChatToolEvent }
+  | { type: 'approval'; runId: string; request: ChatApprovalRequest }
+  | { type: 'note'; runId: string; text: string }
+  | { type: 'error'; runId: string; message: string }
+  | { type: 'done'; run: RunInfo }
+  | { type: 'removed'; runId: string }
+
+export type PlanStatus = 'draft' | 'running' | 'interrupted' | 'done' | 'failed' | 'cancelled'
+
+export type PlanStepStatus =
+  | 'pending'
+  | 'running'
+  | 'done'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+
+export interface PlanStepInfo {
+  id: string
+  title: string
+  task: string
+  dependsOn: string[]
+  status: PlanStepStatus
+  runId: string | null
+  worktree: string | null
+  branch: string | null
+  baseSha: string | null
+}
+
+export interface PlanInfo {
+  id: string
+  title: string
+  goal: string
+  root: string
+  status: PlanStatus
+  steps: PlanStepInfo[]
+  createdAt: number
+  updatedAt: number
+  revision: number
+  checkpoint: 'postgres' | 'file'
+  error: string | null
+}
+
+export interface PlanCreateRequest {
+  goal: string
+  root: string
+}
+
+export interface PlanStoreStatus {
+  kind: 'postgres' | 'file'
+  postgresConfigured: boolean
+  error?: string
+}
+
+export type PlanEvent =
+  | { type: 'plan'; plan: PlanInfo }
+  | { type: 'removed'; planId: string }
 
 export interface CollabGuest {
   id: string
@@ -381,6 +505,7 @@ export interface SmartIdeApi {
     suggestedName: string
   ): Promise<SavedFile | null>
   dockerStatus(): Promise<DockerStatus>
+  wslStatus(): Promise<WslStatus>
   transcribe(samples: Float32Array): Promise<SttResult>
   sttStatus(): Promise<SttStatus>
   cloud: {
@@ -418,6 +543,8 @@ export interface SmartIdeApi {
     saveOpenRouterKey(key: string): Promise<SaveResult>
     saveGithubToken(key: string): Promise<SaveResult>
     saveGitlabToken(key: string): Promise<SaveResult>
+    savePgUrl(url: string): Promise<SaveResult>
+    saveRuntime(runtime: RuntimeKind, distro: string): Promise<SaveResult>
     listModels(provider: Provider, refresh?: boolean): Promise<ModelListResult>
   }
   transcript: {
@@ -437,6 +564,26 @@ export interface SmartIdeApi {
     onApproval(cb: (request: ChatApprovalRequest) => void): () => void
     onDone(cb: (info: { aborted: boolean }) => void): () => void
     onError(cb: (message: string) => void): () => void
+  }
+  runs: {
+    create(request: RunCreateRequest): Promise<RunInfo>
+    list(): Promise<RunInfo[]>
+    cancel(id: string): Promise<unknown>
+    approve(id: string, approvalId: string, allow: boolean): Promise<unknown>
+    diff(id: string): Promise<RunDiff>
+    discard(id: string): Promise<unknown>
+    remove(id: string): Promise<unknown>
+    onEvent(cb: (event: RunEvent) => void): () => void
+  }
+  plans: {
+    status(): Promise<PlanStoreStatus>
+    list(): Promise<PlanInfo[]>
+    create(request: PlanCreateRequest): Promise<PlanInfo>
+    approve(id: string): Promise<PlanInfo>
+    resume(id: string): Promise<PlanInfo>
+    cancel(id: string): Promise<PlanInfo>
+    remove(id: string): Promise<unknown>
+    onEvent(cb: (event: PlanEvent) => void): () => void
   }
   collab: {
     status(): Promise<CollabState>
@@ -460,6 +607,7 @@ export interface SmartIdeApi {
   onSttState(cb: (info: SttStateInfo) => void): () => void
   onIdeInject(cb: (info: IdeInjectInfo) => void): () => void
   onIdeReplace(cb: (info: { find: string; replaceWith: string }) => void): () => void
+  onIdeHighlight(cb: (target: HighlightTarget) => void): () => void
   onEditorContext(cb: (snapshot: EditorSnapshot | null) => void): () => void
   onFileChanged(cb: (info: EditorFileChanged) => void): () => void
   editorLive(path: string, content: string): void

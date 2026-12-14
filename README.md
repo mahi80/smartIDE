@@ -68,6 +68,7 @@ Ubuntu notes:
 - **Git for Windows** on `PATH` — needed for Clone, Push and Pull. Editing, the assistant and the Python console run without it.
 - **Python 3 with pip** — the IDE looks for `SMARTIDE_PYTHON`, a Microsoft Store Python, the `py` launcher, then `python` on `PATH`. Running cells and `!pip install` need it.
 - **Docker Desktop** (optional) — enables **Docker Build** when a `Dockerfile` is open and **Compose Up** for `docker-compose.yml`/`compose.yml`; both run in the integrated terminal. Docker Desktop needs WSL2.
+- **WSL runtime** (optional) — in **Settings → Runtime**, switch from **Local Windows** to **WSL (Linux)** and pick a distro. The terminal, Python cells, `!pip install` and the Docker Build/Compose checks then run inside that distro. The first cell creates a venv at `~/.smartide/venv` in the distro; project files stay on your Windows drive at `/mnt/<drive>/...`. Install WSL with `wsl --install -d Ubuntu` in an administrator PowerShell and reboot if the distro list is empty.
 - **Cloudflare Tunnel** (optional) — used by Share/Live sessions; SmartIDE can also download it on demand.
 - Keys stay on the machine where you saved them: Anthropic/Groq keys and GitHub/GitLab tokens are encrypted per Windows user (DPAPI). Add them in **Settings** on each PC, or set `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `GITHUB_TOKEN` / `GITLAB_TOKEN` as environment variables before launch.
 

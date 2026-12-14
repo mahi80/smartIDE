@@ -4,11 +4,27 @@ import type {
   ChatContext,
   ChatToolEvent,
   EditorSnapshot,
+  Mode,
   ModelOption,
   ProjectTree,
   SettingsStatus
 } from '../../shared/types'
+import { stripHighlightTag } from '../../shared/highlightTag'
 import { MarkdownLite } from './MarkdownLite'
+
+const MODE_LETTER: Record<Mode, string> = { plan: 'P', solve: 'S', explain: 'E' }
+
+const MODE_TITLE: Record<Mode, string> = {
+  plan: 'P — end-to-end plan from functional and non-functional requirements',
+  solve: 'S — highlight editor code, or solve a coding task with code and tests',
+  explain: 'E — explain the code or answer a question in a few bullets'
+}
+
+const MODE_PLACEHOLDER: Record<Mode, string> = {
+  plan: 'Paste functional and non-functional requirements — P plans end to end…',
+  solve: 'Ask about a code portion, or paste a coding task — S answers with code + tests…',
+  explain: 'Ask about the repo or the code in the editor…'
+}
 
 interface ToolEntry extends ChatToolEvent {
   kind: 'tool'
@@ -65,6 +81,7 @@ export function ChatPanel({
 }: ChatPanelProps): ReactElement {
   const [entries, setEntries] = useState<Entry[]>([])
   const [input, setInput] = useState('')
+  const [mode, setMode] = useState<Mode>('explain')
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<SettingsStatus | null>(null)
   const [models, setModels] = useState<ModelOption[]>([])
@@ -219,7 +236,8 @@ export function ChatPanel({
       activePath,
       activeName,
       dirty,
-      snapshot: readSnapshot()
+      snapshot: readSnapshot(),
+      mode
     }
     setInput('')
     setBusy(true)
@@ -385,7 +403,7 @@ export function ChatPanel({
                 className={`chat-entry assistant ${entry.error ? 'error' : ''}`}
               >
                 <MarkdownLite
-                  text={entry.text}
+                  text={stripHighlightTag(entry.text)}
                   onEdit={(code) => void window.smartide.openInIde(code)}
                 />
                 {entry.streaming && <span className="caret" />}
@@ -441,6 +459,19 @@ export function ChatPanel({
       </div>
 
       <div className="chat-compose">
+        <div className="modes chat-modes" role="group" aria-label="Assistant mode">
+          {(['plan', 'solve', 'explain'] as Mode[]).map((value) => (
+            <button
+              key={value}
+              className={mode === value ? 'mode on' : 'mode'}
+              onClick={() => setMode(value)}
+              title={MODE_TITLE[value]}
+              aria-label={MODE_TITLE[value]}
+            >
+              {MODE_LETTER[value]}
+            </button>
+          ))}
+        </div>
         <textarea
           ref={inputRef}
           value={input}
@@ -450,7 +481,7 @@ export function ChatPanel({
           spellCheck={false}
           placeholder={
             projects.length
-              ? 'Ask about the repo or request a change…'
+              ? MODE_PLACEHOLDER[mode]
               : 'Open a project folder to chat about the code'
           }
         />

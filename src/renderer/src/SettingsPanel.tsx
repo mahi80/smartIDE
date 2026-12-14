@@ -7,11 +7,13 @@ import type {
   PhonePairing,
   PhoneStatus,
   Provider,
+  RuntimeKind,
   SettingsStatus,
-  UpdateStatus
+  UpdateStatus,
+  WslStatus
 } from '../../shared/types'
 import { cleanError } from './errors'
-import { IS_MAC, MOD_ALT } from './platform'
+import { IS_MAC, IS_WIN, MOD_ALT } from './platform'
 
 interface Props {
   status: SettingsStatus | null
@@ -50,6 +52,13 @@ const GITLAB_HINTS: Record<SettingsStatus['gitlabTokenSource'], string> = {
   none: 'Optional. Needed to browse and clone private projects, push, and open merge requests.'
 }
 
+const PG_HINTS: Record<SettingsStatus['pgUrlSource'], string> = {
+  env: 'Using SMARTIDE_PG_URL from the environment. It overrides any saved URL.',
+  stored:
+    'A PostgreSQL URL is saved and encrypted on this device. Plans checkpoint to it when it is reachable, with a local file as fallback.',
+  none: 'Optional. Without PostgreSQL, plan checkpoints are kept in a local file under the app data folder.'
+}
+
 const PROVIDER_HINTS: Record<Provider, string> = {
   anthropic:
     'Claude models are read from your Anthropic key. The key stays encrypted on this device.',
@@ -78,6 +87,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [groqDraft, setGroqDraft] = useState('')
   const [githubDraft, setGithubDraft] = useState('')
   const [gitlabDraft, setGitlabDraft] = useState('')
+  const [pgDraft, setPgDraft] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [provider, setProvider] = useState<Provider>('anthropic')
@@ -103,6 +113,10 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [update, setUpdate] = useState<UpdateStatus | null>(null)
   const [updateBusy, setUpdateBusy] = useState(false)
   const [updateMessage, setUpdateMessage] = useState<string | null>(null)
+  const [runtime, setRuntime] = useState<RuntimeKind>('host')
+  const [distro, setDistro] = useState('')
+  const [wsl, setWsl] = useState<WslStatus | null>(null)
+  const [wslBusy, setWslBusy] = useState(false)
   const copiedTimer = useRef<number | null>(null)
 
   useEffect(() => {
@@ -173,7 +187,35 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     if (!status) return
     setProvider(status.provider)
     setSelectedModel(status.provider === 'qoder' ? status.qoderModel : status.model)
+    setRuntime(status.runtime)
+    setDistro(status.wslDistro)
   }, [status])
+
+  const refreshWsl = useCallback(async (): Promise<void> => {
+    setWslBusy(true)
+    try {
+      const next = await window.smartide.wslStatus()
+      setWsl(next)
+      if (next.defaultDistro) {
+        setDistro((current) => current || next.defaultDistro || '')
+      }
+    } catch (error) {
+      setWsl({
+        supported: false,
+        available: false,
+        distros: [],
+        defaultDistro: null,
+        error: cleanError(error)
+      })
+    } finally {
+      setWslBusy(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!IS_WIN) return
+    void refreshWsl()
+  }, [refreshWsl])
 
   const loadModels = useCallback(async (target: Provider, refresh = false): Promise<void> => {
     setModelsLoading(true)
@@ -276,6 +318,23 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setMessage('GitLab token encrypted and saved.')
     } else {
       setMessage(result.error ?? 'Could not save the GitLab token.')
+    }
+  }
+
+  const savePg = async (): Promise<void> => {
+    setSaving(true)
+    const result = await window.smartide.settings.savePgUrl(pgDraft)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setPgDraft('')
+      setMessage(
+        result.status.pgUrlSource === 'none'
+          ? 'PostgreSQL URL cleared. Plans use local file checkpoints.'
+          : 'PostgreSQL URL encrypted and saved.'
+      )
+    } else {
+      setMessage(result.error ?? 'Could not save the PostgreSQL URL.')
     }
   }
 
@@ -396,6 +455,27 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     } else {
       setMessage(result.error ?? 'Could not save the model.')
       if (status) setSelectedModel(provider === 'qoder' ? status.qoderModel : status.model)
+    }
+  }
+
+  const chooseRuntime = async (next: RuntimeKind, nextDistro?: string): Promise<void> => {
+    if (saving) return
+    const targetDistro = nextDistro ?? distro ?? wsl?.defaultDistro ?? ''
+    if (next === runtime && targetDistro === (status?.wslDistro ?? '')) return
+    setSaving(true)
+    const result = await window.smartide.settings.saveRuntime(next, targetDistro)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setRuntime(result.status.runtime)
+      setDistro(result.status.wslDistro)
+      setMessage(
+        next === 'wsl'
+          ? `Terminal and Python now run in WSL (${result.status.wslDistro}); the kernel was restarted. Reopen the terminal to apply.`
+          : 'Terminal and Python run on Windows again; the kernel was restarted. Reopen the terminal to apply.'
+      )
+    } else {
+      setMessage(result.error ?? 'Could not switch runtimes.')
     }
   }
 
@@ -711,6 +791,26 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           Save GitLab token
         </button>
 
+        <label className="field">
+          <span>PostgreSQL URL — plan checkpoints for the orchestrator</span>
+          <input
+            type="password"
+            value={pgDraft}
+            onChange={(event) => setPgDraft(event.target.value)}
+            placeholder={
+              status && status.pgUrlSource !== 'none'
+                ? 'Paste a new URL to replace the saved one, or clear to use file checkpoints'
+                : 'postgres://user:pass@localhost:5432/smartide'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">{status ? PG_HINTS[status.pgUrlSource] : 'Checking…'}</p>
+        <button className="ghost wide" onClick={() => void savePg()} disabled={saving}>
+          Save PostgreSQL URL
+        </button>
+
         <span className="field-label">Live sharing — internet workspace</span>
         {collab.role === 'host' && collab.host ? (
           <>
@@ -893,6 +993,70 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
             : 'Opens %APPDATA%\\smartide\\logs — main.log from the app and setup.log from the installer.'}
         </p>
 
+        {IS_WIN && (
+          <>
+            <span className="field-label">Runtime</span>
+            <div className="segmented" role="group" aria-label="Runtime">
+              <button
+                type="button"
+                className={runtime === 'host' ? 'seg on' : 'seg'}
+                aria-pressed={runtime === 'host'}
+                onClick={() => void chooseRuntime('host')}
+                disabled={saving}
+              >
+                Local Windows
+              </button>
+              <button
+                type="button"
+                className={runtime === 'wsl' ? 'seg on' : 'seg'}
+                aria-pressed={runtime === 'wsl'}
+                onClick={() => void chooseRuntime('wsl')}
+                disabled={saving || (wsl ? !wsl.available : false)}
+              >
+                WSL (Linux)
+              </button>
+            </div>
+            {!wsl && wslBusy && <p className="hint">Checking for WSL…</p>}
+            {wsl && !wsl.available && (
+              <p className="hint warn">
+                {wsl.supported
+                  ? wsl.error ?? 'No WSL distro was found.'
+                  : 'WSL is not available here. In an administrator PowerShell run: wsl --install -d Ubuntu, then reboot.'}
+              </p>
+            )}
+            {runtime === 'wsl' && wsl?.available && (
+              <>
+                <label className="field">
+                  <span>Distro</span>
+                  <select
+                    value={distro || wsl.defaultDistro || ''}
+                    onChange={(event) => void chooseRuntime('wsl', event.target.value)}
+                    disabled={saving}
+                  >
+                    {wsl.distros.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  className="ghost wide"
+                  onClick={() => void refreshWsl()}
+                  disabled={saving || wslBusy}
+                >
+                  {wslBusy ? 'Checking…' : 'Detect distros again'}
+                </button>
+              </>
+            )}
+            <p className="hint">
+              {runtime === 'wsl'
+                ? 'Terminal, cells and Docker probe run inside the selected distro. !pip install goes into ~/.smartide/venv in that distro — separate from Windows Python. Restart the terminal after switching.'
+                : 'Terminal and Python cells run on Windows with your user account. Switch to WSL to install Linux packages without touching Windows.'}
+            </p>
+          </>
+        )}
+
         <button
           className="ghost wide"
           onClick={() => void window.smartide.restartPython()}
@@ -901,9 +1065,9 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           Restart Python kernel
         </button>
         <p className="hint">
-          The IDE runs code in a persistent local Python process with your user account privileges.
-          Install packages from a cell with <code>!pip install &lt;pkg&gt;</code>; they land in the
-          same interpreter the kernel uses.
+          {runtime === 'wsl'
+            ? `The IDE runs code in a persistent Linux Python inside ${distro || status?.wslDistro || 'WSL'}. Packages install into that distro's SmartIDE venv; if venv creation failed, install python3-venv with sudo apt install python3-venv, then restart the kernel.`
+            : 'The IDE runs code in a persistent local Python process with your user account privileges. Install packages from a cell with !pip install <pkg>; they land in the same interpreter the kernel uses.'}
         </p>
 
         {message && <p className="hint">{message}</p>}

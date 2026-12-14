@@ -35,7 +35,8 @@ import type {
   PullRequestResult,
   PythonResult,
   SaveResult,
-  SavedFile
+  SavedFile,
+  WslStatus
 } from '../shared/types'
 import { AgentRunner } from './agent'
 import { cloneCloudRepo, listCloudRepos } from './cloud'
@@ -43,6 +44,8 @@ import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
 import { IdeChatAgent } from './ideChat'
 import { activateLicense, isLicenseBlocked, licenseStatus } from './license'
+import { PlanManager } from './plans'
+import { RunManager } from './runs'
 import { checkForUpdates, getUpdateStatus, initUpdater, installUpdate } from './updater'
 import {
   gitCheckout,
@@ -67,13 +70,16 @@ import {
   resolveApiKey,
   resolveModel,
   resolveProvider,
+  resolveRuntime,
   saveApiKey,
   saveGithubToken,
   saveGitlabToken,
   saveGroqKey,
   saveModel,
   saveOpenRouterKey,
-  saveProvider
+  savePgUrl,
+  saveProvider,
+  saveRuntime
 } from './settings'
 import { SttService } from './stt'
 import {
@@ -89,16 +95,19 @@ import {
   loadTranscript,
   markTranscriptAnswered
 } from './transcript'
+import { getWslStatus, wslExecArgs, WSL_EXE } from './wsl'
 
 let mainWindow: BrowserWindow | null = null
 let overlayWindow: BrowserWindow | null = null
 let runner: AgentRunner | null = null
 let chat: IdeChatAgent | null = null
+let runManager: RunManager | null = null
+let planManager: PlanManager | null = null
 let stt: SttService | null = null
 let phone: PhoneBridge | null = null
 let collabHost: CollabHost | null = null
 let collabGuest: CollabClient | null = null
-let mode: Mode = 'solve'
+let mode: Mode = 'explain'
 let ignoringMouse = false
 let injectNonce = 0
 let editorSnapshot: EditorSnapshot | null = null
@@ -140,9 +149,21 @@ if (!gotLock) {
         phone?.publish(channel, args)
       },
       () => editorSnapshot,
-      () => lastRun
+      () => lastRun,
+      (channel, ...args) => {
+        sendIde(channel, ...args)
+        showIde()
+      }
     )
-    chat = new IdeChatAgent(sendIde)
+    chat = new IdeChatAgent(sendIde, async (goal, root) => {
+      if (!planManager) throw new Error('Plans are not ready yet.')
+      if (isLicenseBlocked()) {
+        throw new Error('The trial has ended. Enter a licence key before planning new work.')
+      }
+      return planManager.create(goal, root)
+    })
+    runManager = new RunManager(sendIde)
+    planManager = new PlanManager(sendIde, runManager)
     registerIpc()
     registerShortcuts()
     initUpdater((next) => {
@@ -158,6 +179,8 @@ if (!gotLock) {
     pythonKernel.dispose()
     disposeTerminals()
     chat?.cancel()
+    runManager?.dispose()
+    void planManager?.dispose()
     phone?.stop()
     void collabHost?.stop()
     void collabGuest?.leave()
@@ -522,6 +545,91 @@ function registerIpc(): void {
     chat?.approve(String(id ?? ''), Boolean(allow))
   })
 
+  ipcMain.handle(IPC.runsCreate, async (_event, request: unknown) => {
+    if (!runManager) throw new Error('Runs are not ready.')
+    if (collabGuest?.isActive) throw new Error('Background runs are host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    const record = (request ?? {}) as Record<string, unknown>
+    return runManager.create({
+      task: String(record.task ?? ''),
+      root: String(record.root ?? '')
+    })
+  })
+
+  ipcMain.handle(IPC.runsList, () => runManager?.list() ?? [])
+
+  ipcMain.handle(IPC.runsCancel, (_event, id: unknown) => {
+    runManager?.cancel(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.runsApprove, (_event, id: unknown, approvalId: unknown, allow: unknown) => {
+    if (collabGuest?.isActive) return
+    runManager?.approve(String(id ?? ''), String(approvalId ?? ''), Boolean(allow))
+  })
+
+  ipcMain.handle(IPC.runsDiff, (_event, id: unknown) => {
+    if (!runManager) {
+      return { files: [], diff: '', truncated: false, error: 'Runs are not ready.' }
+    }
+    return runManager.diff(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.runsDiscard, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Background runs are host-only.')
+    return runManager?.discard(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.runsRemove, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Background runs are host-only.')
+    runManager?.remove(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.plansStatus, () => {
+    if (!planManager) {
+      return { kind: 'file', postgresConfigured: false, error: 'Plans are not ready.' }
+    }
+    return planManager.status()
+  })
+
+  ipcMain.handle(IPC.plansList, () => planManager?.list() ?? [])
+
+  ipcMain.handle(IPC.plansCreate, async (_event, request: unknown) => {
+    if (!planManager) throw new Error('Plans are not ready.')
+    if (collabGuest?.isActive) throw new Error('Planning is host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    const record = (request ?? {}) as Record<string, unknown>
+    return planManager.create(String(record.goal ?? ''), String(record.root ?? ''))
+  })
+
+  ipcMain.handle(IPC.plansApprove, (_event, id: unknown) => {
+    if (!planManager) throw new Error('Plans are not ready.')
+    if (collabGuest?.isActive) throw new Error('Planning is host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    return planManager.approve(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.plansResume, (_event, id: unknown) => {
+    if (!planManager) throw new Error('Plans are not ready.')
+    if (collabGuest?.isActive) throw new Error('Planning is host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    return planManager.resume(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.plansCancel, (_event, id: unknown) => {
+    if (!planManager) throw new Error('Plans are not ready.')
+    if (collabGuest?.isActive) throw new Error('Planning is host-only.')
+    return planManager.cancel(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.plansRemove, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Planning is host-only.')
+    return planManager?.remove(String(id ?? ''))
+  })
+
   ipcMain.handle(IPC.phoneStatus, () => {
     return (
       phone?.status() ?? {
@@ -565,10 +673,15 @@ function registerIpc(): void {
           (filePath, content) => sendIde(IPC.editorFileChanged, { path: filePath, content, live: true }),
           {
             send: (text, context, sink) => {
-              void chat?.sendMessage(text, context, (channel, ...args) => {
-                sink(channel, ...args)
-                sendIde(channel, ...args)
-              })
+              void chat?.sendMessage(
+                text,
+                context,
+                (channel, ...args) => {
+                  sink(channel, ...args)
+                  sendIde(channel, ...args)
+                },
+                { allowPlan: false }
+              )
             },
             cancel: () => chat?.cancel(),
             reset: () => chat?.reset(),
@@ -720,9 +833,12 @@ function registerIpc(): void {
           ? `[MODE: explain] ${spoken}The user highlighted this portion of the code in their editor. Explain in two or three one-line bullets what this highlighted code does, and any bug or risk in it. Bullets only, not a paragraph. Quote the real identifiers and values; don't restate the whole file.\n\n${text}`
           : `[MODE: explain] ${spoken}Explain this editor content in two or three one-line bullets: what the code does and any bug or risk. Bullets only, not a paragraph. Tie it to the interviewer's points above only when relevant.\n\n${text}`
       } else if (chosen === 'solve') {
-        prompt = `[MODE: solve] This is what I have in my editor. If it is a task or request (for example "write a recursive script to count a word"), implement it now: give the complete working code with short # comments on the non-obvious lines (no docstrings). If it is existing code, fix or extend it instead. Don't restate the task, don't give a plan, just the code and at most one short bullet of notes.\n\n${text}`
+        const anchor = selected
+          ? `The content below is my selection starting at line ${editorSnapshot?.selection?.fromLine ?? 1}.`
+          : 'The content below starts at line 1 of my editor buffer.'
+        prompt = `[MODE: solve] ${anchor} If the request asks me to write, implement or solve a coding exercise, give one bullet on the approach and complexity, then a complete correct implementation in one code block, then unit tests in a second code block covering empty input, case, duplicates and edge cases; do not edit my files. Otherwise pick the portion that best answers the request (or the core logic near my selection when there is no separate request), explain what that portion does in two to four short one-line bullets (any bug or risk too), and end with one final line exactly [HIGHLIGHT start-end] using 1-based line numbers of that portion in my editor buffer.\n\n${text}`
       } else {
-        prompt = `[MODE: plan] This is what I have in my editor. Give at most three one-line bullets. Don't write the full implementation.\n\n${text}`
+        prompt = `[MODE: plan] This is what I have in my editor. Treat it as functional and non-functional requirements and produce an end-to-end plan: scope and assumptions, architecture and component responsibilities, data flow, APIs and data model, how each non-functional requirement is met (scale, latency, availability, security, observability, cost), phased milestones with acceptance criteria, key risks with mitigations, and a test strategy. Use short bold section labels and bullets; don't write the full implementation.\n\n${text}`
       }
       void runner?.prompt(prompt, chosen, false)
     }
@@ -768,6 +884,28 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.settingsStatus, () => getSettingsStatus())
+
+  ipcMain.handle(IPC.wslStatus, (): Promise<WslStatus> => getWslStatus())
+
+  ipcMain.handle(
+    IPC.settingsSaveRuntime,
+    (_event, requestedRuntime: unknown, distro: unknown): SaveResult => {
+      if (requestedRuntime !== 'host' && requestedRuntime !== 'wsl') {
+        return { ok: false, status: getSettingsStatus(), error: 'Unknown runtime.' }
+      }
+      try {
+        const status = saveRuntime(requestedRuntime, String(distro ?? ''))
+        pythonKernel.restart()
+        return { ok: true, status }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
 
   ipcMain.handle(IPC.logsOpen, async () => {
     logLine('app', 'opening logs folder')
@@ -984,23 +1122,6 @@ function registerIpc(): void {
   )
 
   ipcMain.handle(IPC.dockerStatus, async (): Promise<DockerStatus> => {
-    const binaries = ['docker']
-    if (process.platform === 'win32') {
-      const programFiles = process.env.ProgramFiles
-      const programFilesX86 = process.env['ProgramFiles(x86)']
-      const localAppData = process.env.LOCALAPPDATA
-      if (programFiles) {
-        binaries.push(join(programFiles, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe'))
-      }
-      if (programFilesX86) {
-        binaries.push(
-          join(programFilesX86, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe')
-        )
-      }
-      if (localAppData) {
-        binaries.push(join(localAppData, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe'))
-      }
-    }
     const probe = (binary: string, args: string[]): Promise<string> =>
       new Promise((resolve, reject) => {
         execFile(
@@ -1013,22 +1134,49 @@ function registerIpc(): void {
           }
         )
       })
-    const probeAny = async (args: string[]): Promise<string> => {
-      let lastError: unknown = null
-      for (const binary of binaries) {
-        try {
-          return await probe(binary, args)
-        } catch (error) {
-          lastError = error
+
+    let probeDocker: (args: string[]) => Promise<string>
+    if (process.platform === 'win32' && resolveRuntime() === 'wsl') {
+      const wsl = await getWslStatus()
+      const distro = wsl.defaultDistro
+      if (!distro) return { installed: false, running: false, version: '' }
+      probeDocker = (args) => probe(WSL_EXE, wslExecArgs(distro, ['docker', ...args]))
+    } else {
+      const binaries = ['docker']
+      if (process.platform === 'win32') {
+        const programFiles = process.env.ProgramFiles
+        const programFilesX86 = process.env['ProgramFiles(x86)']
+        const localAppData = process.env.LOCALAPPDATA
+        if (programFiles) {
+          binaries.push(join(programFiles, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe'))
+        }
+        if (programFilesX86) {
+          binaries.push(
+            join(programFilesX86, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe')
+          )
+        }
+        if (localAppData) {
+          binaries.push(join(localAppData, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe'))
         }
       }
-      throw lastError ?? new Error('docker was not found')
+      probeDocker = async (args) => {
+        let lastError: unknown = null
+        for (const binary of binaries) {
+          try {
+            return await probe(binary, args)
+          } catch (error) {
+            lastError = error
+          }
+        }
+        throw lastError ?? new Error('docker was not found')
+      }
     }
+
     try {
-      const version = await probeAny(['--version'])
+      const version = await probeDocker(['--version'])
       let running = false
       try {
-        await probeAny(['info', '--format', '{{.ServerVersion}}'])
+        await probeDocker(['info', '--format', '{{.ServerVersion}}'])
         running = true
       } catch {
         running = false
@@ -1076,6 +1224,8 @@ function registerIpc(): void {
   ipcMain.handle(IPC.settingsSaveGitlabToken, (_event, key: unknown) =>
     saveCloudToken(key, saveGitlabToken)
   )
+
+  ipcMain.handle(IPC.settingsSavePgUrl, (_event, url: unknown) => saveCloudToken(url, savePgUrl))
 
   ipcMain.handle(IPC.cloudRepos, (_event, provider: unknown, search: unknown) => {
     if (provider !== 'github' && provider !== 'gitlab') {
@@ -1263,7 +1413,8 @@ function normalizeChatContext(value: unknown): ChatContext | null {
     activePath: typeof raw.activePath === 'string' ? raw.activePath : null,
     activeName: typeof raw.activeName === 'string' ? raw.activeName : null,
     dirty: raw.dirty === true,
-    snapshot
+    snapshot,
+    mode: isMode(raw.mode) ? raw.mode : undefined
   }
 }
 

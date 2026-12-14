@@ -17,6 +17,7 @@ import type {
   EditorSnapshot,
   GitActionResult,
   GitStatusInfo,
+  HighlightTarget,
   IdeInjectInfo,
   LicenseActivation,
   LicenseStatus,
@@ -25,10 +26,19 @@ import type {
   OpenedFile,
   PhonePairing,
   PhoneStatus,
+  PlanCreateRequest,
+  PlanEvent,
+  PlanInfo,
+  PlanStoreStatus,
   ProjectTree,
   Provider,
   PullRequestResult,
   PythonResult,
+  RunCreateRequest,
+  RunDiff,
+  RunEvent,
+  RunInfo,
+  RuntimeKind,
   SaveResult,
   SavedFile,
   UpdateStatus,
@@ -41,7 +51,8 @@ import type {
   TerminalSessionInfo,
   TranscriptAppendInput,
   TranscriptEntry,
-  TranscriptState
+  TranscriptState,
+  WslStatus
 } from '../shared/types'
 
 function subscribe<T extends unknown[]>(
@@ -115,6 +126,7 @@ contextBridge.exposeInMainWorld('smartide', {
   saveFile: (path: string | null, content: string, suggestedName: string) =>
     ipcRenderer.invoke(IPC.fileSave, path, content, suggestedName) as Promise<SavedFile | null>,
   dockerStatus: () => ipcRenderer.invoke(IPC.dockerStatus) as Promise<DockerStatus>,
+  wslStatus: () => ipcRenderer.invoke(IPC.wslStatus) as Promise<WslStatus>,
   transcribe: (samples: Float32Array) =>
     ipcRenderer.invoke(IPC.sttTranscribe, samples) as Promise<SttResult>,
   sttStatus: () => ipcRenderer.invoke(IPC.sttStatus) as Promise<SttStatus>,
@@ -163,6 +175,10 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveGithubToken, key) as Promise<SaveResult>,
     saveGitlabToken: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveGitlabToken, key) as Promise<SaveResult>,
+    savePgUrl: (url: string) =>
+      ipcRenderer.invoke(IPC.settingsSavePgUrl, url) as Promise<SaveResult>,
+    saveRuntime: (runtime: RuntimeKind, distro: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveRuntime, runtime, distro) as Promise<SaveResult>,
     listModels: (provider: Provider, refresh = false) =>
       ipcRenderer.invoke(IPC.settingsListModels, provider, refresh) as Promise<ModelListResult>
   },
@@ -186,6 +202,29 @@ contextBridge.exposeInMainWorld('smartide', {
       subscribe(IPC.chatApproval, callback),
     onDone: (callback: (info: { aborted: boolean }) => void) => subscribe(IPC.chatDone, callback),
     onError: (callback: (message: string) => void) => subscribe(IPC.chatError, callback)
+  },
+  runs: {
+    create: (request: RunCreateRequest) =>
+      ipcRenderer.invoke(IPC.runsCreate, request) as Promise<RunInfo>,
+    list: () => ipcRenderer.invoke(IPC.runsList) as Promise<RunInfo[]>,
+    cancel: (id: string) => ipcRenderer.invoke(IPC.runsCancel, id),
+    approve: (id: string, approvalId: string, allow: boolean) =>
+      ipcRenderer.invoke(IPC.runsApprove, id, approvalId, allow),
+    diff: (id: string) => ipcRenderer.invoke(IPC.runsDiff, id) as Promise<RunDiff>,
+    discard: (id: string) => ipcRenderer.invoke(IPC.runsDiscard, id),
+    remove: (id: string) => ipcRenderer.invoke(IPC.runsRemove, id),
+    onEvent: (callback: (event: RunEvent) => void) => subscribe(IPC.runsEvent, callback)
+  },
+  plans: {
+    status: () => ipcRenderer.invoke(IPC.plansStatus) as Promise<PlanStoreStatus>,
+    list: () => ipcRenderer.invoke(IPC.plansList) as Promise<PlanInfo[]>,
+    create: (request: PlanCreateRequest) =>
+      ipcRenderer.invoke(IPC.plansCreate, request) as Promise<PlanInfo>,
+    approve: (id: string) => ipcRenderer.invoke(IPC.plansApprove, id) as Promise<PlanInfo>,
+    resume: (id: string) => ipcRenderer.invoke(IPC.plansResume, id) as Promise<PlanInfo>,
+    cancel: (id: string) => ipcRenderer.invoke(IPC.plansCancel, id) as Promise<PlanInfo>,
+    remove: (id: string) => ipcRenderer.invoke(IPC.plansRemove, id),
+    onEvent: (callback: (event: PlanEvent) => void) => subscribe(IPC.plansEvent, callback)
   },
   collab: {
     status: () => ipcRenderer.invoke(IPC.collabStatus) as Promise<CollabState>,
@@ -219,6 +258,8 @@ contextBridge.exposeInMainWorld('smartide', {
     subscribe(IPC.ideInject, callback),
   onIdeReplace: (callback: (info: { find: string; replaceWith: string }) => void) =>
     subscribe(IPC.ideReplaceRequest, callback),
+  onIdeHighlight: (callback: (target: HighlightTarget) => void) =>
+    subscribe(IPC.ideHighlight, callback),
   onEditorContext: (callback: (snapshot: EditorSnapshot | null) => void) =>
     subscribe(IPC.editorContext, callback),
   onFileChanged: (callback: (info: EditorFileChanged) => void) =>
