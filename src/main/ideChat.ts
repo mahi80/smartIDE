@@ -22,6 +22,7 @@ import type {
 import { logError } from './log'
 import { PauseGate } from './pauseGate'
 import { PONYTAIL_RULES } from './ponytail'
+import { QUALITY_RULES } from './quality'
 import { resolveApiKey, resolveModel } from './settings'
 import { analyzableRoots, graphExplain, graphImpact, graphMap } from './repoGraph'
 
@@ -488,7 +489,7 @@ export class IdeChatAgent {
     })
 
     const graphAvailable = this.graphRoots.length > 0
-    const sections = [SYSTEM_PROMPT, PONYTAIL_RULES]
+    const sections = [SYSTEM_PROMPT, PONYTAIL_RULES, QUALITY_RULES]
     if (graphAvailable) sections.push(GRAPH_PROMPT)
     if (this.planAllowed) sections.push(PLAN_PROMPT)
     const systemPrompt = sections.join('\n\n')

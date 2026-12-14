@@ -34,7 +34,7 @@ const MAX_OUTPUT = 200_000
 const DIFF_CAP = 200_000
 
 export const RUN_DIRECTIVE = `Mode for this request: autonomous coding run inside an isolated Git worktree.
-- Work only inside this worktree. Inspect the code before editing. After editing, run the relevant tests, build or typecheck with run_command and fix failures until they pass or you need my approval.
+- Work only inside this worktree. Inspect the code before editing. After editing, run the relevant lint, tests, build or typecheck with run_command and fix failures until they pass or you need my approval.
 - Commands need my approval; keep them focused and say briefly what each one verifies.
 - Do not ask questions or wait for clarification. Make reasonable assumptions and state them at the end.
 - Finish with a short summary: files changed, commands or tests run and their results, and anything still open.`

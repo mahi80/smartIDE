@@ -2,6 +2,7 @@ import { readdir } from 'node:fs/promises'
 import Anthropic from '@anthropic-ai/sdk'
 import { parsePlanText, type PlanDraft } from '../shared/plan'
 import { runTitle } from './runCore'
+import { QUALITY_RULES } from './quality'
 import { resolveApiKey, resolveModel } from './settings'
 
 const SKIP_ENTRIES = new Set([
@@ -29,7 +30,7 @@ Rules:
 - 2 to 6 steps. Each step is one concrete change a single agent can finish in one session.
 - The task field is a self-contained instruction: name the files or areas to touch, the expected behavior, and the acceptance checks (tests to add or run). Never ask questions.
 - A step may depend only on earlier step ids. Steps that touch different files should leave dependsOn empty so they can run in parallel.
-- The final step must verify the work (tests, typecheck or build) and depend on the implementation steps.
+- The final step must verify the work (lint, tests, typecheck or build) and depend on the implementation steps.
 - Keep the plan minimal; do not invent unrelated work.`
 
 async function projectSnapshot(root: string): Promise<string> {
@@ -65,7 +66,7 @@ export async function requestPlan(goal: string, root: string): Promise<PlanDraft
       {
         model: resolveModel(),
         max_tokens: 3000,
-        system: PLANNER_PROMPT,
+        system: `${PLANNER_PROMPT}\n\n${QUALITY_RULES}`,
         messages: [
           {
             role: 'user',
