@@ -67,11 +67,11 @@ test.describe('Git panel', () => {
 
   test('merges another branch after confirmation', async ({ smart }) => {
     const root = makeProject({ 'a.txt': 'a' }, { git: true })
-    execFileSync('git', ['checkout', '-q', '-b', 'topic'], { cwd: root })
+    gitOut(root, 'checkout', '-q', '-b', 'topic')
     writeFileSync(join(root, 'topic.txt'), 'topic')
-    execFileSync('git', ['add', '-A'], { cwd: root })
-    execFileSync('git', ['commit', '-q', '-m', 'topic work'], { cwd: root })
-    execFileSync('git', ['checkout', '-q', 'main'], { cwd: root })
+    gitOut(root, 'add', '-A')
+    gitOut(root, 'commit', '-q', '-m', 'topic work')
+    gitOut(root, 'checkout', '-q', 'main')
 
     const sheet = await openGit(smart, root)
     await sheet.getByPlaceholder('branch to bring in').fill('topic')
@@ -87,7 +87,7 @@ test.describe('Git panel', () => {
 
   test('declining the merge confirmation leaves the repo untouched', async ({ smart }) => {
     const root = makeProject({ 'a.txt': 'a' }, { git: true })
-    execFileSync('git', ['branch', 'other'], { cwd: root })
+    gitOut(root, 'branch', 'other')
     const head = gitOut(root, 'rev-parse', 'HEAD')
     const sheet = await openGit(smart, root)
     await sheet.getByPlaceholder('branch to bring in').fill('other')
@@ -101,8 +101,8 @@ test.describe('Git panel', () => {
     const bare = mkdtempSync(join(tmpdir(), 'smartide-e2e-bare-'))
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare])
     const root = makeProject({ 'a.txt': 'a' }, { git: true })
-    execFileSync('git', ['remote', 'add', 'origin', bare], { cwd: root })
-    execFileSync('git', ['push', '-q', '-u', 'origin', 'main'], { cwd: root })
+    gitOut(root, 'remote', 'add', 'origin', bare)
+    gitOut(root, 'push', '-q', '-u', 'origin', 'main')
     writeFileSync(join(root, 'b.txt'), 'b')
 
     const sheet = await openGit(smart, root)
@@ -119,16 +119,16 @@ test.describe('Git panel', () => {
     const other = mkdtempSync(join(tmpdir(), 'smartide-e2e-other-'))
     execFileSync('git', ['clone', '-q', bare, other])
     writeFileSync(join(other, 'c.txt'), 'c')
-    execFileSync('git', ['add', '-A'], { cwd: other })
-    execFileSync('git', ['-c', 'user.name=Other', '-c', 'user.email=o@example.invalid', 'commit', '-q', '-m', 'from other'], { cwd: other })
-    execFileSync('git', ['push', '-q'], { cwd: other })
+    gitOut(other, 'add', '-A')
+    gitOut(other, '-c', 'user.name=Other', '-c', 'user.email=o@example.invalid', 'commit', '-q', '-m', 'from other')
+    gitOut(other, 'push', '-q')
     await sheet.getByRole('button', { name: 'Pull' }).click()
     await expect.poll(() => gitOut(root, 'log', '-1', '--pretty=%s')).toBe('from other')
   })
 
   test('a GitHub origin offers to open a pull request', async ({ smart }) => {
     const root = makeProject({ 'a.txt': 'a' }, { git: true })
-    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/example/demo.git'], { cwd: root })
+    gitOut(root, 'remote', 'add', 'origin', 'https://github.com/example/demo.git')
     const sheet = await openGit(smart, root)
     await expect(sheet.getByRole('button', { name: 'Open pull request' })).toBeDisabled()
     await sheet.getByPlaceholder('Title').fill('My PR')

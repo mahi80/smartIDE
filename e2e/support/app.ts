@@ -140,8 +140,16 @@ export function makeProject(files: Record<string, string>, options: { git?: bool
   return root
 }
 
+const GIT_IDENTITY = {
+  GIT_AUTHOR_NAME: 'E2E',
+  GIT_AUTHOR_EMAIL: 'e2e@example.invalid',
+  GIT_COMMITTER_NAME: 'E2E',
+  GIT_COMMITTER_EMAIL: 'e2e@example.invalid'
+}
+
+/** Run git in a test fixture with a fixed identity (CI runners have no global one). */
 export function gitOut(root: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', env: { ...process.env, ...GIT_IDENTITY } }).trim()
 }
 
 type Fixtures = {
