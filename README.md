@@ -224,10 +224,11 @@ How it is built:
 SmartIDE is free to try for **3 months** from first launch. After the trial ends the IDE asks for a licence key.
 
 - **Machine ID** — Settings → Licence (or the activation screen) shows it as 8 groups of 4 characters. It is a hash of an OS identifier (Windows MachineGuid, macOS IOPlatformUUID, Linux machine-id), not your name or hardware serials.
-- **Key** — $20, perpetual for that machine. Send the Machine ID to get your key, then paste it into the activation screen.
+- **Price** — $20, perpetual for that machine. The first 3 months are free; after that the app asks for a licence key.
+- **Getting a key** — send the Machine ID shown in Settings → Licence (with your order reference). Keys are issued from a separate private signer repository (`mahi80/smartide-license-tool`, not public): the issuer runs its **Issue SmartIDE licence** workflow with your Machine ID and sends back the resulting key. Paste it into the activation screen.
 - Activation is **offline**: the app verifies an Ed25519 signature against a public key embedded in the build, so no account or server round-trip is needed and keys keep working without internet.
 - Moving to a new laptop means a new Machine ID and a new key. Deleting the app data folder starts a fresh trial; the licence itself is tied to the machine.
-- Keys are signed with a private key kept in a separate private repository; only the public key ships in the app.
+- The signer holds the Ed25519 private key in its Actions secret; only the public verification key ships in the app, so the app can check a key without being able to create one.
 
 To read the Machine ID without opening the app, run this in Windows PowerShell 5.1 (same algorithm as the app — SHA-256 of `smartide:` plus the Windows MachineGuid, first 16 bytes):
 
