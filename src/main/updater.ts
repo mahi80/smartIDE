@@ -80,6 +80,10 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
     return status
   }
   if (checking) return status
+  // checkForUpdates() resolves once the check finishes, not when the download
+  // does; a second call mid-download starts a rival writer in the same pending
+  // folder and the finished file fails to rename into place.
+  if (status.state === 'downloading' || status.state === 'ready') return status
   checking = true
   try {
     if (process.platform === 'win32') {
