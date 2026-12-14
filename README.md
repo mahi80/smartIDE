@@ -1,21 +1,28 @@
 # SmartIDE
 
+SmartIDE is a compact desktop coding workspace: a small IDE with a project tree, editor, terminal and git panel, a floating assistant overlay summoned with one shortcut, repository chat that reads your code and asks for approval before every edit, parallel plan runs in isolated worktrees, and a live session another machine can join from one link. API keys stay encrypted on the machine that saved them.
+
+## What's new in 0.1.22
+
+- Remote sessions: on Windows the floating overlay now stays visible inside Remote Desktop sessions, so whoever is remoting in sees it instead of clicking an invisible window that steals focus and keystrokes.
+- Click-through is remembered: the overlay's mouse mode survives restarts and has a toggle in Settings → Overlay window (Interactive / Click-through). Ctrl+Alt+M still toggles it anywhere.
+
 ## Demo
 
 [![SmartIDE demo: the floating overlay answers, then a plan runs with two parallel agents while the floating monitor shows pause and per-command approvals](docs/media/smartide-demo.gif)](https://cdn.jsdelivr.net/gh/mahi80/smartide-downloads@main/docs/media/smartide-demo.mp4)
 
 The preview above plays inline (silent). **[Watch the 2-minute walkthrough with voice-over (MP4)](https://cdn.jsdelivr.net/gh/mahi80/smartide-downloads@main/docs/media/smartide-demo.mp4)** — one real take, recorded on Windows; to keep a copy, [download the MP4](https://github.com/mahi80/smartide-downloads/releases/download/v0.1.22/smartide-demo.mp4).
 
-The walkthrough shows the whole loop: press one shortcut and the answer streams into a floating panel that is excluded from screen capture; open a small IDE with a project tree, editor, terminal and git panel; ask the repository chat to summarize the code; hand it a plan and watch two agents work in parallel while a floating monitor shows each step and lets you pause, approve or stop it; start a live session and have a second laptop join over a one-time link, edit the same files and download the project as a zip; and the licence card — 3 months free, then $20 once, verified offline. API keys stay encrypted on the machine that saved them.
+The walkthrough shows the whole loop: press one shortcut and the answer streams into a floating panel beside your editor; open a small IDE with a project tree, editor, terminal and git panel; ask the repository chat to summarize the code; hand it a plan and watch two agents work in parallel while a floating monitor shows each step and lets you pause, approve or stop it; start a live session and have a second laptop join over a one-time link, edit the same files and download the project as a zip; and the licence card — 3 months free, then $20 once, verified offline. API keys stay encrypted on the machine that saved them.
 
 ### Why this instead of Antigravity?
 
 They are different tools.
 
 - **Antigravity** is a heavyweight agentic IDE. It plans and executes long autonomous coding sessions and verifies its work in a browser. That is the right shape for shipping a feature while you do something else.
-- **SmartIDE** is deliberately smaller — an interview copilot. It is built for the moments when you must perform live: one shortcut answers in an overlay that screen sharing does not capture, the repo chat reads your code and asks for approval before every edit (with Undo), a one-link live session brings in a second pair of eyes, and your API keys never leave your machine.
+- **SmartIDE** is deliberately smaller. One shortcut opens a floating assistant beside your editor, the repo chat reads your code and asks for approval before every edit (with Undo), a one-link live session brings in a second pair of eyes, and your API keys never leave your machine.
 
-Use Antigravity to build the project; use SmartIDE in the interview.
+Use Antigravity for long unattended runs; keep SmartIDE for the changes you want to review as they happen.
 
 ## Install (one click)
 
@@ -131,7 +138,7 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 - Install Python packages from a console cell with `!pip install <pkg>`; they land in the interpreter the kernel runs. The editor autocompletes imports and module members, and shows AI suggestions you accept with `Tab`.
 - **Terminal** (the Terminal button, or `Ctrl`/`Cmd` plus the backtick key) opens a real shell — `cmd.exe` on Windows, your login shell on macOS — in the output panel, started in the current project folder. Run `claude` there and it edits the same workspace you have open; the session keeps running when you switch tabs or hide the panel. **Restart** starts a fresh shell in the current folder. When a tool in the terminal changes the open file on disk, the editor reloads it automatically; if you have unsaved edits, you get a warning instead so your save cannot silently overwrite the change.
 - The overlay starts listening on launch; the mic button pauses/resumes. Every transcript line has **×** to hide it and **R** restores hidden lines.
-- **Max** in the overlay titlebar maximizes or restores the window (it stays excluded from screen capture). Drag the horizontal grip under the transcript or above the code mirror to resize either pane and free up room for answers.
+- **Max** in the overlay titlebar maximizes or restores the window. Drag the horizontal grip under the transcript or above the code mirror to resize either pane and free up room for answers.
 - Drag the dividers between the project list, the editor and the Assistant to resize them, and the divider above the bottom dock to grow or shrink it. Output and Terminal share the dock side by side, with a divider between them. Sizes are remembered per Windows/macOS user.
 - Files open in **tabs**: clicking another file in the tree adds a tab instead of replacing the current buffer, clicking an already-open file focuses its tab, and `Ctrl+W` closes a tab (middle-click works too). Each tab keeps its own undo history and unsaved state; switching is `Ctrl+Tab` / `Ctrl+Shift+Tab`.
 - Syntax highlighting covers Python, JavaScript/TypeScript (including JSX/TSX), JSON, HTML, CSS, Markdown, SQL and YAML. Markdown tabs have a **Preview** toggle, and `.csv`/`.tsv` files open in a scrollable table with a **Raw** toggle for editing the text.
