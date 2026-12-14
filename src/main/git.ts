@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type {
-  CloudProvider,
   GitActionResult,
   GitChange,
   GitStatusInfo,
@@ -9,50 +8,13 @@ import type {
 } from '../shared/types'
 import { gitBinary } from './binaries'
 import { createPullRequest, gitAuthEnv } from './cloud'
+import { parseRemote } from './gitRemote'
 import { logError } from './log'
 import { parseNameStatus } from './runCore'
 
 const execFileAsync = promisify(execFile)
 const READ_TIMEOUT_MS = 20_000
 const NETWORK_TIMEOUT_MS = 300_000
-
-interface ParsedRemote {
-  host: CloudProvider | null
-  hostName: string
-  owner: string
-  repo: string
-  url: string
-}
-
-function parseRemote(url: string | null): ParsedRemote | null {
-  if (!url) return null
-  const trimmed = url.trim()
-  let host = ''
-  let path = ''
-  const https = /^https?:\/\/([^/]+)\/(.+)$/i.exec(trimmed)
-  if (https) {
-    host = https[1]
-    path = https[2]
-  } else {
-    const scp = /^(?:ssh:\/\/)?(?:[^@/]+@)?([^/:]+)[:/](.+)$/i.exec(trimmed)
-    if (!scp) return null
-    host = scp[1]
-    path = scp[2]
-  }
-  host = host.toLowerCase()
-  path = path.replace(/^\/+/, '').replace(/\.git$/, '').replace(/\/+$/, '')
-  const parts = path.split('/').filter(Boolean)
-  if (parts.length < 2) return null
-  const hostProvider: CloudProvider | null =
-    host === 'github.com' ? 'github' : host === 'gitlab.com' ? 'gitlab' : null
-  return {
-    host: hostProvider,
-    owner: parts.slice(0, -1).join('/'),
-    repo: parts[parts.length - 1],
-    hostName: host,
-    url: trimmed
-  }
-}
 
 function describe(error: unknown): string {
   const stderr = (error as { stderr?: unknown })?.stderr
