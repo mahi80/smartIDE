@@ -15,6 +15,18 @@ https://github.com/user-attachments/assets/0a0a1d85-05fd-458e-b6af-f6ebecdbf8cd
 - **Updates download reliably** (from 0.1.25): a second update check during an active download no longer starts a rival download into the same folder, which could make the finished file fail to install.
 - **Skills with Windows line endings** (from 0.1.25): a `SKILL.md` saved with CRLF endings now parses its frontmatter correctly, so its description and metadata are picked up instead of falling back to the body text.
 
+## How SmartIDE differs
+
+|  | **SmartIDE** | **Heavyweight agentic IDE** (e.g. Antigravity) | **Editor + AI plugin** (e.g. VS Code + Copilot) |
+| --- | --- | --- | --- |
+| Everyday shape | Floating overlay on one shortcut, plus a compact IDE | Full IDE built around long autonomous sessions | Your existing editor with a chat sidebar |
+| Who checks the work | You, as it happens: commands wait for approval, edits are undoable | The agent runs to completion, then verifies in a browser | You accept suggestions one at a time |
+| Parallel agents | Up to ten runs at once in isolated git worktrees; per-run diff, merge or discard | Agent manager for long missions (varies by vendor) | No built-in worktree isolation |
+| Second pair of eyes | One link: a guest joins in a browser, edits land on your disk | Account-based collaboration | Extension-dependent |
+| Credentials | Keys encrypted on-device, or a Claude subscription seat via Claude Code CLI | Vendor account | Vendor account |
+| Model choice | Anthropic, OpenRouter fallback, Qoder CLI, Claude CLI | Vendor-selected | Vendor-selected |
+| Price | 3-month trial, then $20 once per machine | Plan-dependent | Subscription per seat |
+
 ### Why this instead of Antigravity?
 
 They are different tools.
