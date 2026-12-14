@@ -156,7 +156,7 @@ const PLAN_PROMPT = `This chat can also turn a large goal into an execution plan
 const PLAN_TOOL: Anthropic.Tool = {
   name: 'create_plan',
   description:
-    'Turn a multi-step goal into a draft execution plan: an ordered DAG of 2-8 steps on separate git worktrees. The user reviews the plan and starts it from the Runs dock. Use only for goals that span several files or subsystems.',
+    'Turn a multi-step goal into a draft execution plan: an ordered DAG of steps on separate git worktrees. The user reviews the plan and starts it from the Runs dock. Use only for goals that span several files or subsystems.',
   input_schema: {
     type: 'object',
     properties: {
