@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, makeProject, openProject, setEditorText, test } from './support/app'
+import { MOD, expect, makeProject, openProject, setEditorText, test } from './support/app'
 
 test.describe('Python console', () => {
   test('Run executes the buffer and shows stdout', async ({ smart }) => {
@@ -13,7 +13,7 @@ test.describe('Python console', () => {
 
   test('Ctrl+Enter runs and errors show the traceback', async ({ smart }) => {
     await setEditorText(smart, 'raise ValueError("boom")')
-    await smart.ide.keyboard.press('Control+Enter')
+    await smart.ide.keyboard.press(`${MOD}+Enter`)
     const err = smart.ide.locator('.editor-output-body pre.err')
     await expect(err).toContainText('ValueError', { timeout: 45_000 })
     await expect(err).toContainText('boom')
@@ -22,39 +22,39 @@ test.describe('Python console', () => {
   test('the kernel keeps state between runs until it is restarted', async ({ smart }) => {
     const out = smart.ide.locator('.editor-output-body pre.out')
     await setEditorText(smart, 'counter = 41')
-    await smart.ide.keyboard.press('Control+Enter')
+    await smart.ide.keyboard.press(`${MOD}+Enter`)
     await expect(smart.ide.locator('.editor-output-body')).toContainText(/No output\.|^$/, { timeout: 45_000 })
 
     await setEditorText(smart, 'print(counter + 1)')
-    await smart.ide.keyboard.press('Control+Enter')
+    await smart.ide.keyboard.press(`${MOD}+Enter`)
     await expect(out).toHaveText('42', { timeout: 45_000 })
 
     await smart.ide.getByRole('button', { name: 'Restart Kernel' }).click()
     await setEditorText(smart, 'print(counter)')
-    await smart.ide.keyboard.press('Control+Enter')
+    await smart.ide.keyboard.press(`${MOD}+Enter`)
     await expect(smart.ide.locator('.editor-output-body pre.err')).toContainText('NameError', { timeout: 45_000 })
   })
 
   test('running a selection runs only the selected code', async ({ smart }) => {
     await setEditorText(smart, 'print("first")\nprint("second")')
     // Select the first line only.
-    await smart.ide.keyboard.press('Control+Home')
+    await smart.ide.keyboard.press(`${MOD}+Home`)
     await smart.ide.keyboard.press('Shift+End')
-    await smart.ide.keyboard.press('Control+Enter')
+    await smart.ide.keyboard.press(`${MOD}+Enter`)
     const out = smart.ide.locator('.editor-output-body pre.out')
     await expect(out).toHaveText('first', { timeout: 45_000 })
   })
 
   test('an empty buffer is not sent to the kernel', async ({ smart }) => {
     await setEditorText(smart, '   ')
-    await smart.ide.keyboard.press('Control+Enter')
+    await smart.ide.keyboard.press(`${MOD}+Enter`)
     await expect(smart.ide.locator('.editor-status')).toContainText('Nothing to run')
   })
 
   test('Clear empties the output and Hide/Show toggles the dock', async ({ smart }) => {
     const { ide } = smart
     await setEditorText(smart, 'print("x")')
-    await ide.keyboard.press('Control+Enter')
+    await ide.keyboard.press(`${MOD}+Enter`)
     await expect(ide.locator('.editor-output-body pre.out')).toHaveText('x', { timeout: 45_000 })
     await ide.locator('.dock-output').getByRole('button', { name: 'Clear' }).click()
     await expect(ide.locator('.editor-output-body pre')).toHaveCount(0)

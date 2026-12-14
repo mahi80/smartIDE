@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, launchSmartIde, setEditorText, test, type SmartIde } from './support/app'
+import { expect, launchSmartIde, setEditorText, test, userDataDir, type SmartIde } from './support/app'
 
 function settingsFile(smart: SmartIde): any {
-  return JSON.parse(readFileSync(join(smart.home, '.config', 'smartide', 'settings.json'), 'utf8'))
+  return JSON.parse(readFileSync(join(userDataDir(smart.home), 'settings.json'), 'utf8'))
 }
 
 async function overlayVisible(smart: SmartIde): Promise<boolean> {

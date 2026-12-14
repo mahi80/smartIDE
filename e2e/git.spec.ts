@@ -1,8 +1,34 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { expect, gitOut, launchSmartIde, makeProject, openProject, test } from './support/app'
+import { delimiter, join } from 'node:path'
+import { expect, fixtureGitEnv, gitOut, launchSmartIde, makeProject, openProject, test } from './support/app'
+
+/** git run outside any repo (init --bare, clone), with the fixture config. */
+function git(...args: string[]): string {
+  return execFileSync('git', args, { encoding: 'utf8', env: fixtureGitEnv() }).trim()
+}
+
+/**
+ * A bin dir whose `git` records the auth-related environment the app hands to
+ * each git process, then runs the real git. Returns the dir and the log path.
+ */
+function recordingGit(): { bin: string; log: string } {
+  const bin = mkdtempSync(join(tmpdir(), 'smartide-e2e-gitbin-'))
+  const log = join(bin, 'git-env.log')
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  writeFileSync(
+    join(bin, 'git'),
+    [
+      '#!/bin/sh',
+      `{ printf 'ARGS %s\\n' "$*"; env | grep -E '^GIT_CONFIG_(COUNT|KEY_|VALUE_)' || true; } >> '${log}'`,
+      `exec '${realGit}' "$@"`,
+      ''
+    ].join('\n')
+  )
+  chmodSync(join(bin, 'git'), 0o755)
+  return { bin, log }
+}
 
 async function openGit(smart: Parameters<typeof openProject>[0], root: string) {
   await openProject(smart, root)
@@ -99,7 +125,7 @@ test.describe('Git panel', () => {
 
   test('pushes and pulls with an origin remote', async ({ smart }) => {
     const bare = mkdtempSync(join(tmpdir(), 'smartide-e2e-bare-'))
-    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare])
+    git('init', '-q', '--bare', '-b', 'main', bare)
     const root = makeProject({ 'a.txt': 'a' }, { git: true })
     gitOut(root, 'remote', 'add', 'origin', bare)
     gitOut(root, 'push', '-q', '-u', 'origin', 'main')
@@ -113,17 +139,80 @@ test.describe('Git panel', () => {
     await expect(sheet.locator('.git-chip')).toHaveText('↑ 1')
     await sheet.getByRole('button', { name: 'Push' }).click()
     await expect(sheet.locator('.git-chip')).toHaveCount(0)
-    expect(execFileSync('git', ['--git-dir', bare, 'log', '-1', '--pretty=%s'], { encoding: 'utf8' }).trim()).toBe('add b')
+    expect(git('--git-dir', bare, 'log', '-1', '--pretty=%s')).toBe('add b')
 
     // Someone else pushes; Pull brings it in.
     const other = mkdtempSync(join(tmpdir(), 'smartide-e2e-other-'))
-    execFileSync('git', ['clone', '-q', bare, other])
+    git('clone', '-q', bare, other)
     writeFileSync(join(other, 'c.txt'), 'c')
     gitOut(other, 'add', '-A')
     gitOut(other, '-c', 'user.name=Other', '-c', 'user.email=o@example.invalid', 'commit', '-q', '-m', 'from other')
     gitOut(other, 'push', '-q')
     await sheet.getByRole('button', { name: 'Pull' }).click()
     await expect.poll(() => gitOut(root, 'log', '-1', '--pretty=%s')).toBe('from other')
+  })
+
+  test('pushes and pulls with an scp-style origin and sends no token to a non-GitHub/GitLab host', async ({ fake }) => {
+    // origin is "e2e-host:team/demo.git" (scp syntax), so git really takes its
+    // ssh transport. A repo-local core.sshCommand stands in for ssh and runs the
+    // remote command against a local folder: no network, no ssh daemon.
+    const server = mkdtempSync(join(tmpdir(), 'smartide-e2e-sshsrv-'))
+    const bare = join(server, 'team', 'demo.git')
+    git('init', '-q', '--bare', '-b', 'main', bare)
+    const fakeSsh = join(server, 'fake-ssh')
+    writeFileSync(
+      fakeSsh,
+      ['#!/bin/sh', '# simple ssh variant: $1 = host, $2 = remote command', `cd '${server}' || exit 1`, 'PATH="$(git --exec-path):$PATH" exec sh -c "$2"', ''].join('\n')
+    )
+    chmodSync(fakeSsh, 0o755)
+    const root = makeProject({ 'a.txt': 'a' }, { git: true })
+    const origin = 'e2e-host:team/demo.git'
+    gitOut(root, 'config', 'core.sshCommand', fakeSsh)
+    gitOut(root, 'config', 'ssh.variant', 'simple')
+    gitOut(root, 'remote', 'add', 'origin', origin)
+    gitOut(root, 'push', '-q', '-u', 'origin', 'main')
+    writeFileSync(join(root, 'b.txt'), 'b')
+
+    // Tokens are configured, so a header would be added if the host matched.
+    const { bin, log } = recordingGit()
+    const smart = await launchSmartIde(fake, {
+      env: {
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+        GITHUB_TOKEN: 'ghp_e2e_fake_token',
+        GITLAB_TOKEN: 'glpat-e2e-fake-token'
+      }
+    })
+    try {
+      const sheet = await openGit(smart, root)
+      await expect(sheet.locator('.git-remote')).toHaveText(origin)
+      await sheet.getByPlaceholder('Describe the change').fill('add b')
+      await sheet.getByRole('button', { name: 'Commit all' }).click()
+      await expect(sheet.locator('.git-chip')).toHaveText('↑ 1')
+      await sheet.getByRole('button', { name: 'Push' }).click()
+      await expect(sheet.locator('.git-chip')).toHaveCount(0)
+      expect(git('--git-dir', bare, 'log', '-1', '--pretty=%s')).toBe('add b')
+
+      const other = mkdtempSync(join(tmpdir(), 'smartide-e2e-other-'))
+      git('clone', '-q', bare, other)
+      writeFileSync(join(other, 'c.txt'), 'c')
+      gitOut(other, 'add', '-A')
+      gitOut(other, 'commit', '-q', '-m', 'from other')
+      gitOut(other, 'push', '-q')
+      await sheet.getByRole('button', { name: 'Pull' }).click()
+      await expect.poll(() => gitOut(root, 'log', '-1', '--pretty=%s')).toBe('from other')
+
+      // The app's own push and pull went through the recording git, with no
+      // extra http header config at all.
+      expect(existsSync(log)).toBe(true)
+      const recorded = readFileSync(log, 'utf8')
+      expect(recorded).toMatch(/^ARGS push\b/m)
+      expect(recorded).toMatch(/^ARGS pull\b/m)
+      expect(recorded).not.toContain('GIT_CONFIG_COUNT')
+      expect(recorded).not.toContain('extraheader')
+      expect(recorded).not.toContain('Authorization')
+    } finally {
+      await smart.close()
+    }
   })
 
   test('a GitHub origin offers to open a pull request', async ({ smart }) => {
@@ -158,7 +247,7 @@ test.describe('Clone dialog', () => {
     // Point "https://github.com/e2e/" at a local bare repo so no network is needed.
     const mirror = mkdtempSync(join(tmpdir(), 'smartide-e2e-mirror-'))
     const source = makeProject({ 'hello.py': 'print("cloned")\n' }, { git: true })
-    execFileSync('git', ['clone', '-q', '--bare', source, join(mirror, 'demo.git')])
+    git('clone', '-q', '--bare', source, join(mirror, 'demo.git'))
     const smart = await launchSmartIde(fake)
     try {
       writeFileSync(

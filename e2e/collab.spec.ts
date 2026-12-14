@@ -10,7 +10,8 @@ import {
   setEditorText,
   test,
   treeRow,
-  type SmartIde
+  type SmartIde,
+  MOD
 } from './support/app'
 
 /**
@@ -110,7 +111,7 @@ test.describe('live session between two SmartIDE instances', () => {
       await treeRow(guest, 'shared.py').click()
       await expect(editor(guest)).toContainText('value = "host"')
       await setEditorText(guest, 'value = "edited by guest"\n')
-      await guest.ide.keyboard.press('Control+S')
+      await guest.ide.keyboard.press(`${MOD}+S`)
       await expect.poll(() => readFileSync(join(root, 'shared.py'), 'utf8')).toBe('value = "edited by guest"\n')
 
       // Leaving restores the guest's own workspace and frees the host's slot.

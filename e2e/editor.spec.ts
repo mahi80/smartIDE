@@ -8,7 +8,8 @@ import {
   openProject,
   setEditorText,
   test,
-  treeRow
+  treeRow,
+  MOD
 } from './support/app'
 
 test.describe('editor', () => {
@@ -20,7 +21,7 @@ test.describe('editor', () => {
     await setEditorText(smart, 'x = 42\n')
     await expect(ide.locator('.editor-tab.active')).toHaveClass(/dirty/)
     await expect(ide.locator('.ide-tab')).toContainText('•')
-    await ide.keyboard.press('Control+S')
+    await ide.keyboard.press(`${MOD}+S`)
     await expect(ide.locator('.editor-tab.active')).not.toHaveClass(/dirty/)
     await expect(ide.locator('.editor-status')).toContainText('Saved app.py')
     expect(readFileSync(join(root, 'app.py'), 'utf8')).toBe('x = 42\n')
@@ -40,7 +41,7 @@ test.describe('editor', () => {
     const target = join(root, 'scratch_saved.py')
     await smart.pickSave(target)
     await setEditorText(smart, 'print("saved")\n')
-    await smart.ide.keyboard.press('Control+S')
+    await smart.ide.keyboard.press(`${MOD}+S`)
     await expect(smart.ide.locator('.editor-tab.active .editor-tab-name')).toHaveText('scratch_saved.py')
     await expect(smart.ide.locator('.ide-tab-path')).toHaveText(target)
     expect(readFileSync(target, 'utf8')).toBe('print("saved")\n')
@@ -49,7 +50,7 @@ test.describe('editor', () => {
   test('cancelling Save As keeps the buffer dirty', async ({ smart }) => {
     await smart.pickSave(null)
     await setEditorText(smart, 'y = 2')
-    await smart.ide.keyboard.press('Control+S')
+    await smart.ide.keyboard.press(`${MOD}+S`)
     await expect(smart.ide.locator('.editor-tab.active')).toHaveClass(/dirty/)
     await expect(smart.ide.locator('.editor-tab.active .editor-tab-name')).toHaveText('untitled.py')
   })
@@ -99,7 +100,7 @@ test.describe('editor', () => {
       asked = dialog.message()
       void dialog.dismiss()
     })
-    await ide.keyboard.press('Control+W')
+    await ide.keyboard.press(`${MOD}+W`)
     await expect.poll(() => asked).toContain('without saving')
     await expect(ide.locator('.editor-tab')).toHaveCount(2)
 
@@ -163,6 +164,42 @@ test.describe('editor', () => {
     await expect(preview).not.toContainText('# Title')
     await ide.getByRole('button', { name: 'Edit', exact: true }).click()
     await expect(preview).toHaveCount(0)
+  })
+
+  test('the Markdown preview handles CRLF, continued bullets, ordered starts and fenced headings', async ({ smart }) => {
+    const doc = [
+      '# Notes',
+      '',
+      '- first item',
+      '  continued on the next line',
+      '- second item',
+      '',
+      '3. third step',
+      '4. fourth step',
+      '',
+      '```python',
+      '# not a heading',
+      'print(1)',
+      '```',
+      ''
+    ].join('\r\n')
+    const root = makeProject({ 'doc.md': doc })
+    await openProject(smart, root)
+    await treeRow(smart, 'doc.md').click()
+    const { ide } = smart
+    const preview = ide.locator('.editor-preview')
+    if (!(await preview.isVisible())) await ide.getByRole('button', { name: 'Preview' }).click()
+    await expect(preview.locator('h1, h2, h3')).toHaveText(['Notes'])
+    // One bullet list of two items: the indented line continues the first item.
+    await expect(preview.locator('ul')).toHaveCount(1)
+    await expect(preview.locator('ul > li')).toHaveText(['first item continued on the next line', 'second item'])
+    // The ordered list keeps its starting number.
+    await expect(preview.locator('ol')).toHaveAttribute('start', '3')
+    await expect(preview.locator('ol > li')).toHaveText(['third step', 'fourth step'])
+    // "# not a heading" stays inside the code block.
+    await expect(preview.locator('.code pre code')).toContainText('# not a heading')
+    await expect(preview.locator('.code pre code')).toContainText('print(1)')
+    expect(await preview.evaluate((el) => el.textContent?.includes('\r'))).toBe(false)
   })
 
   test('Dockerfiles get a Docker Build action', async ({ smart }) => {

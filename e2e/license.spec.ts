@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, launchSmartIde, test } from './support/app'
+import { expect, launchSmartIde, test, userDataDir } from './support/app'
 
 test.describe('licence', () => {
   test('the trial badge opens the licence dialog with the machine ID', async ({ smart }) => {
@@ -29,7 +29,7 @@ test.describe('licence', () => {
 
   test('an expired trial blocks the IDE behind the activation wall', async ({ fake }) => {
     const home = mkdtempSync(join(tmpdir(), 'smartide-e2e-home-'))
-    const userData = join(home, '.config', 'smartide')
+    const userData = userDataDir(home)
     mkdirSync(userData, { recursive: true })
     writeFileSync(join(home, '.gitconfig'), '[user]\n\tname = E2E\n\temail = e2e@example.invalid\n')
     const now = Date.now()

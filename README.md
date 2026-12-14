@@ -257,20 +257,31 @@ npm run test:all    # all three
 
 On Linux without a display, run the end-to-end suite under Xvfb: `xvfb-run -a npm run test:e2e`. The `Tests` workflow runs all three on every push to `main` and on pull requests.
 
-The end-to-end tests launch the built app once per test with an isolated `HOME`, so they never touch your settings, keys or licence. They need `git` and `python3` on `PATH`, and no network or API key:
+The end-to-end tests launch the built app once per test with an isolated `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and `XDG_CONFIG_HOME`, and pin the app's data folder with `--user-data-dir`, so they never touch your settings, keys or licence. Inherited `GIT_CONFIG_*`/`GIT_ASKPASS` variables and `ANTHROPIC_*`, `GITHUB_TOKEN`/`GITLAB_TOKEN` and other provider keys are dropped. They need `git`, `python3` and `sh`/`bash` on `PATH`, and no network or API key.
+
+Supported platforms for the end-to-end suite:
+
+| OS | Status |
+| --- | --- |
+| Linux | Supported, run in CI (`ubuntu-latest`, under Xvfb). One test is skipped there: maximising the overlay needs a window manager, which Xvfb does not provide. |
+| macOS | Expected to work (shortcuts use `ControlOrMeta`, so Cmd on macOS), but not run in CI. |
+| Windows | Skipped with a message: the terminal, Python, Git and live-session tests drive bash, POSIX tools (`pwd`, `touch`, `sh`) and a bash stand-in for `cloudflared`. The unit tests (`npm test`) have no such dependency, but CI runs them on Linux only. |
+
+How the suite stays offline:
 
 - `e2e/support/fakeAnthropic.ts` is a local, scripted stand-in for the Anthropic Messages API (streaming, tool use, errors). The app reaches it through `ANTHROPIC_BASE_URL`, so the repository chat, the overlay assistant, background runs and plans are tested against scripted replies.
 - Native file dialogs are stubbed in the main process (`smart.pickOpen` / `smart.pickSave`).
 - Clone uses a git `insteadOf` rule that points `https://github.com/e2e/` at a local bare repository.
+- Push and pull run against a local bare repository, and against an scp-style origin (`e2e-host:team/demo.git`) through a stand-in `core.sshCommand`. A recording `git` on `PATH` checks that no `Authorization` header is sent to hosts other than github.com and gitlab.com.
 - The live-session test runs two app instances (host and guest) and replaces `cloudflared` with a script that prints a quick-tunnel URL, so the guest connects over loopback.
 
 | Spec | Covers |
 | --- | --- |
 | `launch.spec.ts` | Both windows open, version and trial badge, empty workspace, panel toggles, model list |
 | `projects.spec.ts` | Add/close projects, tree collapse, duplicate folders, open files, restore after restart |
-| `editor.spec.ts` | Edit/dirty/save, Save As, Open, tabs, close confirmation, reload on disk change, CSV table, Markdown preview, Docker actions |
+| `editor.spec.ts` | Edit/dirty/save, Save As, Open, tabs, close confirmation, reload on disk change, CSV table, Markdown preview (CRLF, continued bullets, ordered start, fenced `#` lines), Docker actions |
 | `python-terminal.spec.ts` | Run buffer or selection, tracebacks, kernel state and restart, output dock, terminal shell and restart |
-| `git.spec.ts` | Status, commit, branches, merge (with confirmation), push/pull to a remote, PR form, Clone dialog |
+| `git.spec.ts` | Status, commit, branches, merge (with confirmation), push/pull to a local and an scp-style remote (no token sent), PR form, Clone dialog |
 | `chat.spec.ts` | Streaming answers, history, list/read/write/replace tools, Undo, path sandbox, command approval/denial, API errors, Stop, New, model switch, no-key banner |
 | `overlay.spec.ts` | Overlay show/hide, ask, modes, editor P/S/E hand-off, editor mirror, Settings (API key, model, click-through, backend) |
 | `license.spec.ts` | Licence dialog, invalid key, expired-trial wall |
