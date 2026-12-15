@@ -31,8 +31,11 @@ export interface SmartIde {
   pickOpen(paths: string[] | null): Promise<void>
   /** Make the next native save dialog pick this path (or cancel when null). */
   pickSave(path: string | null): Promise<void>
-  /** Answer window.confirm() in the IDE page. */
-  close(): Promise<void>
+  /**
+   * Quit the app and remove its temporary home. Resolves true when the app did
+   * not quit within QUIT_TIMEOUT_MS and its process tree had to be killed.
+   */
+  close(): Promise<boolean>
   mainLog: string[]
 }
 
@@ -136,12 +139,36 @@ export async function launchSmartIde(fake: FakeAnthropic | null, options: Launch
     }, path)
   }
 
-  const close = async (): Promise<void> => {
-    await app.close().catch(() => undefined)
-    if (!options.home) rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+  const close = async (): Promise<boolean> => {
+    const pid = app.process().pid
+    let timer: NodeJS.Timeout | undefined
+    const quit = app.close().then(
+      () => false,
+      () => false
+    )
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), QUIT_TIMEOUT_MS)
+    })
+    const forced = await Promise.race([quit, timeout])
+    clearTimeout(timer)
+    if (forced && pid) killTree(pid)
+    if (!options.home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+    return forced
   }
 
   return { app, ide, overlay, home, pickOpen, pickSave, close, mainLog }
+}
+
+/** How long a test waits for the app to quit before killing it. */
+const QUIT_TIMEOUT_MS = 30_000
+
+function killTree(pid: number): void {
+  try {
+    if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+    else process.kill(pid, 'SIGKILL')
+  } catch {
+    // Already gone.
+  }
 }
 
 async function waitForWindow(app: ElectronApplication, hash: string): Promise<Page> {
@@ -235,7 +262,12 @@ const extended = base.extend<Fixtures>({
       // so CI logs show the full error.
       console.error(`--- main process log ---\n${smart.mainLog.join('').slice(-8000)}`)
     }
-    await smart.close()
+    if (await smart.close()) {
+      // Not a test failure, but never silent: the report and the CI log show it.
+      const note = `SmartIDE did not quit within ${QUIT_TIMEOUT_MS / 1000}s and was killed.`
+      testInfo.annotations.push({ type: 'slow-quit', description: note })
+      console.error(`${note}\n--- main process log ---\n${smart.mainLog.join('').slice(-8000)}`)
+    }
     if (consoleErrors.length) {
       throw new Error(`Uncaught renderer errors:\n${consoleErrors.join('\n')}`)
     }
