@@ -11,6 +11,7 @@ import {
   session,
   shell
 } from 'electron'
+import { userFolder } from './userFolders'
 import Anthropic from '@anthropic-ai/sdk'
 import { execFile, execFileSync } from 'node:child_process'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -988,7 +989,7 @@ function registerIpc(): void {
       if (!parent) return null
       const picked = await dialog.showSaveDialog(parent, {
         title: 'Save project archive',
-        defaultPath: join(app.getPath('downloads'), zip.name),
+        defaultPath: join(userFolder('downloads'), zip.name),
         filters: [{ name: 'Zip archive', extensions: ['zip'] }]
       })
       if (picked.canceled || !picked.filePath) return null
@@ -1362,7 +1363,7 @@ function registerIpc(): void {
             : 'untitled.py'
         const picked = await dialog.showSaveDialog(parent, {
           title: 'Save file',
-          defaultPath: join(app.getPath('documents'), name),
+          defaultPath: join(userFolder('documents'), name),
           filters: [
             { name: 'Python', extensions: ['py'] },
             { name: 'Markdown', extensions: ['md', 'markdown'] },
@@ -1518,7 +1519,7 @@ function registerIpc(): void {
     return picked.filePaths[0] ?? null
   })
 
-  ipcMain.handle(IPC.cloudDefaultDir, () => app.getPath('documents'))
+  ipcMain.handle(IPC.cloudDefaultDir, () => userFolder('documents'))
 
   ipcMain.handle(IPC.cloudOpenUrl, async (_event, url: unknown) => {
     const value = String(url ?? '')

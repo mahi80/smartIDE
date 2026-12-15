@@ -11,7 +11,8 @@ import {
   test,
   treeRow,
   type SmartIde,
-  MOD
+  MOD,
+  posixOnly
 } from './support/app'
 
 /**
@@ -71,6 +72,7 @@ test.describe('live session dialog', () => {
 
 test.describe('live session between two SmartIDE instances', () => {
   test('a guest joins, browses, edits a shared file and leaves', async ({ fake }) => {
+    posixOnly('the cloudflared stand-in is a bash script')
     const cf = fakeCloudflared()
     const root = makeProject({ 'shared.py': 'value = "host"\n', 'lib/helper.py': 'def helper():\n    pass\n' })
     const host = await launchSmartIde(fake, { env: { SMARTIDE_CLOUDFLARED: cf.binary } })

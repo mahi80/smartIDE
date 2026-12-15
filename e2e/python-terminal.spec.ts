@@ -76,7 +76,9 @@ test.describe('terminal', () => {
     const term = smart.ide.locator('.dock-terminal .xterm')
     await expect(term).toBeVisible({ timeout: 20_000 })
     await term.click()
-    await smart.ide.keyboard.type('pwd > pwd.out && echo E2E_$((40+2))\n')
+    // The typed line itself must not contain "E2E_42", so only the shell's output can.
+    const command = process.platform === 'win32' ? 'cd > pwd.out && echo E2E_4^2' : 'pwd > pwd.out && echo E2E_$((40+2))'
+    await smart.ide.keyboard.type(`${command}\n`)
     await expect(smart.ide.locator('.dock-terminal .xterm-rows')).toContainText('E2E_42', { timeout: 20_000 })
     await expect.poll(() => existsSync(join(root, 'pwd.out'))).toBe(true)
     expect(readFileSync(join(root, 'pwd.out'), 'utf8').trim()).toBe(root)

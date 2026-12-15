@@ -16,6 +16,12 @@ export interface LaunchOptions {
   home?: string
 }
 
+/**
+ * SMARTIDE_E2E_EXE=<path to an installed SmartIDE executable> runs the suite
+ * against that packaged build instead of the development build in out/.
+ */
+export const PACKAGED_EXE = process.env.SMARTIDE_E2E_EXE?.trim() || ''
+
 export interface SmartIde {
   app: ElectronApplication
   ide: Page
@@ -25,8 +31,11 @@ export interface SmartIde {
   pickOpen(paths: string[] | null): Promise<void>
   /** Make the next native save dialog pick this path (or cancel when null). */
   pickSave(path: string | null): Promise<void>
-  /** Answer window.confirm() in the IDE page. */
-  close(): Promise<void>
+  /**
+   * Quit the app and remove its temporary home. Resolves true when the app did
+   * not quit within QUIT_TIMEOUT_MS and its process tree had to be killed.
+   */
+  close(): Promise<boolean>
   mainLog: string[]
 }
 
@@ -91,9 +100,20 @@ export async function launchSmartIde(fake: FakeAnthropic | null, options: Launch
   if (withKey && fake) env.ANTHROPIC_API_KEY = 'sk-ant-e2e-fake'
   Object.assign(env, options.env ?? {})
 
+  // basic password store: safeStorage works without a desktop keyring (CI, Xvfb).
+  // Keep Chromium's own network offline: its component updater, and in a
+  // packaged build the app updater, which uses Electron's net. A dead proxy
+  // blocks them; loopback, where the fakes listen, always bypasses it.
+  const flags = [
+    `--user-data-dir=${userDataDir(home)}`,
+    '--no-sandbox',
+    '--disable-gpu',
+    '--password-store=basic',
+    '--disable-component-update',
+    '--proxy-server=http://127.0.0.1:9'
+  ]
   const app = await electron.launch({
-    // basic password store: safeStorage works without a desktop keyring (CI, Xvfb).
-    args: [REPO_ROOT, `--user-data-dir=${userDataDir(home)}`, '--no-sandbox', '--disable-gpu', '--password-store=basic'],
+    ...(PACKAGED_EXE ? { executablePath: PACKAGED_EXE, args: flags } : { args: [REPO_ROOT, ...flags] }),
     cwd: REPO_ROOT,
     env,
     timeout: 60_000
@@ -119,12 +139,36 @@ export async function launchSmartIde(fake: FakeAnthropic | null, options: Launch
     }, path)
   }
 
-  const close = async (): Promise<void> => {
-    await app.close().catch(() => undefined)
-    if (!options.home) rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+  const close = async (): Promise<boolean> => {
+    const pid = app.process().pid
+    let timer: NodeJS.Timeout | undefined
+    const quit = app.close().then(
+      () => false,
+      () => false
+    )
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), QUIT_TIMEOUT_MS)
+    })
+    const forced = await Promise.race([quit, timeout])
+    clearTimeout(timer)
+    if (forced && pid) killTree(pid)
+    if (!options.home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+    return forced
   }
 
   return { app, ide, overlay, home, pickOpen, pickSave, close, mainLog }
+}
+
+/** How long a test waits for the app to quit before killing it. */
+const QUIT_TIMEOUT_MS = 30_000
+
+function killTree(pid: number): void {
+  try {
+    if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+    else process.kill(pid, 'SIGKILL')
+  } catch {
+    // Already gone.
+  }
 }
 
 async function waitForWindow(app: ElectronApplication, hash: string): Promise<Page> {
@@ -193,25 +237,11 @@ export function gitOut(root: string, ...args: string[]): string {
 }
 
 type Fixtures = {
-  supportedPlatform: void
   fake: FakeAnthropic
   smart: SmartIde
 }
 
-export const UNSUPPORTED_PLATFORM =
-  process.platform === 'win32'
-    ? 'The E2E suite supports Linux and macOS only: it drives bash, POSIX tools (pwd, touch) and a bash fake of cloudflared.'
-    : ''
-
 const extended = base.extend<Fixtures>({
-  // Runs before every test, including ones that launch the app themselves.
-  supportedPlatform: [
-    async ({}, use, testInfo) => {
-      testInfo.skip(!!UNSUPPORTED_PLATFORM, UNSUPPORTED_PLATFORM)
-      await use()
-    },
-    { auto: true }
-  ],
   fake: async ({}, use) => {
     const fake = new FakeAnthropic()
     await fake.start()
@@ -228,8 +258,16 @@ const extended = base.extend<Fixtures>({
     if (testInfo.status !== testInfo.expectedStatus) {
       await testInfo.attach('ide.png', { body: await smart.ide.screenshot().catch(() => Buffer.alloc(0)), contentType: 'image/png' })
       await testInfo.attach('main.log', { body: smart.mainLog.join(''), contentType: 'text/plain' })
+      // Reporters cut long attachment lines; print the main-process log whole
+      // so CI logs show the full error.
+      console.error(`--- main process log ---\n${smart.mainLog.join('').slice(-8000)}`)
     }
-    await smart.close()
+    if (await smart.close()) {
+      // Not a test failure, but never silent: the report and the CI log show it.
+      const note = `SmartIDE did not quit within ${QUIT_TIMEOUT_MS / 1000}s and was killed.`
+      testInfo.annotations.push({ type: 'slow-quit', description: note })
+      console.error(`${note}\n--- main process log ---\n${smart.mainLog.join('').slice(-8000)}`)
+    }
     if (consoleErrors.length) {
       throw new Error(`Uncaught renderer errors:\n${consoleErrors.join('\n')}`)
     }
@@ -237,11 +275,15 @@ const extended = base.extend<Fixtures>({
 })
 
 /**
- * Supported: Linux (run in CI under Xvfb) and macOS (same code paths, not run in
- * CI). Windows is skipped: the terminal, collab and python tests drive bash,
- * POSIX tools and a bash fake of cloudflared.
+ * Runs on Linux (CI, under Xvfb), Windows (CI) and macOS (not in CI). Tests that
+ * need bash or POSIX tools call posixOnly() and are skipped on Windows.
  */
 export const test = extended
+
+/** Skip the current test on Windows, with the reason it needs a POSIX system. */
+export function posixOnly(reason: string): void {
+  test.skip(process.platform === 'win32', `Needs a POSIX system: ${reason}`)
+}
 
 export { expect } from '@playwright/test'
 

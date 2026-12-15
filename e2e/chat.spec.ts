@@ -34,7 +34,8 @@ test.describe('repository chat', () => {
     expect(request.model).toBe('claude-test-large')
     expect(request.stream).toBe(true)
     expect(JSON.stringify(request.messages[0])).toContain('Where is the entry point?')
-    expect(JSON.stringify(request.messages[0])).toContain(root)
+    // Compare in JSON form: Windows paths are escaped there (C:\\Users\\...).
+    expect(JSON.stringify(request.messages[0])).toContain(JSON.stringify(root).slice(1, -1))
     const toolNames = request.tools.map((tool: any) => tool.name)
     expect(toolNames).toEqual(expect.arrayContaining(['list_files', 'read_file', 'write_file', 'run_command']))
   })
