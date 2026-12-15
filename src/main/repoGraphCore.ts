@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { commandEnv } from './toolPolicy.ts'
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -121,11 +122,13 @@ export function runCra(options: CraRunOptions): Promise<CraRunResult> {
     let stdout = ''
     let stderr = ''
     let timedOut = false
+    // cwd is the bundled package folder: `python -m` imports from cwd first, so running inside the
+    // analysed repo would let a repo-local coderepoanalyzer/ package run instead. The repo goes in via -C.
     const child = spawn(options.python, args, {
-      cwd: options.root,
+      cwd: options.packageDir,
       windowsHide: true,
       env: {
-        ...process.env,
+        ...commandEnv(process.env),
         PYTHONPATH: pythonPath,
         PYTHONIOENCODING: 'utf-8',
         PYTHONUTF8: '1',

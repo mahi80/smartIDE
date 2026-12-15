@@ -17,6 +17,7 @@ import type {
   ProjectTree
 } from '../../shared/types'
 import { isSecretName, scanProject, SKIP_DIRS } from '../project'
+import { hasGitSegment } from '../toolPolicy'
 import {
   AUTH_TIMEOUT_MS,
   INVITE_TTL_MS,
@@ -41,7 +42,6 @@ export interface GuestChatBridge {
   cancel(): void
   reset(): void
   undo(): Promise<ChatUndoResult>
-  approve(approvalId: string, allow: boolean): void
 }
 
 export class CollabHost {
@@ -261,6 +261,8 @@ export class CollabHost {
         const path = await this.assertShared(String(message.path ?? ''))
         const content = String(message.content ?? '')
         if (content.length > MAX_WRITE_CHARS) throw new Error('That file is too large to save.')
+        const existing = await stat(path).catch(() => null)
+        if (!existing?.isFile()) throw new Error('Guests can only save files that already exist.')
         await writeFile(path, content, 'utf8')
         this.send(connection, { type: 'ok', id })
         return
@@ -303,8 +305,8 @@ export class CollabHost {
         return
       }
       if (message.type === 'chat.approve') {
-        this.chatBridge.approve(String(message.approvalId ?? ''), message.allow === true)
-        return
+        // Commands and edits run on the host's machine, so only the host decides them.
+        throw new Error('Only the host can approve commands and edits.')
       }
       if (message.type === 'project.zip') {
         const archive = await buildProjectZip(this.roots)
@@ -392,7 +394,8 @@ export class CollabHost {
     } else if (channel === IPC.chatTool) {
       this.send(connection, { type: 'chat.tool', event: args[0] as ChatToolEvent })
     } else if (channel === IPC.chatApproval) {
-      this.send(connection, { type: 'chat.approval', request: args[0] as ChatApprovalRequest })
+      const request = args[0] as ChatApprovalRequest
+      this.send(connection, { type: 'chat.approval', request: { ...request, hostDecides: true } })
     } else if (channel === IPC.chatDone) {
       const info = (args[0] ?? {}) as { aborted?: boolean }
       this.send(connection, { type: 'chat.done', aborted: info.aborted === true })
@@ -516,6 +519,9 @@ export class CollabHost {
     }
     const root = this.roots.find((candidate) => isInside(absolute, candidate))
     if (!root) throw new Error('That file is outside the shared folders.')
+    if (hasGitSegment(relative(root, absolute))) {
+      throw new Error('Files inside .git are not part of the shared workspace.')
+    }
 
     const realRoot = await realpath(root).catch(() => root)
     const real = await realpath(absolute).catch(async () => {
@@ -524,6 +530,9 @@ export class CollabHost {
     })
     if (!isInside(real, realRoot)) {
       throw new Error('That file resolves outside the shared folders.')
+    }
+    if (hasGitSegment(relative(realRoot, real))) {
+      throw new Error('Files inside .git are not part of the shared workspace.')
     }
     return absolute
   }

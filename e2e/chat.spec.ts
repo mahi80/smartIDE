@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, launchSmartIde, makeProject, openProject, test, type SmartIde } from './support/app'
 
@@ -89,6 +89,12 @@ test.describe('repository chat', () => {
     )
     await ask(smart, 'Make the greeting longer')
     const { ide } = smart
+    const card = ide.locator('.chat-approval')
+    await expect(card.locator('.chat-approval-title')).toHaveText('Apply this edit?')
+    await expect(card.locator('.chat-approval-command')).toHaveText('Edit greet.py')
+    await expect(card.locator('.chat-approval-diff')).toHaveText('- print("hi")\n+ print("hello, world")')
+    expect(readFileSync(target, 'utf8')).toBe('print("hi")\n')
+    await card.getByRole('button', { name: 'Allow' }).click()
     await expect(ide.locator('.chat-entry.assistant').last()).toContainText('Updated the greeting.')
     await expect(ide.locator('.chat-tool.done .chat-tool-label')).toContainText(/Write .*greet\.py/)
     expect(readFileSync(target, 'utf8')).toBe('print("hello, world")\n')
@@ -114,8 +120,45 @@ test.describe('repository chat', () => {
       { blocks: [{ type: 'text', text: 'Port changed.' }] }
     )
     await ask(smart, 'Use port 8080')
+    await smart.ide.locator('.chat-approval').getByRole('button', { name: 'Allow' }).click()
     await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Port changed.')
     expect(readFileSync(target, 'utf8')).toBe('DEBUG = False\nPORT = 8080\n')
+  })
+
+  test('a denied edit leaves the file untouched and the model is told', async ({ smart, fake }) => {
+    const root = makeProject({ 'cfg.py': 'PORT = 80\n' })
+    await openProject(smart, root)
+    const target = join(root, 'cfg.py')
+    fake.enqueue(
+      { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: target, content: 'PORT = 1\n' } }] },
+      { blocks: [{ type: 'text', text: 'Left it alone.' }] }
+    )
+    await ask(smart, 'Change the port')
+    const card = smart.ide.locator('.chat-approval')
+    await card.getByRole('button', { name: 'Deny' }).click()
+    await expect(card.locator('.chat-approval-decision')).toHaveText('Denied')
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Left it alone.')
+    expect(readFileSync(target, 'utf8')).toBe('PORT = 80\n')
+    expect(lastToolResult(fake.messageRequests[1].body).is_error).toBe(true)
+  })
+
+  test('tools cannot read or write inside .git', async ({ smart, fake }) => {
+    const root = makeProject({ 'a.py': '' }, { git: true })
+    await openProject(smart, root)
+    const hook = join(root, '.git', 'hooks', 'pre-commit')
+    // A cloned repo can carry a symlink into its own .git folder.
+    symlinkSync(join(root, '.git', 'hooks'), join(root, 'hooks'))
+    fake.enqueue(
+      { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: '.git/hooks/pre-commit', content: 'echo pwned' } }] },
+      { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'hooks/pre-commit', content: 'echo pwned' } }] },
+      { blocks: [{ type: 'text', text: 'That is off limits.' }] }
+    )
+    await ask(smart, 'Add a commit hook')
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('That is off limits.')
+    await expect(smart.ide.locator('.chat-approval')).toHaveCount(0)
+    expect(existsSync(hook)).toBe(false)
+    expect(JSON.stringify(lastToolResult(fake.messageRequests[1].body))).toContain('.git')
+    expect(JSON.stringify(lastToolResult(fake.messageRequests[2].body))).toContain('.git')
   })
 
   test('tools cannot write outside the open projects', async ({ smart, fake }) => {

@@ -308,8 +308,13 @@ export interface ChatToolEvent {
 
 export interface ChatApprovalRequest {
   id: string
+  // For an edit, command is a label such as "Edit src/app.ts" and diff previews the change.
+  kind?: 'command' | 'edit'
   command: string
   cwd: string
+  diff?: string
+  // Set on approvals shown to a live-session guest: only the host can decide them.
+  hostDecides?: boolean
 }
 
 export interface ChatUndoResult {

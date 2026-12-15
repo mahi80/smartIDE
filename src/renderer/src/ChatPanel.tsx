@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import type {
+  ChatApprovalRequest,
   ChatContext,
   ChatToolEvent,
   EditorSnapshot,
@@ -33,8 +34,7 @@ interface ToolEntry extends ChatToolEvent {
 interface ApprovalEntry {
   kind: 'approval'
   id: string
-  command: string
-  cwd: string
+  request: ChatApprovalRequest
   decision?: 'allowed' | 'denied'
 }
 
@@ -154,8 +154,7 @@ export function ChatPanel({
             {
               kind: 'approval',
               id: request.id,
-              command: request.command,
-              cwd: request.cwd
+              request
             }
           ]
         })
@@ -424,13 +423,20 @@ export function ChatPanel({
           if (entry.kind === 'approval') {
             return (
               <div key={`c-${entry.id}`} className="chat-approval">
-                <div className="chat-approval-title">Run this command?</div>
-                <code className="chat-approval-command">{entry.command}</code>
-                <span className="chat-approval-cwd">{entry.cwd}</span>
+                <div className="chat-approval-title">
+                  {entry.request.kind === 'edit' ? 'Apply this edit?' : 'Run this command?'}
+                </div>
+                <code className="chat-approval-command">{entry.request.command}</code>
+                <span className="chat-approval-cwd">{entry.request.cwd}</span>
+                {entry.request.diff && (
+                  <pre className="chat-approval-diff">{entry.request.diff}</pre>
+                )}
                 {entry.decision ? (
                   <span className={`chat-approval-decision ${entry.decision}`}>
                     {entry.decision === 'allowed' ? 'Allowed' : 'Denied'}
                   </span>
+                ) : entry.request.hostDecides ? (
+                  <span className="chat-approval-decision">Waiting for the host to decide</span>
                 ) : (
                   <div className="chat-approval-actions">
                     <button className="primary" onClick={() => decide(entry.id, true)}>

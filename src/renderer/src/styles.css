@@ -2340,6 +2340,21 @@ body.resizing-y {
   word-break: break-all;
 }
 
+.chat-approval-diff {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 6px 7px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #c9d1e3;
+  background: #07090d;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre;
+}
+
 .chat-approval-actions {
   display: flex;
   gap: 6px;
