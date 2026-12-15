@@ -354,6 +354,69 @@ export interface VerifyReport {
   error?: string | null
 }
 
+export type RequirementKind =
+  | 'functional'
+  | 'non-functional'
+  | 'security'
+  | 'evaluation'
+  | 'other'
+
+export interface DesignRequirement {
+  id: string
+  kind: RequirementKind
+  text: string
+  section: string
+  sectionTitle: string
+}
+
+export type AcceptanceStatus =
+  | 'verified'
+  | 'tested'
+  | 'implemented'
+  | 'in_progress'
+  | 'pending'
+  | 'failed'
+  | 'uncovered'
+
+export interface AcceptanceEvidence {
+  planId: string
+  planTitle: string
+  stepId: string
+  stepLabel: string
+  stepTitle: string
+  stepStatus: PlanStepStatus
+  runId: string | null
+  verifyId: string | null
+  runStatus: RunStatus | null
+  gateStatus: StepGateStatus | null
+  checks: GateCheck[]
+  files: string[]
+  verificationStatus: VerifyStatus | null
+  verificationSummary: string | null
+  screenshots: string[]
+}
+
+export interface AcceptanceRow {
+  requirementId: string
+  kind: RequirementKind
+  text: string
+  section: string
+  sectionTitle: string
+  status: AcceptanceStatus
+  steps: AcceptanceEvidence[]
+  citation: string
+  orphan?: boolean
+}
+
+export interface AcceptanceMatrix {
+  generatedAt: number
+  requirements: AcceptanceRow[]
+  total: number
+  covered: number
+  verified: number
+  summary: string
+}
+
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled'
 
 export interface RunInfo {
@@ -468,6 +531,7 @@ export interface PlanStepInfo {
   title: string
   task: string
   designRef: string
+  requirements?: string[]
   owns: string[]
   dependsOn: string[]
   status: PlanStepStatus
@@ -726,6 +790,18 @@ export interface SmartIdeApi {
     verify(id: string): Promise<RunInfo>
     verifyImage(id: string, name: string): Promise<string | null>
     onEvent(cb: (event: RunEvent) => void): () => void
+  }
+  acceptance: {
+    matrix(): Promise<AcceptanceMatrix>
+    exportPdf(): Promise<SavedFile | null>
+  }
+  audio: {
+    linuxStart(): Promise<void>
+    linuxStop(): Promise<void>
+    onLinuxLevel(cb: (level: number) => void): () => void
+    onLinuxSegment(cb: (samples: Float32Array) => void): () => void
+    onLinuxError(cb: (message: string) => void): () => void
+    onLinuxEnded(cb: () => void): () => void
   }
   plans: {
     status(): Promise<PlanStoreStatus>

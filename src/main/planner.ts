@@ -7,6 +7,7 @@ import {
   trimDesignDoc,
   type PlanDraft
 } from '../shared/plan'
+import { parseDesignRequirements } from './acceptanceCore'
 import { runTitle } from './runCore'
 import { QUALITY_RULES } from './quality'
 import {
@@ -41,7 +42,7 @@ const PLANNER_PROMPT = `You decompose a coding goal into an execution plan for u
 Each agent works alone in its own git worktree, edits files, and runs tests. It only sees its own step, the files it owns and its design-document section, so every task must be self-contained.
 
 Return ONLY a JSON object, no prose:
-{"title":"<=80 chars","contracts":[{"path":"api/openapi.yaml","summary":"<=120 chars","content":"full shared contract text"}],"steps":[{"id":"s1","label":"#1","title":"<=80 chars","task":"complete instruction","owns":["path/or/area"],"designRef":"design section heading","dependsOn":[]}]}
+{"title":"<=80 chars","contracts":[{"path":"api/openapi.yaml","summary":"<=120 chars","content":"full shared contract text"}],"steps":[{"id":"s1","label":"#1","title":"<=80 chars","task":"complete instruction","owns":["path/or/area"],"designRef":"design section heading","requirements":["FR-1","NFR-3"],"dependsOn":[]}]}
 
 Rules:
 - 2 to 10 steps; for a full end-to-end build from a template design document use 8 to 10 steps.
@@ -49,6 +50,7 @@ Rules:
 - label: "#1" through "#10", unique and in order. Keep labels when merging or splitting work.
 - owns: the files or directories this agent may create or edit. Keep ownership disjoint between steps that can run in parallel so their branches merge cleanly; never list another agent's files. Quote the concrete paths in the task as well.
 - designRef: the exact design-document section heading this step implements, or "" when there is no design document.
+- requirements: IDs of the numbered design requirements this step satisfies (for example ["FR-1","NFR-3","SEC-2","EVAL-1"]). Use only IDs from the requirement catalog supplied with the design document. Every catalog requirement must appear in at least one step; a step with no matching requirement uses [].
 - task: a self-contained instruction naming the files, expected behavior, interfaces and contracts from the design document, and the acceptance checks (tests, lint, typecheck or build to run). Never ask questions.
 - dependsOn: ids of earlier steps only. Steps that touch disjoint files should leave dependsOn empty so they run in parallel.
 - The final step must verify the integrated work (lint, tests, typecheck, build) and depend on the implementation steps.
@@ -154,10 +156,22 @@ async function requestOpenRouterPlan(
   return openRouterCompletionText(body)
 }
 
+function requirementCatalog(fullDesignDoc: string): string {
+  const requirements = parseDesignRequirements(fullDesignDoc)
+  if (!requirements.length) return ''
+  const lines = requirements.map((requirement) => {
+    const text = requirement.text.length > 180 ? `${requirement.text.slice(0, 179)}…` : requirement.text
+    const meta = [requirement.kind, requirement.section].filter(Boolean).join(', ')
+    return `- ${requirement.id}${meta ? ` (${meta})` : ''}: ${text}`
+  })
+  return `\n\nNumbered requirements in the saved design document (declare which IDs each step satisfies in "requirements"; cover every one with at least one step):\n${lines.join('\n')}`
+}
+
 export async function requestPlan(
   goal: string,
   root: string,
-  savedDesignDoc = ''
+  savedDesignDoc = '',
+  fullDesignDoc = savedDesignDoc
 ): Promise<PlanDraft> {
   const apiKey = resolveApiKey()
   const fallbackKey = resolveOpenRouterKey()
@@ -175,8 +189,9 @@ export async function requestPlan(
           : ''
       }`
     : '\n\nNo saved design document yet: derive ownership and interfaces from the goal and the project entries.'
+  const catalogBlock = requirementCatalog(fullDesignDoc)
   const system = `${PLANNER_PROMPT}\n\n${QUALITY_RULES}`
-  const context = `Goal:\n${goal}\n\nProject root: ${root}\nTop-level entries: ${await projectSnapshot(root)}${designBlock}`
+  const context = `Goal:\n${goal}\n\nProject root: ${root}\nTop-level entries: ${await projectSnapshot(root)}${designBlock}${catalogBlock}`
   let directError: unknown = null
   let previousError = ''
   for (let attempt = 0; attempt < 2; attempt += 1) {

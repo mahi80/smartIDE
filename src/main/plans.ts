@@ -9,6 +9,7 @@ import {
   designSectionExcerpt,
   looksLikeTemplateDesignDoc,
   normalizeContractPath,
+  normalizeRequirementIds,
   planOrder,
   stepLabel,
   trimDesignDoc
@@ -101,7 +102,7 @@ export class PlanManager {
     const savedDesign = looksLikeTemplateDesignDoc(doc.text)
       ? trimDesignDoc(doc.text, DESIGN_DOC_CAP)
       : ''
-    const draft = await requestPlan(text, project, savedDesign)
+    const draft = await requestPlan(text, project, savedDesign, doc.text)
     const plan: PlanInfo = {
       id: `p${Date.now().toString(36)}${randomBytes(2).toString('hex')}`,
       title: draft.title,
@@ -117,6 +118,7 @@ export class PlanManager {
         title: step.title,
         task: step.task,
         designRef: step.designRef,
+        requirements: [...step.requirements],
         owns: [...step.owns],
         dependsOn: step.dependsOn,
         status: 'pending',
@@ -574,9 +576,12 @@ export class PlanManager {
     try {
       if (run.worktree) {
         try {
+          const requirementNote = step.requirements?.length
+            ? ` (${step.requirements.join(', ')})`
+            : ''
           await gitCommitWorktree(
             run.worktree,
-            `smartide plan ${plan.id} step ${step.id}: ${run.title}`
+            `smartide plan ${plan.id} step ${step.id}: ${run.title}${requirementNote}`
           )
         } catch (error) {
           step.status = 'failed'
@@ -699,6 +704,9 @@ export class PlanManager {
       `Plan: ${plan.title}`,
       `Overall goal: ${plan.goal}`,
       `Your step (${step.id}): ${step.title}`,
+      step.requirements?.length
+        ? `Design requirements this step satisfies: ${step.requirements.join(', ')}. Make sure each one is implemented and covered by tests.`
+        : '',
       deps.length
         ? `Completed prerequisite steps (their committed changes are already in your worktree): ${deps
             .map((dep) => `${dep.label || dep.id} (${dep.id}) — ${dep.title}`)
@@ -739,6 +747,7 @@ function normalizeStep(step: PlanStepInfo, index: number): PlanStepInfo {
     ...step,
     label: step.label || stepLabel(index),
     designRef: typeof step.designRef === 'string' ? step.designRef : '',
+    requirements: normalizeRequirementIds(step.requirements),
     owns: Array.isArray(step.owns)
       ? step.owns.filter((item): item is string => typeof item === 'string')
       : [],
@@ -765,6 +774,7 @@ function clonePlan(plan: PlanInfo): PlanInfo {
       return {
         ...normalized,
         dependsOn: [...normalized.dependsOn],
+        requirements: [...(normalized.requirements ?? [])],
         owns: [...normalized.owns],
         gate: normalized.gate
           ? { ...normalized.gate, checks: normalized.gate.checks.map((check) => ({ ...check })) }

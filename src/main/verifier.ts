@@ -114,6 +114,10 @@ function artifactsDir(id: string): string {
   return join(app.getPath('userData'), 'verify', sanitizeId(id))
 }
 
+export function verifyArtifactsDir(id: string): string {
+  return artifactsDir(id)
+}
+
 export class AppVerifier {
   private readonly active = new Set<{ child?: ChildProcess; win?: BrowserWindow }>()
 

@@ -5,6 +5,9 @@ import type {
   ReactElement
 } from 'react'
 import type {
+  AcceptanceEvidence,
+  AcceptanceMatrix,
+  AcceptanceStatus,
   DesignDoc,
   EditorSnapshot,
   Mode,
@@ -37,6 +40,56 @@ interface DesignChatItem {
   text: string
   error?: boolean
   streaming?: boolean
+}
+
+const ACCEPTANCE_STATUS_LABEL: Record<AcceptanceStatus, string> = {
+  verified: 'verified',
+  tested: 'tested',
+  implemented: 'implemented',
+  in_progress: 'in progress',
+  pending: 'pending',
+  failed: 'failed',
+  uncovered: 'uncovered'
+}
+
+function AcceptanceScreenshots({
+  evidence
+}: {
+  evidence: AcceptanceEvidence
+}): ReactElement | null {
+  const [images, setImages] = useState<Record<string, string>>({})
+  const id = evidence.verifyId ?? evidence.runId
+  const names = evidence.screenshots.join('|')
+  useEffect(() => {
+    if (!id || !evidence.screenshots.length) return
+    let cancelled = false
+    for (const name of evidence.screenshots) {
+      void window.smartide.runs
+        .verifyImage(id, name)
+        .then((data) => {
+          if (!cancelled && data) {
+            setImages((previous) =>
+              previous[name] === data ? previous : { ...previous, [name]: data }
+            )
+          }
+        })
+        .catch(() => undefined)
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [id, names])
+  if (!evidence.screenshots.length) return null
+  return (
+    <div className="acceptance-shots">
+      {evidence.screenshots.map((name) => (
+        <figure key={name} className="acceptance-shot">
+          {images[name] ? <img src={images[name]} alt={name} /> : null}
+          <figcaption>{name}</figcaption>
+        </figure>
+      ))}
+    </div>
+  )
 }
 
 const MODE_LETTER: Record<Mode, string> = {
@@ -99,7 +152,12 @@ export default function App(): ReactElement {
   const [designChat, setDesignChat] = useState<DesignChatItem[]>([])
   const [designAsk, setDesignAsk] = useState('')
   const [designBusy, setDesignBusy] = useState(false)
-  const [designTab, setDesignTab] = useState<'design' | 'plan'>('design')
+  const [designTab, setDesignTab] = useState<'design' | 'plan' | 'acceptance'>('design')
+  const [matrix, setMatrix] = useState<AcceptanceMatrix | null>(null)
+  const [matrixLoading, setMatrixLoading] = useState(false)
+  const [matrixError, setMatrixError] = useState<string | null>(null)
+  const [matrixExporting, setMatrixExporting] = useState(false)
+  const [matrixNotice, setMatrixNotice] = useState<string | null>(null)
   const [planPrompt, setPlanPrompt] = useState('')
   const [designProgress, setDesignProgress] = useState(0)
   const designDeltaRef = useRef(0)
@@ -325,6 +383,38 @@ export default function App(): ReactElement {
     void window.smartide.settings.status().then(setStatus)
   }
 
+  const loadMatrix = async (): Promise<void> => {
+    setMatrixLoading(true)
+    setMatrixError(null)
+    try {
+      setMatrix(await window.smartide.acceptance.matrix())
+    } catch (error) {
+      setMatrixError(cleanError(error))
+    } finally {
+      setMatrixLoading(false)
+    }
+  }
+
+  const selectDesignTab = (tab: 'design' | 'plan' | 'acceptance'): void => {
+    setDesignTab(tab)
+    if (tab === 'acceptance') void loadMatrix()
+  }
+
+  const exportMatrixPdf = async (): Promise<void> => {
+    if (matrixExporting || !matrix) return
+    setMatrixExporting(true)
+    setMatrixError(null)
+    setMatrixNotice(null)
+    try {
+      const saved = await window.smartide.acceptance.exportPdf()
+      if (saved) setMatrixNotice(`Saved ${saved.name}`)
+    } catch (error) {
+      setMatrixError(cleanError(error))
+    } finally {
+      setMatrixExporting(false)
+    }
+  }
+
   const openDesign = (): void => {
     setDesignOpen(true)
     setDesignTab('design')
@@ -332,6 +422,9 @@ export default function App(): ReactElement {
     setDesignDoc(null)
     setDesignDraft('')
     setDesignStatus(null)
+    setMatrix(null)
+    setMatrixError(null)
+    setMatrixNotice(null)
     void window.smartide
       .designDoc()
       .then((doc) => {
@@ -606,8 +699,16 @@ export default function App(): ReactElement {
           setListening(false)
           setLevel(0)
           setListenNotice('System audio capture stopped. Press Listen to resume.')
+        },
+        (message) => {
+          listener.stop()
+          if (listenerRef.current === listener) listenerRef.current = null
+          setListening(false)
+          setLevel(0)
+          setListenNotice(message)
         }
       )
+      if (!listener.active) return
       listenerRef.current = listener
       setListening(true)
       if (modeRef.current === 'plan') {
@@ -964,7 +1065,7 @@ export default function App(): ReactElement {
                 type="button"
                 className={designTab === 'design' ? 'seg on' : 'seg'}
                 aria-pressed={designTab === 'design'}
-                onClick={() => setDesignTab('design')}
+                onClick={() => selectDesignTab('design')}
                 disabled={designBusy}
               >
                 Design
@@ -973,10 +1074,19 @@ export default function App(): ReactElement {
                 type="button"
                 className={designTab === 'plan' ? 'seg on' : 'seg'}
                 aria-pressed={designTab === 'plan'}
-                onClick={() => setDesignTab('plan')}
+                onClick={() => selectDesignTab('plan')}
                 disabled={designBusy}
               >
                 Plan
+              </button>
+              <button
+                type="button"
+                className={designTab === 'acceptance' ? 'seg on' : 'seg'}
+                aria-pressed={designTab === 'acceptance'}
+                onClick={() => selectDesignTab('acceptance')}
+                disabled={designBusy}
+              >
+                Acceptance
               </button>
             </div>
             {designTab === 'plan' ? (
@@ -1040,6 +1150,114 @@ export default function App(): ReactElement {
                     </button>
                   )}
                 </div>
+              </div>
+            ) : designTab === 'acceptance' ? (
+              <div className="acceptance-panel">
+                <div className="acceptance-head">
+                  <div className="acceptance-summary">
+                    <strong>Acceptance matrix</strong>
+                    <span className="hint">
+                      {matrix
+                        ? matrix.summary
+                        : designDirty
+                          ? 'Save design changes first, then refresh.'
+                          : 'Requirement → plan step → files → tests → demo screenshots.'}
+                    </span>
+                  </div>
+                  <div className="acceptance-actions">
+                    <button
+                      className="ghost"
+                      onClick={() => void loadMatrix()}
+                      disabled={matrixLoading || matrixExporting}
+                    >
+                      {matrixLoading ? 'Refreshing…' : 'Refresh'}
+                    </button>
+                    <button
+                      className="primary"
+                      onClick={() => void exportMatrixPdf()}
+                      disabled={!matrix || matrixExporting || matrixLoading}
+                      title="Export the acceptance matrix as a PDF"
+                    >
+                      {matrixExporting ? 'Exporting…' : 'Export PDF'}
+                    </button>
+                  </div>
+                </div>
+                {matrixError && <p className="acceptance-error">{matrixError}</p>}
+                {matrixNotice && <p className="hint">{matrixNotice}</p>}
+                {matrixLoading && !matrix ? (
+                  <p className="hint">Building acceptance matrix…</p>
+                ) : matrix && matrix.requirements.length === 0 ? (
+                  <p className="hint">
+                    No numbered requirements found yet. Add FR-1 / NFR-1 items, security guardrails
+                    and evaluation points to the design document, save it, then generate a plan that
+                    declares which requirement IDs each step satisfies.
+                  </p>
+                ) : matrix ? (
+                  <div className="acceptance-list">
+                    {matrix.requirements.map((row) => (
+                      <div
+                        key={row.requirementId}
+                        className={`acceptance-row ${row.status}`}
+                        data-requirement={row.requirementId}
+                      >
+                        <div className="acceptance-row-head">
+                          <span className="acceptance-id">{row.requirementId}</span>
+                          <span className="acceptance-section">{row.section || 'not in design'}</span>
+                          <span className={`acceptance-badge ${row.status}`}>
+                            {ACCEPTANCE_STATUS_LABEL[row.status]}
+                          </span>
+                        </div>
+                        <div className="acceptance-text">{row.text}</div>
+                        {row.steps.length ? (
+                          <div className="acceptance-evidence">
+                            {row.steps.map((evidence) => (
+                              <div
+                                key={`${evidence.planId}:${evidence.stepId}`}
+                                className="acceptance-step"
+                              >
+                                <div className="acceptance-step-title">
+                                  <strong>
+                                    {evidence.stepLabel} {evidence.stepTitle}
+                                  </strong>
+                                  <span className="hint">
+                                    {evidence.stepStatus}
+                                    {evidence.gateStatus ? ` · gate ${evidence.gateStatus}` : ''}
+                                    {evidence.verificationStatus
+                                      ? ` · verify ${evidence.verificationStatus}`
+                                      : ''}
+                                  </span>
+                                </div>
+                                {evidence.files.length > 0 && (
+                                  <div className="acceptance-files">
+                                    {evidence.files.slice(0, 5).map((file) => (
+                                      <code key={file}>{file}</code>
+                                    ))}
+                                    {evidence.files.length > 5 && (
+                                      <span className="hint">+{evidence.files.length - 5}</span>
+                                    )}
+                                  </div>
+                                )}
+                                {evidence.checks.length > 0 && (
+                                  <div className="acceptance-checks">
+                                    {evidence.checks.map((check) => (
+                                      <span key={check.name} className={`check-${check.status}`}>
+                                        {check.name} {check.status}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                <AcceptanceScreenshots evidence={evidence} />
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="hint">No plan step declares this requirement yet.</div>
+                        )}
+                        <div className="acceptance-citation">{row.citation}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : (
               <>

@@ -110,5 +110,5 @@ export async function getDesignBrief(maxChars = DESIGN_BRIEF_CHARS): Promise<str
     cachedDesign = null
   }
   if (!cachedDesign?.text) return ''
-  return `Saved design document for the project (authoritative for architecture, requirements and design choices). When the interviewer asks why a technology was chosen, how authentication/authorization, RAG, evaluation, observability, hosting, CI/CD or the MCP server are handled, answer from this document and the live build status below. Never mention the document or that you have it; answer as the candidate who built the system.\n\n${cachedDesign.text}`
+  return `Saved design document for the project (authoritative for architecture, requirements and design choices). When the interviewer asks why a technology was chosen, how authentication/authorization, RAG, evaluation, observability, hosting, CI/CD or the MCP server are handled, answer from this document, the live build status and the acceptance traceability block below; cite acceptance entries as given and never invent them. Never mention the document or that you have it; answer as the candidate who built the system.\n\n${cachedDesign.text}`
 }

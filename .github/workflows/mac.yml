@@ -30,8 +30,32 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Package DMGs (ad-hoc signed)
+      - name: Package DMGs (signed and notarized when secrets are set)
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: npx electron-builder --mac dmg --arm64 --x64 -c.npmRebuild=false --publish never
+
+      - name: Verify app signature
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CSC_LINK:-}" ]; then
+            echo "No MAC_CSC_LINK secret configured; keeping the ad-hoc signed macOS build."
+            exit 0
+          fi
+          APP_DIR=$(find release/mac-arm64 -path '*/SmartIDE.app' -type d | head -n 1)
+          echo "Verifying $APP_DIR"
+          codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+          codesign -dv --verbose=4 "$APP_DIR" 2>&1 | tee /tmp/smartide-codesign.txt
+          grep -q "Authority=Developer ID Application" /tmp/smartide-codesign.txt
 
       - name: Smoke test the packaged app
         run: |

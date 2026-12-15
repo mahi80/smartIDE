@@ -92,7 +92,8 @@ export function buildDesignBrief(doc: string, maxChars = 7_000): string {
 }
 
 function describeStep(step: PlanInfo['steps'][number]): string {
-  return `${step.label || step.id} ${step.status} — ${step.title}`
+  const requirements = step.requirements?.length ? ` [${step.requirements.join(', ')}]` : ''
+  return `${step.label || step.id} ${step.status} — ${step.title}${requirements}`
 }
 
 export function buildBuildSummary(

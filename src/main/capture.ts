@@ -4,9 +4,19 @@ const MAX_EDGE = 1920
 const JPEG_QUALITY = 82
 
 function permissionHint(): string {
-  if (process.platform !== 'darwin') return ''
-  if (systemPreferences.getMediaAccessStatus('screen') === 'granted') return ''
-  return ' Allow SmartIDE under System Settings → Privacy & Security → Screen & System Audio Recording, then relaunch.'
+  if (process.platform === 'darwin') {
+    if (systemPreferences.getMediaAccessStatus('screen') === 'granted') return ''
+    return ' Allow SmartIDE under System Settings → Privacy & Security → Screen & System Audio Recording, then relaunch.'
+  }
+  if (process.platform === 'linux') {
+    const wayland =
+      Boolean(process.env.WAYLAND_DISPLAY) || process.env.XDG_SESSION_TYPE?.toLowerCase() === 'wayland'
+    if (wayland) {
+      return ' On Wayland, screen capture uses the xdg-desktop-portal (PipeWire) picker; install xdg-desktop-portal plus a backend (xdg-desktop-portal-gnome/kde/wlr), or log in with an X11/XWayland session.'
+    }
+    return ' On Linux, screen capture needs a working X11 display or xdg-desktop-portal (PipeWire); start the desktop session with DISPLAY set and try again.'
+  }
+  return ''
 }
 
 export interface Screenshot {

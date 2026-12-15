@@ -9,6 +9,7 @@ export interface PlanDraftStep {
   title: string
   task: string
   designRef: string
+  requirements: string[]
   owns: string[]
   dependsOn: string[]
 }
@@ -50,6 +51,32 @@ function parseOwns(value: unknown): string[] {
     if (owns.length >= 12) break
   }
   return owns
+}
+
+export function normalizeRequirementId(raw: unknown): string | null {
+  const clean = cleanText(raw, 40)
+    .toUpperCase()
+    .replace(/[\s_]+/g, '')
+    .replace(/[.,;:]+$/, '')
+  const match = clean.match(/^([A-Z]{2,6})[-.]?(\d+(?:\.\d+)*)$/)
+  if (!match) return null
+  return `${match[1]}-${match[2]}`
+}
+
+export function normalizeRequirementIds(value: unknown): string[] {
+  const raw: unknown[] = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[\s,;]+/)
+      : []
+  const ids: string[] = []
+  for (const item of raw) {
+    const id = normalizeRequirementId(item)
+    if (!id || ids.includes(id)) continue
+    ids.push(id)
+    if (ids.length >= 24) break
+  }
+  return ids
 }
 
 function extractJson(text: string): unknown {
@@ -170,6 +197,9 @@ export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
       title,
       task,
       designRef: cleanText(step.designRef ?? step.design_ref ?? step.section, 160),
+      requirements: normalizeRequirementIds(
+        step.requirements ?? step.requirementIds ?? step.requirement_ids ?? step.reqIds
+      ),
       owns: parseOwns(step.owns ?? step.files ?? step.ownership),
       dependsOn
     })

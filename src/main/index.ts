@@ -45,6 +45,9 @@ import { cloneCloudRepo, createGithubRepo, listCloudRepos } from './cloud'
 import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
 import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from './designChat'
+import { buildAcceptanceMatrix, formatAcceptanceSummary } from './acceptanceCore'
+import { exportAcceptancePdf } from './acceptance'
+import { LinuxSystemAudio } from './linuxAudio'
 import { buildBuildSummary } from './designBriefCore'
 import { DemoRunner } from './demoRun'
 import { GateRunner } from './gate'
@@ -135,6 +138,7 @@ let lastRun: { ok: boolean; stdout: string; stderr: string } | null = null
 
 
 const pythonKernel = new PythonKernel()
+const linuxAudio = new LinuxSystemAudio()
 
 // Chromium excludes content-protected windows from capture inside remote sessions too,
 // which leaves the overlay invisible to remote operators and steals their clicks.
@@ -184,6 +188,12 @@ if (!gotLock) {
         const plans = planManager ? await planManager.list() : []
         const runs = runManager ? runManager.list() : []
         return buildBuildSummary(plans, runs)
+      },
+      async () => {
+        const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+        const plans = planManager ? await planManager.list() : []
+        const runs = runManager ? runManager.list() : []
+        return formatAcceptanceSummary(buildAcceptanceMatrix(doc.text, plans, runs), 2_200)
       }
     )
     chat = new IdeChatAgent(
@@ -254,6 +264,7 @@ if (!gotLock) {
     runManager?.dispose()
     appVerifier?.dispose()
     demoManager?.dispose()
+    linuxAudio.dispose()
     void planManager?.dispose()
     phone?.stop()
     void collabHost?.stop()
@@ -440,8 +451,12 @@ function createOverlayWindow(): void {
   overlayWindow.setAlwaysOnTop(true, 'screen-saver')
   overlayWindow.setContentProtection(true)
   overlayWindow.setIgnoreMouseEvents(ignoringMouse, { forward: true })
-  if (process.platform === 'darwin') {
-    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  if (process.platform === 'darwin' || process.platform === 'linux') {
+    try {
+      overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    } catch (error) {
+      logLine('overlay', `could not pin overlay to all workspaces: ${errorText(error)}`)
+    }
   }
   overlayWindow.once('ready-to-show', () => {
     overlayWindow?.showInactive()
@@ -1279,6 +1294,24 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.designReviseCancel, () => {
     cancelDesignRevise()
+  })
+
+  const acceptanceMatrix = async () => {
+    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const plans = planManager ? await planManager.list() : []
+    const runs = runManager ? runManager.list() : []
+    return buildAcceptanceMatrix(doc.text, plans, runs)
+  }
+
+  ipcMain.handle(IPC.acceptanceMatrix, () => acceptanceMatrix())
+
+  ipcMain.handle(IPC.audioLinuxStart, (event) => linuxAudio.start(event.sender))
+  ipcMain.handle(IPC.audioLinuxStop, () => {
+    linuxAudio.stop()
+  })
+  ipcMain.handle(IPC.acceptanceExportPdf, async () => {
+    const matrix = await acceptanceMatrix()
+    return exportAcceptancePdf(matrix, dialogParent())
   })
 
   ipcMain.handle(IPC.transcriptLoad, () => loadTranscript())

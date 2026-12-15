@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/ipc'
 import type {
+  AcceptanceMatrix,
   ChatApprovalRequest,
   ChatContext,
   ChatToolEvent,
@@ -241,6 +242,21 @@ contextBridge.exposeInMainWorld('smartide', {
     verifyImage: (id: string, name: string) =>
       ipcRenderer.invoke(IPC.runsVerifyImage, id, name) as Promise<string | null>,
     onEvent: (callback: (event: RunEvent) => void) => subscribe(IPC.runsEvent, callback)
+  },
+  acceptance: {
+    matrix: () => ipcRenderer.invoke(IPC.acceptanceMatrix) as Promise<AcceptanceMatrix>,
+    exportPdf: () => ipcRenderer.invoke(IPC.acceptanceExportPdf) as Promise<SavedFile | null>
+  },
+  audio: {
+    linuxStart: () => ipcRenderer.invoke(IPC.audioLinuxStart) as Promise<void>,
+    linuxStop: () => ipcRenderer.invoke(IPC.audioLinuxStop) as Promise<void>,
+    onLinuxLevel: (callback: (level: number) => void) =>
+      subscribe(IPC.audioLinuxLevel, callback),
+    onLinuxSegment: (callback: (samples: Float32Array) => void) =>
+      subscribe(IPC.audioLinuxSegment, callback),
+    onLinuxError: (callback: (message: string) => void) =>
+      subscribe(IPC.audioLinuxError, callback),
+    onLinuxEnded: (callback: () => void) => subscribe(IPC.audioLinuxEnded, callback)
   },
   plans: {
     status: () => ipcRenderer.invoke(IPC.plansStatus) as Promise<PlanStoreStatus>,
