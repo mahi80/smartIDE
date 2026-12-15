@@ -31,6 +31,14 @@ interface ChatItem {
   streaming?: boolean
 }
 
+interface DesignChatItem {
+  id: number
+  role: 'user' | 'assistant'
+  text: string
+  error?: boolean
+  streaming?: boolean
+}
+
 const MODE_LETTER: Record<Mode, string> = {
   plan: 'P',
   solve: 'S',
@@ -61,6 +69,10 @@ function cleanError(error: unknown): string {
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 
+function timeLabel(): string {
+  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
 function mergeEntries(first: TranscriptEntry[], second: TranscriptEntry[]): TranscriptEntry[] {
   const byId = new Map<number, TranscriptEntry>()
   for (const entry of first) byId.set(entry.id, entry)
@@ -80,7 +92,18 @@ export default function App(): ReactElement {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [designOpen, setDesignOpen] = useState(false)
   const [designDoc, setDesignDoc] = useState<DesignDoc | null>(null)
+  const [designDraft, setDesignDraft] = useState('')
   const [designError, setDesignError] = useState<string | null>(null)
+  const [designSaving, setDesignSaving] = useState(false)
+  const [designStatus, setDesignStatus] = useState<string | null>(null)
+  const [designChat, setDesignChat] = useState<DesignChatItem[]>([])
+  const [designAsk, setDesignAsk] = useState('')
+  const [designBusy, setDesignBusy] = useState(false)
+  const [designProgress, setDesignProgress] = useState(0)
+  const designDeltaRef = useRef(0)
+  const designProgressAtRef = useRef(0)
+  const designChatRef = useRef<HTMLDivElement>(null)
+  const designDirty = designDoc !== null && designDraft !== designDoc.text
   const [notice, setNotice] = useState<string | null>(null)
   const [callItems, setCallItems] = useState<TranscriptEntry[]>([])
   const [transcriptOpen, setTranscriptOpen] = useState(true)
@@ -207,6 +230,14 @@ export default function App(): ReactElement {
       }),
       window.smartide.onMaximized((maximized: boolean) => {
         setMaxed(maximized)
+      }),
+      window.smartide.onDesignReviseDelta((delta: string) => {
+        designDeltaRef.current += delta.length
+        const now = Date.now()
+        if (now - designProgressAtRef.current >= 150) {
+          designProgressAtRef.current = now
+          setDesignProgress(designDeltaRef.current)
+        }
       })
     ]
 
@@ -225,6 +256,11 @@ export default function App(): ReactElement {
     const list = listRef.current
     if (list) list.scrollTop = list.scrollHeight
   }, [items])
+
+  useEffect(() => {
+    const log = designChatRef.current
+    if (log) log.scrollTop = log.scrollHeight
+  }, [designChat, designProgress, designOpen])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -291,10 +327,103 @@ export default function App(): ReactElement {
     setDesignOpen(true)
     setDesignError(null)
     setDesignDoc(null)
+    setDesignDraft('')
+    setDesignStatus(null)
     void window.smartide
       .designDoc()
-      .then(setDesignDoc)
+      .then((doc) => {
+        setDesignDoc(doc)
+        setDesignDraft(doc.text)
+      })
       .catch((error) => setDesignError(cleanError(error)))
+  }
+
+  const saveDesign = async (): Promise<void> => {
+    if (designSaving || designDoc === null || designBusy) return
+    setDesignSaving(true)
+    setDesignStatus(null)
+    try {
+      const saved = await window.smartide.designSave(designDraft)
+      setDesignDoc(saved)
+      setDesignDraft(saved.text)
+      setDesignStatus(`Saved ${timeLabel()}`)
+    } catch (error) {
+      setDesignStatus(`Could not save: ${cleanError(error)}`)
+    } finally {
+      setDesignSaving(false)
+    }
+  }
+
+  const discardDesign = (): void => {
+    if (!designDoc) return
+    setDesignDraft(designDoc.text)
+    setDesignStatus(null)
+  }
+
+  const reviseDesign = async (): Promise<void> => {
+    const instruction = designAsk.trim()
+    if (!instruction || designBusy || designDoc === null) return
+    setDesignAsk('')
+    setDesignBusy(true)
+    designDeltaRef.current = 0
+    designProgressAtRef.current = 0
+    setDesignProgress(0)
+    const assistantId = nextId++
+    setDesignChat((previous) => [
+      ...previous,
+      { id: nextId++, role: 'user', text: instruction },
+      { id: assistantId, role: 'assistant', text: '', streaming: true }
+    ])
+    const finish = (patch: Partial<DesignChatItem>): void => {
+      setDesignChat((previous) =>
+        previous.map((item) =>
+          item.id === assistantId ? { ...item, ...patch, streaming: false } : item
+        )
+      )
+    }
+    try {
+      const result = await window.smartide.designRevise({ instruction, doc: designDraft })
+      if (result.ok && result.doc) {
+        const summary = result.summary ?? 'Updated the design document.'
+        setDesignDraft(result.doc)
+        try {
+          const saved = await window.smartide.designSave(result.doc)
+          setDesignDoc(saved)
+          setDesignDraft(saved.text)
+          setDesignStatus(`Saved ${timeLabel()}`)
+          finish({
+            text: `${summary}\nSaved (${result.doc.length.toLocaleString()} characters).`
+          })
+        } catch (error) {
+          finish({
+            error: true,
+            text: `${summary}\nCould not save: ${cleanError(error)}. Use Save to retry.`
+          })
+        }
+      } else if (result.canceled) {
+        finish({ text: 'Stopped. The document was not changed.' })
+      } else {
+        finish({ error: true, text: result.error ?? 'Could not update the document.' })
+      }
+    } catch (error) {
+      finish({ error: true, text: cleanError(error) })
+    } finally {
+      setDesignBusy(false)
+    }
+  }
+
+  const onDesignEditorKey = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault()
+      void saveDesign()
+    }
+  }
+
+  const onDesignAskKey = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      void reviseDesign()
+    }
   }
 
   const openInIde = (code: string): void => {
@@ -734,22 +863,100 @@ export default function App(): ReactElement {
           <div className="sheet design-sheet" onMouseDown={(event) => event.stopPropagation()}>
             <div className="sheet-head">
               <h2>Design document</h2>
-              <button
-                className="ghost"
-                onClick={() => setDesignOpen(false)}
-                aria-label="Close design document"
-              >
-                Close
-              </button>
+              <div className="design-actions">
+                {(designDirty || designStatus) && (
+                  <span className={`design-state ${designDirty ? 'dirty' : ''}`}>
+                    {designDirty ? 'Unsaved changes' : designStatus}
+                  </span>
+                )}
+                <button
+                  className={designDirty ? 'primary' : 'ghost'}
+                  onClick={() => void saveDesign()}
+                  disabled={!designDirty || designSaving || designBusy || designDoc === null}
+                  title="Save the design document (Ctrl+S)"
+                >
+                  {designSaving ? 'Saving…' : 'Save'}
+                </button>
+                <button
+                  className="ghost"
+                  onClick={discardDesign}
+                  disabled={!designDirty || designSaving || designBusy}
+                  title="Discard unsaved edits and reload the saved document"
+                >
+                  Discard
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() => setDesignOpen(false)}
+                  aria-label="Close design document"
+                >
+                  Close
+                </button>
+              </div>
             </div>
-            {designDoc?.text ? (
-              <pre className="design-doc">{designDoc.text}</pre>
+            {designDoc ? (
+              <textarea
+                className="design-doc design-editor"
+                value={designDraft}
+                onChange={(event) => setDesignDraft(event.target.value)}
+                onKeyDown={onDesignEditorKey}
+                readOnly={designBusy}
+                spellCheck={false}
+                placeholder="The design document is empty."
+                aria-label="Design document"
+              />
             ) : (
-              <p className="hint">
-                {designError ??
-                  (designDoc ? `No design document found at ${designDoc.path}.` : 'Loading…')}
-              </p>
+              <p className="hint">{designError ?? 'Loading…'}</p>
             )}
+            <div className="design-chat">
+              <div className="design-chat-head">
+                <span>Change with AI</span>
+                <span className="hint">Describe a new requirement — the document is rewritten to match.</span>
+              </div>
+              {designChat.length > 0 && (
+                <div className="design-chat-log" ref={designChatRef}>
+                  {designChat.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`design-chat-msg ${item.role} ${item.error ? 'error' : ''}`}
+                    >
+                      {item.role === 'assistant' && item.streaming
+                        ? `Writing updated document… ${designProgress.toLocaleString()} characters`
+                        : item.text}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="design-chat-input">
+                <textarea
+                  value={designAsk}
+                  onChange={(event) => setDesignAsk(event.target.value)}
+                  onKeyDown={onDesignAskKey}
+                  rows={2}
+                  spellCheck={false}
+                  placeholder="New requirement or change… (Enter to update, Shift+Enter for a new line)"
+                  aria-label="Design change request"
+                  disabled={designBusy}
+                />
+                {designBusy ? (
+                  <button
+                    className="stop"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => void window.smartide.designReviseCancel()}
+                  >
+                    Stop
+                  </button>
+                ) : (
+                  <button
+                    className="primary"
+                    onClick={() => void reviseDesign()}
+                    disabled={!designAsk.trim() || designDoc === null}
+                  >
+                    Update
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

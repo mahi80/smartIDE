@@ -14,6 +14,8 @@ import type {
   CollabUpdate,
   CollabZipProgress,
   DesignDoc,
+  DesignReviseRequest,
+  DesignReviseResult,
   EditorFileChanged,
   EditorSnapshot,
   GitActionResult,
@@ -78,6 +80,12 @@ contextBridge.exposeInMainWorld('smartide', {
   showOverlay: () => ipcRenderer.invoke(IPC.windowShowOverlay),
   showRunsMonitor: () => ipcRenderer.invoke(IPC.windowShowRuns),
   designDoc: () => ipcRenderer.invoke(IPC.designRead) as Promise<DesignDoc>,
+  designSave: (text: string) => ipcRenderer.invoke(IPC.designSave, text) as Promise<DesignDoc>,
+  designRevise: (request: DesignReviseRequest) =>
+    ipcRenderer.invoke(IPC.designRevise, request) as Promise<DesignReviseResult>,
+  designReviseCancel: () => ipcRenderer.invoke(IPC.designReviseCancel),
+  onDesignReviseDelta: (callback: (delta: string) => void) =>
+    subscribe(IPC.designReviseDelta, callback),
   toggleMaximize: () => ipcRenderer.invoke(IPC.windowToggleMaximize) as Promise<boolean>,
   onMaximized: (callback: (maximized: boolean) => void) =>
     subscribe(IPC.windowMaximized, callback),

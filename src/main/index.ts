@@ -43,6 +43,7 @@ import { AgentRunner } from './agent'
 import { cloneCloudRepo, listCloudRepos } from './cloud'
 import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
+import { cancelDesignRevise, reviseDesignDocument } from './designChat'
 import { IdeChatAgent } from './ideChat'
 import { activateLicense, isLicenseBlocked, licenseStatus } from './license'
 import { PlanManager } from './plans'
@@ -63,7 +64,7 @@ import { logError, logLine, logsDir } from './log'
 import { listAnthropicModels } from './models'
 import { listClaudeCliModels } from './claudeCli'
 import { PhoneBridge } from './phone/bridge'
-import { ensureDesignDoc, ensurePrep, readDesignDoc } from './prep'
+import { ensureDesignDoc, ensurePrep, readDesignDoc, saveDesignDoc } from './prep'
 import { scanProject } from './project'
 import { PythonKernel } from './python'
 import { listQoderModels } from './qoder'
@@ -1119,6 +1120,22 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.designRead, () => readDesignDoc())
+
+  ipcMain.handle(IPC.designSave, (_event, text: unknown) =>
+    saveDesignDoc(String(text ?? ''))
+  )
+
+  ipcMain.handle(IPC.designRevise, (_event, request: unknown) => {
+    const input = (request ?? {}) as { instruction?: unknown; doc?: unknown }
+    return reviseDesignDocument(
+      { instruction: String(input.instruction ?? ''), doc: String(input.doc ?? '') },
+      (delta) => sendOverlay(IPC.designReviseDelta, delta)
+    )
+  })
+
+  ipcMain.handle(IPC.designReviseCancel, () => {
+    cancelDesignRevise()
+  })
 
   ipcMain.handle(IPC.transcriptLoad, () => loadTranscript())
 

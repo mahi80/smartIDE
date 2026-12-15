@@ -280,6 +280,19 @@ export interface DesignDoc {
   text: string
 }
 
+export interface DesignReviseRequest {
+  instruction: string
+  doc: string
+}
+
+export interface DesignReviseResult {
+  ok: boolean
+  doc?: string
+  summary?: string
+  error?: string
+  canceled?: boolean
+}
+
 export interface ChatContext {
   roots: string[]
   activePath: string | null
@@ -478,6 +491,10 @@ export interface SmartIdeApi {
   showOverlay(): Promise<unknown>
   showRunsMonitor(): Promise<unknown>
   designDoc(): Promise<DesignDoc>
+  designSave(text: string): Promise<DesignDoc>
+  designRevise(request: DesignReviseRequest): Promise<DesignReviseResult>
+  designReviseCancel(): Promise<unknown>
+  onDesignReviseDelta(callback: (delta: string) => void): () => void
   toggleMaximize(): Promise<boolean>
   onMaximized(cb: (maximized: boolean) => void): () => void
   appVersion(): Promise<string>

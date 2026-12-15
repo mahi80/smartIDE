@@ -50,6 +50,13 @@ export async function readDesignDoc(): Promise<{ path: string; text: string }> {
   }
 }
 
+export async function saveDesignDoc(text: string): Promise<{ path: string; text: string }> {
+  const file = designDocPath()
+  await mkdir(app.getPath('userData'), { recursive: true })
+  await writeFile(file, text, 'utf8')
+  return { path: file, text: text.slice(0, 400_000) }
+}
+
 export async function getPrepContext(): Promise<string> {
   const file = prepPath()
   try {
