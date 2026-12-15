@@ -24,6 +24,7 @@ import { PauseGate } from './pauseGate'
 import { PONYTAIL_RULES } from './ponytail'
 import { QUALITY_RULES } from './quality'
 import { resolveApiKey, resolveModel } from './settings'
+import { designDocPath } from './prep'
 import { formatSkillsForPrompt, resolveSkillsForPrompt } from './skills'
 import { analyzableRoots, graphExplain, graphImpact, graphMap } from './repoGraph'
 
@@ -153,6 +154,12 @@ const PLAN_PROMPT = `This chat can also turn a large goal into an execution plan
 - Do not use it for small fixes, questions, or single-file edits; do those directly.
 - After it returns, list the planned steps in one short bullet each and tell the user to review the plan in the Runs dock and press Run plan. Never run the plan yourself.`
 
+const DESIGN_PROMPT = `This chat can also fill the overlay Design document: save_design_doc.
+- Use it when the user asks to generate, rewrite or update the design document shown in the overlay, or to put a design into the overlay.
+- Pass the complete Markdown document in content; it replaces the whole overlay design document. This is the only tool that writes outside the project folders, and it writes only that document.
+- Do not call it for ordinary project files; use write_file for those. Do not paste the whole document into the chat afterwards: confirm it was saved and give a short outline.
+- The overlay Design viewer re-reads the document every time it is opened, and the user can undo the save from the chat.`
+
 const PLAN_TOOL: Anthropic.Tool = {
   name: 'create_plan',
   description:
@@ -274,6 +281,22 @@ const TOOLS: Anthropic.Tool[] = [
     }
   }
 ]
+
+const DESIGN_TOOL: Anthropic.Tool = {
+  name: 'save_design_doc',
+  description:
+    'Replace the overlay design document with the given Markdown. The overlay Design button shows this document as plain text. Use when the user asks to generate, rewrite or update the design document for the overlay.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      content: {
+        type: 'string',
+        description: 'Complete Markdown content of the new overlay design document.'
+      }
+    },
+    required: ['content']
+  }
+}
 
 const GRAPH_TOOLS: Anthropic.Tool[] = [
   {
@@ -490,7 +513,7 @@ export class IdeChatAgent {
     })
 
     const graphAvailable = this.graphRoots.length > 0
-    const sections = [SYSTEM_PROMPT, PONYTAIL_RULES, QUALITY_RULES]
+    const sections = [SYSTEM_PROMPT, PONYTAIL_RULES, QUALITY_RULES, DESIGN_PROMPT]
     if (graphAvailable) sections.push(GRAPH_PROMPT)
     if (this.planAllowed) sections.push(PLAN_PROMPT)
     const attachedSkills = await resolveSkillsForPrompt(roots, prompt).catch(() => [])
@@ -501,6 +524,7 @@ export class IdeChatAgent {
     const systemPrompt = sections.join('\n\n')
     const tools = [
       ...(graphAvailable ? ALL_TOOLS : TOOLS),
+      DESIGN_TOOL,
       ...(this.planAllowed ? [PLAN_TOOL] : [])
     ]
     try {
@@ -665,6 +689,8 @@ export class IdeChatAgent {
         return this.toolGraphImpact(input)
       case 'create_plan':
         return this.toolCreatePlan(input)
+      case 'save_design_doc':
+        return this.toolSaveDesignDoc(input)
       default:
         return { text: `Unknown tool "${name}".`, summary: 'unknown tool', isError: true }
     }
@@ -1048,6 +1074,22 @@ export class IdeChatAgent {
     }
   }
 
+  private async toolSaveDesignDoc(input: Record<string, unknown>): Promise<ToolResult> {
+    const raw = String(input.content ?? '').trim()
+    if (!raw) throw new Error('The design document content is empty.')
+    const content = raw.endsWith('\n') ? raw : `${raw}\n`
+    if (content.length > MAX_WRITE_CHARS) throw new Error('Design document content is too large.')
+    const file = designDocPath()
+    const previous = await readFile(file, 'utf8').catch(() => null)
+    await mkdir(dirname(file), { recursive: true })
+    this.pushBackup(file, previous)
+    await writeFile(file, content, 'utf8')
+    return {
+      text: `Saved the overlay design document (${content.length} bytes). Open Design in the overlay to view it; the user can undo this save from the chat.`,
+      summary: `saved ${Math.round(content.length / 100) / 10} kB`
+    }
+  }
+
   private requestApproval(id: string, command: string, cwd: string): Promise<boolean> {
     if (this.cancelRequested) return Promise.resolve(false)
     this.chatEmit(IPC.chatApproval, { id, command, cwd })
@@ -1191,6 +1233,8 @@ function describeTool(name: string, input: Record<string, unknown>): string {
     }
     case 'create_plan':
       return `Plan ${truncate(typeof input.goal === 'string' ? input.goal : '', 60)}`
+    case 'save_design_doc':
+      return 'Save overlay design doc'
     default:
       return name
   }
