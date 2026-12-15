@@ -16,6 +16,12 @@ export interface LaunchOptions {
   home?: string
 }
 
+/**
+ * SMARTIDE_E2E_EXE=<path to an installed SmartIDE executable> runs the suite
+ * against that packaged build instead of the development build in out/.
+ */
+export const PACKAGED_EXE = process.env.SMARTIDE_E2E_EXE?.trim() || ''
+
 export interface SmartIde {
   app: ElectronApplication
   ide: Page
@@ -91,9 +97,20 @@ export async function launchSmartIde(fake: FakeAnthropic | null, options: Launch
   if (withKey && fake) env.ANTHROPIC_API_KEY = 'sk-ant-e2e-fake'
   Object.assign(env, options.env ?? {})
 
+  // basic password store: safeStorage works without a desktop keyring (CI, Xvfb).
+  // Keep Chromium's own network offline: its component updater, and in a
+  // packaged build the app updater, which uses Electron's net. A dead proxy
+  // blocks them; loopback, where the fakes listen, always bypasses it.
+  const flags = [
+    `--user-data-dir=${userDataDir(home)}`,
+    '--no-sandbox',
+    '--disable-gpu',
+    '--password-store=basic',
+    '--disable-component-update',
+    '--proxy-server=http://127.0.0.1:9'
+  ]
   const app = await electron.launch({
-    // basic password store: safeStorage works without a desktop keyring (CI, Xvfb).
-    args: [REPO_ROOT, `--user-data-dir=${userDataDir(home)}`, '--no-sandbox', '--disable-gpu', '--password-store=basic'],
+    ...(PACKAGED_EXE ? { executablePath: PACKAGED_EXE, args: flags } : { args: [REPO_ROOT, ...flags] }),
     cwd: REPO_ROOT,
     env,
     timeout: 60_000
@@ -193,25 +210,11 @@ export function gitOut(root: string, ...args: string[]): string {
 }
 
 type Fixtures = {
-  supportedPlatform: void
   fake: FakeAnthropic
   smart: SmartIde
 }
 
-export const UNSUPPORTED_PLATFORM =
-  process.platform === 'win32'
-    ? 'The E2E suite supports Linux and macOS only: it drives bash, POSIX tools (pwd, touch) and a bash fake of cloudflared.'
-    : ''
-
 const extended = base.extend<Fixtures>({
-  // Runs before every test, including ones that launch the app themselves.
-  supportedPlatform: [
-    async ({}, use, testInfo) => {
-      testInfo.skip(!!UNSUPPORTED_PLATFORM, UNSUPPORTED_PLATFORM)
-      await use()
-    },
-    { auto: true }
-  ],
   fake: async ({}, use) => {
     const fake = new FakeAnthropic()
     await fake.start()
@@ -237,11 +240,15 @@ const extended = base.extend<Fixtures>({
 })
 
 /**
- * Supported: Linux (run in CI under Xvfb) and macOS (same code paths, not run in
- * CI). Windows is skipped: the terminal, collab and python tests drive bash,
- * POSIX tools and a bash fake of cloudflared.
+ * Runs on Linux (CI, under Xvfb), Windows (CI) and macOS (not in CI). Tests that
+ * need bash or POSIX tools call posixOnly() and are skipped on Windows.
  */
 export const test = extended
+
+/** Skip the current test on Windows, with the reason it needs a POSIX system. */
+export function posixOnly(reason: string): void {
+  test.skip(process.platform === 'win32', `Needs a POSIX system: ${reason}`)
+}
 
 export { expect } from '@playwright/test'
 

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { expect, fixtureGitEnv, gitOut, launchSmartIde, makeProject, openProject, test } from './support/app'
+import { expect, fixtureGitEnv, gitOut, launchSmartIde, makeProject, openProject, posixOnly, test } from './support/app'
 
 /** git run outside any repo (init --bare, clone), with the fixture config. */
 function git(...args: string[]): string {
@@ -153,6 +153,7 @@ test.describe('Git panel', () => {
   })
 
   test('pushes and pulls with an scp-style origin and sends no token to a non-GitHub/GitLab host', async ({ fake }) => {
+    posixOnly('the ssh and git stand-ins are sh scripts')
     // origin is "e2e-host:team/demo.git" (scp syntax), so git really takes its
     // ssh transport. A repo-local core.sshCommand stands in for ssh and runs the
     // remote command against a local folder: no network, no ssh daemon.
