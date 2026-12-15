@@ -275,6 +275,11 @@ export interface TranscriptState {
   path: string
 }
 
+export interface DesignDoc {
+  path: string
+  text: string
+}
+
 export interface ChatContext {
   roots: string[]
   activePath: string | null
@@ -472,6 +477,7 @@ export interface SmartIdeApi {
   showIde(): Promise<unknown>
   showOverlay(): Promise<unknown>
   showRunsMonitor(): Promise<unknown>
+  designDoc(): Promise<DesignDoc>
   toggleMaximize(): Promise<boolean>
   onMaximized(cb: (maximized: boolean) => void): () => void
   appVersion(): Promise<string>

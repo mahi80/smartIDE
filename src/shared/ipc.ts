@@ -18,6 +18,7 @@ export const IPC = {
   windowShowIde: 'window:show-ide',
   windowShowOverlay: 'window:show-overlay',
   windowShowRuns: 'window:show-runs',
+  designRead: 'design:read',
   appVersion: 'app:version',
   licenseStatus: 'license:status',
   licenseActivate: 'license:activate',

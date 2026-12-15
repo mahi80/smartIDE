@@ -63,7 +63,7 @@ import { logError, logLine, logsDir } from './log'
 import { listAnthropicModels } from './models'
 import { listClaudeCliModels } from './claudeCli'
 import { PhoneBridge } from './phone/bridge'
-import { ensurePrep } from './prep'
+import { ensureDesignDoc, ensurePrep, readDesignDoc } from './prep'
 import { scanProject } from './project'
 import { PythonKernel } from './python'
 import { listQoderModels } from './qoder'
@@ -146,6 +146,7 @@ if (!gotLock) {
     configureMenu()
     registerDisplayMedia()
     await ensurePrep()
+    await ensureDesignDoc()
     ignoringMouse = resolveOverlayClickThrough()
     stt = new SttService(sendOverlay)
     createMainWindow()
@@ -1116,6 +1117,8 @@ function registerIpc(): void {
       return ''
     }
   })
+
+  ipcMain.handle(IPC.designRead, () => readDesignDoc())
 
   ipcMain.handle(IPC.transcriptLoad, () => loadTranscript())
 

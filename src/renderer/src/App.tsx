@@ -5,6 +5,7 @@ import type {
   ReactElement
 } from 'react'
 import type {
+  DesignDoc,
   EditorSnapshot,
   Mode,
   SettingsStatus,
@@ -77,6 +78,9 @@ export default function App(): ReactElement {
   const [capturing, setCapturing] = useState(false)
   const [status, setStatus] = useState<SettingsStatus | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [designOpen, setDesignOpen] = useState(false)
+  const [designDoc, setDesignDoc] = useState<DesignDoc | null>(null)
+  const [designError, setDesignError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [callItems, setCallItems] = useState<TranscriptEntry[]>([])
   const [transcriptOpen, setTranscriptOpen] = useState(true)
@@ -225,12 +229,13 @@ export default function App(): ReactElement {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
-      if (settingsOpen) setSettingsOpen(false)
+      if (designOpen) setDesignOpen(false)
+      else if (settingsOpen) setSettingsOpen(false)
       else void window.smartide.hide()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [settingsOpen])
+  }, [settingsOpen, designOpen])
 
   const changeMode = (next: Mode): void => {
     setMode(next)
@@ -280,6 +285,16 @@ export default function App(): ReactElement {
   const openSettings = (): void => {
     setSettingsOpen(true)
     void window.smartide.settings.status().then(setStatus)
+  }
+
+  const openDesign = (): void => {
+    setDesignOpen(true)
+    setDesignError(null)
+    setDesignDoc(null)
+    void window.smartide
+      .designDoc()
+      .then(setDesignDoc)
+      .catch((error) => setDesignError(cleanError(error)))
   }
 
   const openInIde = (code: string): void => {
@@ -536,6 +551,13 @@ export default function App(): ReactElement {
           >
             {maxed ? 'Restore' : 'Max'}
           </button>
+          <button
+            className="ghost"
+            onClick={openDesign}
+            title="Open the design document (overlay only, excluded from screen capture)"
+          >
+            Design
+          </button>
           <button className="ghost" onClick={() => void window.smartide.showIde()}>
             IDE
           </button>
@@ -706,6 +728,31 @@ export default function App(): ReactElement {
           </div>
         )}
       </div>
+
+      {designOpen && (
+        <div className="scrim" onMouseDown={() => setDesignOpen(false)}>
+          <div className="sheet design-sheet" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="sheet-head">
+              <h2>Design document</h2>
+              <button
+                className="ghost"
+                onClick={() => setDesignOpen(false)}
+                aria-label="Close design document"
+              >
+                Close
+              </button>
+            </div>
+            {designDoc?.text ? (
+              <pre className="design-doc">{designDoc.text}</pre>
+            ) : (
+              <p className="hint">
+                {designError ??
+                  (designDoc ? `No design document found at ${designDoc.path}.` : 'Loading…')}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
       {settingsOpen && (
         <SettingsPanel

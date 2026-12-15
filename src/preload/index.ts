@@ -13,6 +13,7 @@ import type {
   CollabState,
   CollabUpdate,
   CollabZipProgress,
+  DesignDoc,
   EditorFileChanged,
   EditorSnapshot,
   GitActionResult,
@@ -76,6 +77,7 @@ contextBridge.exposeInMainWorld('smartide', {
   showIde: () => ipcRenderer.invoke(IPC.windowShowIde),
   showOverlay: () => ipcRenderer.invoke(IPC.windowShowOverlay),
   showRunsMonitor: () => ipcRenderer.invoke(IPC.windowShowRuns),
+  designDoc: () => ipcRenderer.invoke(IPC.designRead) as Promise<DesignDoc>,
   toggleMaximize: () => ipcRenderer.invoke(IPC.windowToggleMaximize) as Promise<boolean>,
   onMaximized: (callback: (maximized: boolean) => void) =>
     subscribe(IPC.windowMaximized, callback),

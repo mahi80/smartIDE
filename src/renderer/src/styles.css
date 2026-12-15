@@ -1229,6 +1229,38 @@ body.resizing-y {
   font-weight: 600;
 }
 
+.design-sheet {
+  height: 100%;
+  overflow: hidden;
+}
+
+.design-doc {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: #cdd3df;
+  background: rgba(7, 9, 13, 0.7);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.design-doc::-webkit-scrollbar {
+  width: 8px;
+}
+
+.design-doc::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+}
+
 .license-sheet {
   max-width: 460px;
 }

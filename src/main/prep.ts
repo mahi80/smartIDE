@@ -9,23 +9,44 @@ export function prepPath(): string {
   return join(app.getPath('userData'), 'prep.md')
 }
 
-export async function ensurePrep(): Promise<void> {
-  const file = prepPath()
+export function designDocPath(): string {
+  return join(app.getPath('userData'), 'design.md')
+}
+
+async function seedFromBundled(file: string, bundledName: string): Promise<void> {
   try {
     await stat(file)
     return
   } catch {
-    // no prep file yet; seed from the bundled copy
+    // no user copy yet; seed from the bundled file
   }
   try {
     const bundled = app.isPackaged
-      ? join(process.resourcesPath, 'prep.md')
-      : join(app.getAppPath(), 'resources', 'prep.md')
+      ? join(process.resourcesPath, bundledName)
+      : join(app.getAppPath(), 'resources', bundledName)
     const raw = await readFile(bundled, 'utf8')
     await mkdir(app.getPath('userData'), { recursive: true })
     await writeFile(file, raw)
   } catch {
-    // bundled prep is optional
+    // bundled doc is optional
+  }
+}
+
+export async function ensurePrep(): Promise<void> {
+  await seedFromBundled(prepPath(), 'prep.md')
+}
+
+export async function ensureDesignDoc(): Promise<void> {
+  await seedFromBundled(designDocPath(), 'design.md')
+}
+
+export async function readDesignDoc(): Promise<{ path: string; text: string }> {
+  const file = designDocPath()
+  try {
+    const text = await readFile(file, 'utf8')
+    return { path: file, text: text.slice(0, 400_000) }
+  } catch {
+    return { path: file, text: '' }
   }
 }
 
