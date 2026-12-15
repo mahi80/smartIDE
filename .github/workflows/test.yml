@@ -72,6 +72,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
+        id: deps
         run: npm ci --no-audit --no-fund
 
       - name: Typecheck
@@ -85,10 +86,16 @@ jobs:
         env:
           CI: '1'
 
+      # The installer steps also run when the dev-build E2E failed, so one run
+      # reports on both builds.
       - name: Build the Windows installer
+        id: installer
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx electron-builder --win nsis --publish never
 
       - name: Install SmartIDE silently
+        id: install
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         shell: pwsh
         run: |
           # The installer offers Docker Desktop and cloudflared through winget, and
@@ -110,6 +117,7 @@ jobs:
           Get-Content (Join-Path $env:APPDATA 'smartide\logs\setup.log') -ErrorAction SilentlyContinue
 
       - name: End-to-end tests (installed app)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npx playwright test --output test-results-installed
         env:
           CI: '1'

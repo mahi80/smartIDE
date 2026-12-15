@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { userFolder } from './userFolders'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -262,7 +263,7 @@ export class DemoRunner {
     } else {
       const picked = await dialog.showSaveDialog({
         title: 'Save demo bundle',
-        defaultPath: join(app.getPath('downloads'), zip.name),
+        defaultPath: join(userFolder('downloads'), zip.name),
         filters: [{ name: 'Zip archive', extensions: ['zip'] }]
       })
       if (picked.canceled || !picked.filePath) return null

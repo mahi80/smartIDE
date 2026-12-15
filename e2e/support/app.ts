@@ -231,6 +231,9 @@ const extended = base.extend<Fixtures>({
     if (testInfo.status !== testInfo.expectedStatus) {
       await testInfo.attach('ide.png', { body: await smart.ide.screenshot().catch(() => Buffer.alloc(0)), contentType: 'image/png' })
       await testInfo.attach('main.log', { body: smart.mainLog.join(''), contentType: 'text/plain' })
+      // Reporters cut long attachment lines; print the main-process log whole
+      // so CI logs show the full error.
+      console.error(`--- main process log ---\n${smart.mainLog.join('').slice(-8000)}`)
     }
     await smart.close()
     if (consoleErrors.length) {

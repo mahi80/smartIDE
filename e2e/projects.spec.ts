@@ -1,4 +1,4 @@
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import { expect, launchSmartIde, makeProject, openProject, test, treeRow } from './support/app'
 
 const files = {
@@ -76,7 +76,7 @@ test.describe('projects and file tree', () => {
     await treeRow(smart, 'util.py').click()
     const { ide } = smart
     await expect(ide.locator('.editor-tab.active .editor-tab-name')).toHaveText('util.py')
-    await expect(ide.locator('.ide-tab-path')).toHaveText(`${root}/pkg/util.py`)
+    await expect(ide.locator('.ide-tab-path')).toHaveText(join(root, 'pkg', 'util.py'))
     await expect(ide.locator('.editor-host .cm-content')).toContainText('def add(a, b):')
   })
 
