@@ -47,10 +47,12 @@ import { CollabHost } from './collab/host'
 import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from './designChat'
 import { buildBuildSummary } from './designBriefCore'
 import { DemoRunner } from './demoRun'
+import { GateRunner } from './gate'
 import { IdeChatAgent } from './ideChat'
 import { activateLicense, isLicenseBlocked, licenseStatus } from './license'
 import { PlanManager } from './plans'
 import { RunManager } from './runs'
+import { AppVerifier } from './verifier'
 import { checkForUpdates, getUpdateStatus, initUpdater, installUpdate } from './updater'
 import {
   gitCheckout,
@@ -119,6 +121,7 @@ let chat: IdeChatAgent | null = null
 let runManager: RunManager | null = null
 let planManager: PlanManager | null = null
 let demoManager: DemoRunner | null = null
+let appVerifier: AppVerifier | null = null
 let stt: SttService | null = null
 let phone: PhoneBridge | null = null
 let collabHost: CollabHost | null = null
@@ -202,20 +205,33 @@ if (!gotLock) {
         return controlAgents(runManager, planManager, request)
       }
     )
-    runManager = new RunManager((channel, ...args) => {
-      sendIde(channel, ...args)
-      sendRuns(channel, ...args)
-      if (channel === IPC.runsEvent) {
-        const event = args[0] as RunEvent | undefined
-        if (event?.type === 'approval' || (event?.type === 'status' && event.run.status === 'running')) {
-          showRunsMonitor(true)
+    appVerifier = new AppVerifier()
+    const verifier = appVerifier
+    runManager = new RunManager(
+      (channel, ...args) => {
+        sendIde(channel, ...args)
+        sendRuns(channel, ...args)
+        if (channel === IPC.runsEvent) {
+          const event = args[0] as RunEvent | undefined
+          if (
+            event?.type === 'approval' ||
+            (event?.type === 'status' && event.run.status === 'running')
+          ) {
+            showRunsMonitor(true)
+          }
         }
-      }
-    })
-    planManager = new PlanManager((channel, ...args) => {
-      sendIde(channel, ...args)
-      sendRuns(channel, ...args)
-    }, runManager)
+      },
+      verifier
+    )
+    const gates = new GateRunner((dir, key) => verifier.verify({ id: key, root: dir, dir }))
+    planManager = new PlanManager(
+      (channel, ...args) => {
+        sendIde(channel, ...args)
+        sendRuns(channel, ...args)
+      },
+      runManager,
+      gates
+    )
     demoManager = new DemoRunner((channel, ...args) => {
       sendIde(channel, ...args)
       sendRuns(channel, ...args)
@@ -236,6 +252,7 @@ if (!gotLock) {
     disposeTerminals()
     chat?.cancel()
     runManager?.dispose()
+    appVerifier?.dispose()
     demoManager?.dispose()
     void planManager?.dispose()
     phone?.stop()
@@ -686,7 +703,8 @@ function registerIpc(): void {
     const record = (request ?? {}) as Record<string, unknown>
     return runManager.create({
       task: String(record.task ?? ''),
-      root: String(record.root ?? '')
+      root: String(record.root ?? ''),
+      verify: record.verify === true
     })
   })
 
@@ -740,6 +758,19 @@ function registerIpc(): void {
   ipcMain.handle(IPC.runsRemove, (_event, id: unknown) => {
     if (collabGuest?.isActive) throw new Error('Background runs are host-only.')
     runManager?.remove(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.runsVerify, async (_event, id: unknown) => {
+    if (!runManager) throw new Error('Runs are not ready.')
+    if (collabGuest?.isActive) throw new Error('Background runs are host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    return runManager.verify(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.runsVerifyImage, (_event, id: unknown, name: unknown) => {
+    if (!runManager) return null
+    return runManager.verifyImage(String(id ?? ''), String(name ?? ''))
   })
 
   ipcMain.handle(IPC.plansStatus, () => {

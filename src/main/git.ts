@@ -404,3 +404,46 @@ export async function gitCommitWorktree(dir: string, message: string): Promise<b
   await git(dir, ['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', message], 120_000)
   return true
 }
+
+export async function gitCommitPaths(
+  root: string,
+  paths: string[],
+  message: string
+): Promise<boolean> {
+  const clean = paths
+    .map((item) => String(item ?? '').replace(/\\/g, '/').replace(/^\/+/, '').trim())
+    .filter(Boolean)
+  if (!clean.length) return false
+  await git(root, ['add', '--', ...clean], READ_TIMEOUT_MS)
+  const staged = await git(root, ['status', '--porcelain', '--', ...clean], READ_TIMEOUT_MS)
+  if (!staged.trim()) return false
+  await git(
+    root,
+    ['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', message, '--', ...clean],
+    120_000
+  )
+  return true
+}
+
+export async function gitHeadSha(root: string): Promise<string> {
+  return (await git(root, ['rev-parse', 'HEAD'], READ_TIMEOUT_MS)).trim()
+}
+
+export async function gitRebaseOnto(dir: string, target: string): Promise<void> {
+  const branch = safeBranch(target)
+  try {
+    await git(dir, ['-c', 'commit.gpgsign=false', 'rebase', branch], NETWORK_TIMEOUT_MS)
+  } catch (error) {
+    const detail = describe(error)
+    const conflicted = await git(dir, ['diff', '--name-only', '--diff-filter=U'], READ_TIMEOUT_MS)
+      .then((out) => out.trim().split('\n').filter(Boolean))
+      .catch(() => [] as string[])
+    await git(dir, ['rebase', '--abort'], READ_TIMEOUT_MS).catch(() => '')
+    if (conflicted.length > 0) {
+      throw new Error(
+        `Rebase onto ${branch} stopped with conflicts in ${conflicted.join(', ')}; it was aborted. ${detail}`
+      )
+    }
+    throw new Error(detail)
+  }
+}

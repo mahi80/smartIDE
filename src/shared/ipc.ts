@@ -128,6 +128,8 @@ export const IPC = {
   runsMerge: 'runs:merge',
   runsDiscard: 'runs:discard',
   runsRemove: 'runs:remove',
+  runsVerify: 'runs:verify',
+  runsVerifyImage: 'runs:verify-image',
   runsEvent: 'runs:event',
   plansStatus: 'plans:status',
   plansList: 'plans:list',

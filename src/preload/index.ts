@@ -237,6 +237,9 @@ contextBridge.exposeInMainWorld('smartide', {
     merge: (id: string) => ipcRenderer.invoke(IPC.runsMerge, id) as Promise<RunInfo>,
     discard: (id: string) => ipcRenderer.invoke(IPC.runsDiscard, id),
     remove: (id: string) => ipcRenderer.invoke(IPC.runsRemove, id),
+    verify: (id: string) => ipcRenderer.invoke(IPC.runsVerify, id) as Promise<RunInfo>,
+    verifyImage: (id: string, name: string) =>
+      ipcRenderer.invoke(IPC.runsVerifyImage, id, name) as Promise<string | null>,
     onEvent: (callback: (event: RunEvent) => void) => subscribe(IPC.runsEvent, callback)
   },
   plans: {

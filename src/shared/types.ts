@@ -331,6 +331,29 @@ export interface ChatUndoResult {
   error?: string
 }
 
+export type VerifyStatus = 'running' | 'passed' | 'failed' | 'error' | 'skipped'
+
+export interface VerifyCheck {
+  name: string
+  status: 'passed' | 'failed' | 'skipped'
+  detail: string
+}
+
+export interface VerifyReport {
+  id: string
+  status: VerifyStatus
+  url: string | null
+  recipe: string | null
+  startedAt: number
+  finishedAt: number | null
+  checks: VerifyCheck[]
+  consoleErrors: string[]
+  failedRequests: string[]
+  screenshots: string[]
+  summary: string
+  error?: string | null
+}
+
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled'
 
 export interface RunInfo {
@@ -354,6 +377,9 @@ export interface RunInfo {
   lastSteer: string | null
   pendingApproval: ChatApprovalRequest | null
   merged: boolean
+  verify?: boolean
+  verification?: VerifyReport | null
+  repairAttempts?: number
 }
 
 export interface RunCreateRequest {
@@ -371,6 +397,7 @@ export interface RunCreateRequest {
   worktree?: string
   branch?: string
   baseSha?: string
+  verify?: boolean
 }
 
 export interface RunDiff {
@@ -401,6 +428,40 @@ export type PlanStepStatus =
   | 'cancelled'
   | 'interrupted'
 
+export type GateCheckStatus = 'passed' | 'failed' | 'skipped'
+
+export interface GateCheck {
+  name: string
+  command?: string
+  status: GateCheckStatus
+  detail: string
+  durationMs?: number
+}
+
+export type StepGateStatus = 'pending' | 'running' | 'passed' | 'failed'
+
+export interface StepGateInfo {
+  status: StepGateStatus
+  checks: GateCheck[]
+  attempts: number
+  error: string | null
+}
+
+export interface PlanContract {
+  path: string
+  summary: string
+  content: string
+}
+
+export interface MergeSummary {
+  target: string
+  mergedAt: number
+  cleanFirstAttempt: boolean
+  order: string[]
+  rebased: string[]
+  verified: string[]
+}
+
 export interface PlanStepInfo {
   id: string
   label: string
@@ -414,6 +475,7 @@ export interface PlanStepInfo {
   worktree: string | null
   branch: string | null
   baseSha: string | null
+  gate?: StepGateInfo
 }
 
 export interface PlanInfo {
@@ -430,6 +492,9 @@ export interface PlanInfo {
   autoApprove: boolean
   error: string | null
   merged: boolean
+  contracts?: PlanContract[]
+  contractsSha?: string | null
+  mergeSummary?: MergeSummary | null
 }
 
 export interface PlanCreateRequest {
@@ -658,6 +723,8 @@ export interface SmartIdeApi {
     merge(id: string): Promise<RunInfo>
     discard(id: string): Promise<unknown>
     remove(id: string): Promise<unknown>
+    verify(id: string): Promise<RunInfo>
+    verifyImage(id: string, name: string): Promise<string | null>
     onEvent(cb: (event: RunEvent) => void): () => void
   }
   plans: {

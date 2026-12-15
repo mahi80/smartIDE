@@ -1,11 +1,15 @@
 import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { app } from 'electron'
 import { IPC } from '../shared/ipc'
 import {
+  contractsExcerpt,
   derivePlanStatus,
   designSectionExcerpt,
   looksLikeTemplateDesignDoc,
+  normalizeContractPath,
+  planOrder,
   stepLabel,
   trimDesignDoc
 } from '../shared/plan'
@@ -17,12 +21,22 @@ import type {
   RunInfo
 } from '../shared/types'
 import {
+  gateFailureSummary,
+  formatGateFeedback,
+  initialGate,
+  normalizeGate
+} from './gateCore'
+import { GateRunner, type GateReport } from './gate'
+import {
   gitBranchIsMerged,
+  gitCommitPaths,
   gitCommitWorktree,
   gitCurrentBranch,
   gitDeleteBranch,
   gitHasTrackedChanges,
+  gitHeadSha,
   gitMergeBranchIntoHead,
+  gitRebaseOnto,
   gitRemoveWorktree
 } from './git'
 import { logError, logLine } from './log'
@@ -35,6 +49,8 @@ import { resolvePgUrl } from './settings'
 const MAX_PLANS = 30
 const PLAN_RUN_ITERATIONS = 40
 const DESIGN_DOC_CAP = 20_000
+const MAX_GATE_REPAIRS = 1
+const CONTRACTS_DIR = '.smartide/contracts'
 
 export class PlanManager {
   private readonly records = new Map<string, PlanInfo>()
@@ -48,7 +64,8 @@ export class PlanManager {
 
   constructor(
     private readonly send: RunSend,
-    private readonly runs: RunManager
+    private readonly runs: RunManager,
+    private readonly gates: GateRunner = new GateRunner()
   ) {
     this.unsubscribeRuns = runs.subscribe((run) => this.onRun(run))
     this.ready = this.init()
@@ -91,6 +108,9 @@ export class PlanManager {
       goal: text,
       root: project,
       status: 'draft',
+      contracts: draft.contracts.map((contract) => ({ ...contract })),
+      contractsSha: null,
+      mergeSummary: null,
       steps: draft.steps.map((step) => ({
         id: step.id,
         label: step.label,
@@ -103,7 +123,8 @@ export class PlanManager {
         runId: null,
         worktree: null,
         branch: null,
-        baseSha: null
+        baseSha: null,
+        gate: initialGate()
       })),
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -115,7 +136,7 @@ export class PlanManager {
     }
     this.records.set(plan.id, plan)
     await this.persist(plan)
-    logLine('plans', `created ${plan.id} steps=${plan.steps.length}`)
+    logLine('plans', `created ${plan.id} steps=${plan.steps.length} contracts=${plan.contracts?.length ?? 0}`)
     this.emit(plan)
     return clonePlan(plan)
   }
@@ -126,6 +147,14 @@ export class PlanManager {
     if (plan.status !== 'draft') throw new Error('This plan has already been started.')
     plan.status = 'running'
     plan.error = null
+    try {
+      await this.pinContracts(plan)
+    } catch (error) {
+      plan.status = 'draft'
+      plan.error = `Could not pin shared contracts: ${messageOf(error)}`
+      await this.refresh(plan)
+      throw new Error(plan.error)
+    }
     await this.schedule(plan)
     return clonePlan(plan)
   }
@@ -135,6 +164,13 @@ export class PlanManager {
     const plan = this.require(id)
     if (plan.status !== 'interrupted') {
       throw new Error('Only interrupted plans can be resumed.')
+    }
+    try {
+      await this.pinContracts(plan)
+    } catch (error) {
+      plan.error = `Could not pin shared contracts: ${messageOf(error)}`
+      await this.refresh(plan)
+      throw new Error(plan.error)
     }
     plan.status = 'running'
     plan.error = null
@@ -159,7 +195,8 @@ export class PlanManager {
           directive: await this.directive(plan, step, deps, true),
           worktree: step.worktree,
           branch: step.branch,
-          baseSha: step.baseSha ?? undefined
+          baseSha: step.baseSha ?? undefined,
+          verify: true
         })
         step.runId = run.id
         step.worktree = run.worktree
@@ -200,28 +237,94 @@ export class PlanManager {
     const plan = this.require(id)
     if (plan.status !== 'done') throw new Error('Only completed plans can be merged.')
     if (plan.merged) throw new Error('This plan is already merged.')
-    const branches = plan.steps.filter((step) => step.status === 'done' && step.branch)
-    if (branches.length === 0) throw new Error('This plan has no completed branches to merge.')
+    const completed = plan.steps.filter((step) => step.status === 'done' && step.branch)
+    if (completed.length === 0) throw new Error('This plan has no completed branches to merge.')
+    const ungated = completed.find((step) => normalizeGate(step.gate).status !== 'passed')
+    if (ungated) {
+      plan.error = `Step ${ungated.id} (${ungated.label || ungated.id}) has not passed its gate.`
+      await this.refresh(plan)
+      throw new Error(plan.error)
+    }
     if (await gitHasTrackedChanges(plan.root)) {
       throw new Error('Commit or stash changes in the project first — merging needs a clean working tree.')
     }
+    const order = planOrder(plan.steps)
+    const rank = (step: PlanStepInfo): number => {
+      const index = order.indexOf(step.id)
+      return index < 0 ? Number.MAX_SAFE_INTEGER : index
+    }
+    const ordered = [...completed].sort((a, b) => rank(a) - rank(b))
     const target = await gitCurrentBranch(plan.root)
     const merged: string[] = []
-    for (const step of branches) {
+    const rebased: string[] = []
+    const verified: string[] = []
+
+    for (const step of ordered) {
       const branch = step.branch as string
       // A dependent step's branch already contains its prerequisites' commits.
       if (await gitBranchIsMerged(plan.root, branch)) continue
+      const message = `smartide plan ${plan.id}: merge step ${step.id} — ${step.title} into ${target}`
+      let mergedThisStep = false
       try {
-        await gitMergeBranchIntoHead(
-          plan.root,
-          branch,
-          `smartide plan ${plan.id}: merge step ${step.id} — ${step.title} into ${target}`
-        )
-        merged.push(branch)
-      } catch (error) {
-        throw new Error(
-          `${messageOf(error)}${merged.length ? ` Merged before the failure: ${merged.join(', ')}.` : ''} Failed at step ${step.id}; earlier merges stay on ${target}.`
-        )
+        await gitMergeBranchIntoHead(plan.root, branch, message)
+        mergedThisStep = true
+      } catch (firstError) {
+        const detail = messageOf(firstError)
+        if (!/conflict/i.test(detail) || !step.worktree) {
+          throw new Error(
+            `${detail}${merged.length ? ` Merged before the failure: ${merged.join(', ')}.` : ''} Failed at step ${step.id}; earlier merges stay on ${target}.`
+          )
+        }
+        try {
+          await gitRebaseOnto(step.worktree, target)
+          const gate = normalizeGate(step.gate)
+          gate.attempts += 1
+          gate.status = 'running'
+          gate.error = null
+          step.gate = gate
+          const report: GateReport = await this.gates.run(step.worktree, {
+            verify: true,
+            reuseVerification: null,
+            artifactKey: `${plan.id}-${step.id}-rebase`
+          })
+          const errorText =
+            report.status === 'failed'
+              ? gateFailureSummary({ checks: report.checks, error: null })
+              : null
+          step.gate = {
+            status: report.status,
+            checks: report.checks,
+            attempts: gate.attempts,
+            error: errorText
+          }
+          if (report.status === 'failed') {
+            throw new Error(
+              `Gate failed after rebasing step ${step.id} onto ${target}: ${errorText ?? 'unknown failure'}`
+            )
+          }
+          await gitMergeBranchIntoHead(plan.root, branch, message)
+          mergedThisStep = true
+          rebased.push(step.id)
+          verified.push(step.id)
+        } catch (error) {
+          throw new Error(
+            `${messageOf(error)}${merged.length ? ` Merged before the failure: ${merged.join(', ')}.` : ''} Failed at step ${step.id}; earlier merges stay on ${target}.`
+          )
+        }
+      }
+      if (!mergedThisStep) continue
+      merged.push(step.id)
+      logLine('plans', `merged step ${step.id} into ${target}`)
+      const post = await this.gates.run(plan.root, {
+        verify: true,
+        reuseVerification: null,
+        artifactKey: `${plan.id}-${step.id}-merge`
+      })
+      if (post.status === 'failed') {
+        const detail = gateFailureSummary({ checks: post.checks, error: null })
+        plan.error = `Gate failed on ${target} after merging step ${step.id} (${step.label || step.id}): ${detail}`
+        await this.refresh(plan)
+        throw new Error(plan.error)
       }
     }
     for (const step of plan.steps) {
@@ -233,7 +336,19 @@ export class PlanManager {
       if (step.runId) this.runs.markMerged(step.runId)
     }
     plan.merged = true
-    logLine('plans', `merged ${id} into ${target} branches=${merged.length}`)
+    plan.error = null
+    plan.mergeSummary = {
+      target,
+      mergedAt: Date.now(),
+      cleanFirstAttempt: rebased.length === 0,
+      order: merged,
+      rebased,
+      verified
+    }
+    logLine(
+      'plans',
+      `merged ${id} into ${target} steps=${merged.length} rebased=${rebased.length} cleanFirstAttempt=${rebased.length === 0}`
+    )
     await this.refresh(plan)
     return clonePlan(plan)
   }
@@ -269,6 +384,17 @@ export class PlanManager {
         plan.checkpoint = this.store.kind
         plan.merged = plan.merged === true
         plan.autoApprove = plan.autoApprove === true
+        plan.contracts = Array.isArray(plan.contracts)
+          ? plan.contracts
+              .filter((contract) => contract && typeof contract.content === 'string')
+              .map((contract, index) => ({
+                path: normalizeContractPath(contract.path, index),
+                summary: typeof contract.summary === 'string' ? contract.summary : '',
+                content: contract.content
+              }))
+          : []
+        plan.contractsSha = typeof plan.contractsSha === 'string' && plan.contractsSha ? plan.contractsSha : null
+        plan.mergeSummary = plan.mergeSummary ?? null
         plan.steps = plan.steps.map((step, index) => normalizeStep(step, index))
         if (plan.status === 'running') {
           plan.status = 'interrupted'
@@ -346,7 +472,8 @@ export class PlanManager {
               label: step.label,
               autoApprove: plan.autoApprove,
               maxIterations: PLAN_RUN_ITERATIONS,
-              directive: await this.directive(plan, step, deps, false)
+              directive: await this.directive(plan, step, deps, false),
+              verify: true
             })
             step.runId = run.id
             step.worktree = run.worktree
@@ -394,6 +521,47 @@ export class PlanManager {
     void this.refresh(plan)
   }
 
+  private async pinContracts(plan: PlanInfo): Promise<void> {
+    const contracts = plan.contracts ?? []
+    if (!contracts.length || plan.contractsSha) return
+    const written: string[] = []
+    for (let index = 0; index < contracts.length; index += 1) {
+      const contract = contracts[index]
+      const rel = normalizeContractPath(contract.path, index)
+      contract.path = rel
+      const target = join(plan.root, '.smartide', 'contracts', ...rel.split('/'))
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, `${contract.content.trim()}\n`, 'utf8')
+      written.push(`${CONTRACTS_DIR}/${rel}`)
+    }
+    const markerRel = `${CONTRACTS_DIR}/_plan.md`
+    const marker = [
+      '# SmartIDE shared plan contracts',
+      '',
+      `Plan: ${plan.title} (${plan.id})`,
+      '',
+      ...contracts.map(
+        (contract) =>
+          `- ${CONTRACTS_DIR}/${contract.path}: ${contract.summary || 'shared contract'}`
+      ),
+      ''
+    ].join('\n')
+    await mkdir(join(plan.root, '.smartide', 'contracts'), { recursive: true })
+    await writeFile(join(plan.root, '.smartide', 'contracts', '_plan.md'), marker, 'utf8')
+    written.push(markerRel)
+    await gitCommitPaths(
+      plan.root,
+      written,
+      `smartide plan ${plan.id}: pin shared contracts`
+    )
+    plan.contractsSha = await gitHeadSha(plan.root)
+    logLine(
+      'plans',
+      `pinned contracts ${plan.id} files=${contracts.length} sha=${plan.contractsSha.slice(0, 8)}`
+    )
+    await this.persist(plan)
+  }
+
   private async completeStep(
     plan: PlanInfo,
     step: PlanStepInfo,
@@ -401,6 +569,7 @@ export class PlanManager {
   ): Promise<void> {
     const key = `${plan.id}:${step.id}`
     if (this.completing.has(key) || step.status === 'done' || plan.status === 'cancelled') return
+    const planCancelled = (): boolean => String(plan.status) === 'cancelled'
     this.completing.add(key)
     try {
       if (run.worktree) {
@@ -417,9 +586,67 @@ export class PlanManager {
           return
         }
       }
-      step.status = 'done'
+      if (planCancelled()) return
+      const gate = normalizeGate(step.gate)
+      gate.attempts += 1
+      gate.status = 'running'
+      gate.error = null
+      step.gate = gate
       await this.refresh(plan)
-      await this.schedule(plan)
+      const dir = run.worktree || step.worktree || plan.root
+      let report: GateReport
+      try {
+        report = await this.gates.run(dir, {
+          verify: true,
+          reuseVerification: run.verification ?? null,
+          artifactKey: `${plan.id}-${step.id}-${run.id}`
+        })
+      } catch (error) {
+        report = {
+          status: 'failed',
+          checks: [{ name: 'gate', status: 'failed', detail: messageOf(error) }]
+        }
+      }
+      if (planCancelled()) return
+      const errorText =
+        report.status === 'failed'
+          ? gateFailureSummary({ checks: report.checks, error: null })
+          : null
+      step.gate = {
+        status: report.status,
+        checks: report.checks,
+        attempts: gate.attempts,
+        error: errorText
+      }
+      if (report.status === 'passed') {
+        step.status = 'done'
+        logLine('plans', `gate passed ${plan.id}/${step.id} attempts=${gate.attempts}`)
+        await this.refresh(plan)
+        await this.schedule(plan)
+        return
+      }
+      if (gate.attempts <= MAX_GATE_REPAIRS) {
+        logLine('plans', `gate failed ${plan.id}/${step.id} attempt=${gate.attempts}: repair`)
+        await this.refresh(plan)
+        try {
+          await this.runs.followUp(
+            run.id,
+            formatGateFeedback({
+              label: step.label || step.id,
+              title: step.title,
+              checks: report.checks
+            })
+          )
+          return
+        } catch (error) {
+          logError('plans', error)
+        }
+      }
+      step.status = 'failed'
+      plan.status = 'failed'
+      plan.error = `Gate failed for step ${step.id} (${step.label || step.id}): ${errorText ?? 'unknown failure'}`
+      logLine('plans', `gate failed ${plan.id}/${step.id} attempts=${gate.attempts}`)
+      await this.refresh(plan)
     } finally {
       this.completing.delete(key)
     }
@@ -484,6 +711,11 @@ export class PlanManager {
         ? 'Demo delivery: also write docker-compose.yml, .env.example (no real secrets), an executable scripts/dev.sh, and a short RUN.md with exact steps to clone the repo, copy .env.example and run it with docker compose, locally, or in WSL on another laptop.'
         : '',
       step.designRef ? `Design section you implement: ${step.designRef}` : '',
+      plan.contracts?.length
+        ? `Shared contracts were pinned before any agent started at ${CONTRACTS_DIR}/${
+            plan.contractsSha ? ` (commit ${plan.contractsSha.slice(0, 12)})` : ''
+          }. Your worktree already contains them; conform exactly to these interfaces and never edit files under ${CONTRACTS_DIR}/.\n${contractsExcerpt(plan.contracts, 6_000)}`
+        : '',
       excerpt
         ? `Design document excerpt (authoritative for interfaces and requirements):\n${excerpt}`
         : ''
@@ -509,7 +741,9 @@ function normalizeStep(step: PlanStepInfo, index: number): PlanStepInfo {
     designRef: typeof step.designRef === 'string' ? step.designRef : '',
     owns: Array.isArray(step.owns)
       ? step.owns.filter((item): item is string => typeof item === 'string')
-      : []
+      : [],
+    dependsOn: Array.isArray(step.dependsOn) ? step.dependsOn : [],
+    gate: normalizeGate(step.gate)
   }
 }
 
@@ -517,9 +751,25 @@ function clonePlan(plan: PlanInfo): PlanInfo {
   return {
     ...plan,
     autoApprove: plan.autoApprove === true,
+    contracts: (plan.contracts ?? []).map((contract) => ({ ...contract })),
+    mergeSummary: plan.mergeSummary
+      ? {
+          ...plan.mergeSummary,
+          order: [...plan.mergeSummary.order],
+          rebased: [...plan.mergeSummary.rebased],
+          verified: [...plan.mergeSummary.verified]
+        }
+      : plan.mergeSummary ?? null,
     steps: plan.steps.map((step, index) => {
       const normalized = normalizeStep(step, index)
-      return { ...normalized, dependsOn: [...normalized.dependsOn], owns: [...normalized.owns] }
+      return {
+        ...normalized,
+        dependsOn: [...normalized.dependsOn],
+        owns: [...normalized.owns],
+        gate: normalized.gate
+          ? { ...normalized.gate, checks: normalized.gate.checks.map((check) => ({ ...check })) }
+          : normalized.gate
+      }
     })
   }
 }

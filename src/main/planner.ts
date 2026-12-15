@@ -41,10 +41,11 @@ const PLANNER_PROMPT = `You decompose a coding goal into an execution plan for u
 Each agent works alone in its own git worktree, edits files, and runs tests. It only sees its own step, the files it owns and its design-document section, so every task must be self-contained.
 
 Return ONLY a JSON object, no prose:
-{"title":"<=80 chars","steps":[{"id":"s1","label":"#1","title":"<=80 chars","task":"complete instruction","owns":["path/or/area"],"designRef":"design section heading","dependsOn":[]}]}
+{"title":"<=80 chars","contracts":[{"path":"api/openapi.yaml","summary":"<=120 chars","content":"full shared contract text"}],"steps":[{"id":"s1","label":"#1","title":"<=80 chars","task":"complete instruction","owns":["path/or/area"],"designRef":"design section heading","dependsOn":[]}]}
 
 Rules:
 - 2 to 10 steps; for a full end-to-end build from a template design document use 8 to 10 steps.
+- contracts: 1 to 5 shared contracts that every agent must conform to — API schema/OpenAPI, shared TypeScript or Python types, database schema/migrations, module boundaries. Write each one as an object with path (relative/file.ext), summary (one line) and content (the complete contract text) fields. Keep them concise and deterministic (exact names, routes, fields, status codes); include no secrets. The app pins each contract under .smartide/contracts/<path> before any agent starts, so paths must be relative and unique. Return an empty array only when the work has no shared interfaces. Reference the contract paths in step tasks and never contradict them.
 - label: "#1" through "#10", unique and in order. Keep labels when merging or splitting work.
 - owns: the files or directories this agent may create or edit. Keep ownership disjoint between steps that can run in parallel so their branches merge cleanly; never list another agent's files. Quote the concrete paths in the task as well.
 - designRef: the exact design-document section heading this step implements, or "" when there is no design document.
@@ -104,7 +105,7 @@ async function requestAnthropicPlan(
   const response = await client.messages.create(
     {
       model: resolveModel(),
-      max_tokens: 4000,
+      max_tokens: 6000,
       system,
       messages: [{ role: 'user', content: userPrompt }]
     },
@@ -125,7 +126,7 @@ async function requestOpenRouterPlan(
       headers: openRouterHeaders(key),
       body: JSON.stringify({
         model: resolveOpenRouterModel(),
-        max_tokens: 4000,
+        max_tokens: 6000,
         stream: false,
         messages: [
           { role: 'system', content: system },

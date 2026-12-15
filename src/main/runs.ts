@@ -12,7 +12,8 @@ import type {
   RunDiff,
   RunEvent,
   RunInfo,
-  RunStatus
+  RunStatus,
+  VerifyReport
 } from '../shared/types'
 import {
   gitAddWorktree,
@@ -31,6 +32,13 @@ import {
 import { IdeChatAgent, type ChatSink } from './ideChat'
 import { logError, logLine } from './log'
 import { runBranchName, runTitle, truncateText } from './runCore'
+import {
+  errorVerifyReport,
+  formatVerifyFeedback,
+  runningVerifyReport,
+  skippedVerifyReport,
+  VERIFY_REPAIR_LIMIT
+} from './verifyCore'
 
 const MAX_CONCURRENT = 10
 const MAX_OUTPUT = 200_000
@@ -44,6 +52,16 @@ export const RUN_DIRECTIVE = `Mode for this request: autonomous coding run insid
 
 export type RunSend = (channel: string, ...args: unknown[]) => void
 
+export interface RunVerifier {
+  verify(job: {
+    id: string
+    root: string
+    dir: string
+    signal?: AbortSignal
+  }): Promise<VerifyReport | null>
+  imageDataUrl(id: string, name: string): Promise<string | null>
+}
+
 interface RunRecord {
   info: RunInfo
   agent: IdeChatAgent | null
@@ -52,6 +70,9 @@ interface RunRecord {
   directive: string | null
   autoApprove: boolean
   maxIterations: number | null
+  verify: boolean
+  verifying: boolean
+  verifyAbort: AbortController | null
 }
 
 function assertOwnWorktree(dir: string): void {
@@ -68,7 +89,10 @@ export class RunManager {
   private queue: string[] = []
   private creation: Promise<unknown> = Promise.resolve()
 
-  constructor(private readonly send: RunSend) {}
+  constructor(
+    private readonly send: RunSend,
+    private readonly verifier?: RunVerifier
+  ) {}
 
   subscribe(listener: (run: RunInfo) => void): () => void {
     this.listeners.add(listener)
@@ -156,7 +180,10 @@ export class RunManager {
       label: String(request?.label ?? '').trim().slice(0, 16) || null,
       lastSteer: null,
       pendingApproval: null,
-      merged: false
+      merged: false,
+      verify: request?.verify === true,
+      verification: null,
+      repairAttempts: 0
     }
     const record: RunRecord = {
       info,
@@ -168,7 +195,10 @@ export class RunManager {
       maxIterations:
         typeof request?.maxIterations === 'number' && Number.isFinite(request.maxIterations)
           ? Math.floor(request.maxIterations)
-          : null
+          : null,
+      verify: request?.verify === true,
+      verifying: false,
+      verifyAbort: null
     }
     this.records.set(id, record)
     this.queue.push(id)
@@ -189,6 +219,11 @@ export class RunManager {
       this.emit({ type: 'status', run: this.snapshot(record) })
       this.emit({ type: 'done', run: this.snapshot(record) })
       this.pump()
+      return
+    }
+    if (record.verifying) {
+      record.verifyAbort?.abort()
+      void this.finish(record, 'cancelled')
       return
     }
     record.agent?.cancel()
@@ -294,6 +329,99 @@ export class RunManager {
     return this.snapshot(record)
   }
 
+  async verify(id: string): Promise<RunInfo> {
+    const record = this.records.get(id)
+    if (!record) throw new Error('Run not found.')
+    if (!this.verifier) throw new Error('App verification is not available.')
+    if (!record.finished) throw new Error('Stop or finish the run before verifying it.')
+    if (record.info.merged || !record.info.worktree) {
+      throw new Error('This run has no worktree left to verify.')
+    }
+    if (!existsSync(record.info.worktree)) {
+      throw new Error('The run worktree is missing on disk.')
+    }
+    if (record.verifying) throw new Error('Verification is already running for this run.')
+    record.verifying = true
+    const abort = new AbortController()
+    record.verifyAbort = abort
+    const startedAt = Date.now()
+    record.info.verification = runningVerifyReport(id, startedAt)
+    logLine('runs', `verify ${id} manual`)
+    this.emit({ type: 'status', run: this.snapshot(record) })
+    let report: VerifyReport | null = null
+    try {
+      report = await this.verifier.verify({
+        id,
+        root: record.info.root,
+        dir: record.info.worktree,
+        signal: abort.signal
+      })
+    } catch (error) {
+      if (!abort.signal.aborted) {
+        report = errorVerifyReport(id, startedAt, messageOf(error))
+      }
+    } finally {
+      record.verifying = false
+      record.verifyAbort = null
+    }
+    if (abort.signal.aborted) return this.snapshot(record)
+    record.info.verification =
+      report ?? skippedVerifyReport(id, 'No runnable app recipe was detected, so the smoke check was skipped.')
+    logLine('runs', `verify ${id} manual status=${record.info.verification.status}`)
+    this.emit({ type: 'status', run: this.snapshot(record) })
+    return this.snapshot(record)
+  }
+
+  async verifyImage(id: string, name: string): Promise<string | null> {
+    if (!this.verifier) return null
+    return this.verifier.imageDataUrl(id, name)
+  }
+
+  async followUp(id: string, text: string): Promise<RunInfo> {
+    const record = this.records.get(id)
+    if (!record) throw new Error('Run not found.')
+    if (!record.finished || record.info.status !== 'done') {
+      throw new Error('Only finished runs can take a follow-up task.')
+    }
+    if (record.verifying) throw new Error('The run is busy being verified.')
+    const worktree = record.info.worktree
+    if (!worktree || !existsSync(worktree)) {
+      throw new Error('The run worktree is missing on disk.')
+    }
+    const prompt = String(text ?? '').replace(/\r\n/g, '\n').trim()
+    if (!prompt) throw new Error('Describe the follow-up work first.')
+    record.finished = false
+    record.info.status = 'running'
+    record.info.finishedAt = null
+    record.info.error = null
+    record.info.summary = null
+    record.info.pendingApproval = null
+    record.output = `${record.output}\n\n[follow-up]\n${prompt}\n`.slice(-MAX_OUTPUT)
+    logLine('runs', `followUp ${id} chars=${prompt.length}`)
+    this.emit({ type: 'status', run: this.snapshot(record) })
+    const agent = new IdeChatAgent(this.send)
+    record.agent = agent
+    const context: ChatContext = {
+      roots: [worktree],
+      activePath: null,
+      activeName: null,
+      dirty: false,
+      snapshot: null,
+      directive: record.directive ?? RUN_DIRECTIVE
+    }
+    const sink: ChatSink = (channel, ...args) => this.onAgentEvent(record, channel, args)
+    void agent
+      .sendMessage(prompt, context, sink, {
+        allowPlan: false,
+        autoApprove: record.autoApprove,
+        maxIterations: Math.min(record.maxIterations ?? 20, 20)
+      })
+      .catch((error) => {
+        void this.finish(record, 'failed', messageOf(error))
+      })
+    return this.snapshot(record)
+  }
+
   markMerged(id: string | null): void {
     if (!id) return
     const record = this.records.get(id)
@@ -393,7 +521,11 @@ export class RunManager {
       }
       case IPC.chatDone: {
         const aborted = Boolean((args[0] as { aborted?: boolean } | undefined)?.aborted)
-        void this.finish(record, aborted ? 'cancelled' : 'done')
+        if (aborted) {
+          void this.finish(record, 'cancelled')
+          return
+        }
+        void this.completeRun(record)
         return
       }
       case IPC.chatError:
@@ -410,9 +542,87 @@ export class RunManager {
     this.emit({ type: 'status', run: this.snapshot(record) })
   }
 
+  private async completeRun(record: RunRecord): Promise<void> {
+    if (record.finished || record.verifying) return
+    const worktree = record.info.worktree
+    if (!record.verify || !this.verifier || !worktree) {
+      await this.finish(record, 'done')
+      return
+    }
+    const id = record.info.id
+    const startedAt = Date.now()
+    record.verifying = true
+    const abort = new AbortController()
+    record.verifyAbort = abort
+    record.info.verification = runningVerifyReport(id, startedAt)
+    logLine('runs', `verify ${id} start`)
+    this.emit({ type: 'status', run: this.snapshot(record) })
+
+    let report: VerifyReport | null = null
+    let failure: string | null = null
+    try {
+      report = await this.verifier.verify({
+        id,
+        root: record.info.root,
+        dir: worktree,
+        signal: abort.signal
+      })
+    } catch (error) {
+      if (!abort.signal.aborted) failure = messageOf(error)
+    } finally {
+      record.verifying = false
+      record.verifyAbort = null
+    }
+    if (record.finished || abort.signal.aborted) return
+    if (failure) report = errorVerifyReport(id, startedAt, failure)
+    if (!report) {
+      report = skippedVerifyReport(
+        id,
+        'No runnable app recipe was detected, so the smoke check was skipped.'
+      )
+    }
+    record.info.verification = report
+    logLine('runs', `verify ${id} status=${report.status}`)
+    if (report.status === 'passed' || report.status === 'skipped') {
+      await this.finish(record, 'done')
+      return
+    }
+    const attempts = record.info.repairAttempts ?? 0
+    if (record.agent && attempts < VERIFY_REPAIR_LIMIT) {
+      record.info.repairAttempts = attempts + 1
+      const context: ChatContext = {
+        roots: [worktree],
+        activePath: null,
+        activeName: null,
+        dirty: false,
+        snapshot: null,
+        directive: record.directive ?? RUN_DIRECTIVE
+      }
+      const sink: ChatSink = (channel, ...args) => this.onAgentEvent(record, channel, args)
+      const prompt = formatVerifyFeedback(report, record.info.label ?? '')
+      record.output = `${record.output}\n\n[verify repair]\n${prompt}\n`.slice(-MAX_OUTPUT)
+      logLine('runs', `verify ${id} repair attempt=${record.info.repairAttempts}`)
+      this.emit({ type: 'status', run: this.snapshot(record) })
+      void record.agent
+        .sendMessage(prompt, context, sink, {
+          allowPlan: false,
+          autoApprove: record.autoApprove,
+          maxIterations: Math.max(record.maxIterations ?? 12, 12)
+        })
+        .catch((error) => {
+          void this.finish(record, 'failed', messageOf(error))
+        })
+      return
+    }
+    await this.finish(record, 'failed', `Verification ${report.status}: ${report.summary}`)
+  }
+
   private async finish(record: RunRecord, status: RunStatus, error?: string): Promise<void> {
     if (record.finished) return
     record.finished = true
+    record.verifyAbort?.abort()
+    record.verifyAbort = null
+    record.verifying = false
     record.agent = null
     record.info.status = status
     record.info.pendingApproval = null
@@ -463,7 +673,20 @@ export class RunManager {
   }
 
   private snapshot(record: RunRecord): RunInfo {
-    return { ...record.info, changedFiles: [...record.info.changedFiles] }
+    const verification = record.info.verification
+    return {
+      ...record.info,
+      changedFiles: [...record.info.changedFiles],
+      verification: verification
+        ? {
+            ...verification,
+            checks: verification.checks.map((check) => ({ ...check })),
+            consoleErrors: [...verification.consoleErrors],
+            failedRequests: [...verification.failedRequests],
+            screenshots: [...verification.screenshots]
+          }
+        : verification ?? null
+    }
   }
 
   private emit(event: RunEvent): void {
