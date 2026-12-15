@@ -1,9 +1,26 @@
 import { readdir } from 'node:fs/promises'
 import Anthropic from '@anthropic-ai/sdk'
-import { parsePlanText, type PlanDraft } from '../shared/plan'
+import { net } from 'electron'
+import {
+  looksLikeTemplateDesignDoc,
+  parsePlanText,
+  trimDesignDoc,
+  type PlanDraft
+} from '../shared/plan'
 import { runTitle } from './runCore'
 import { QUALITY_RULES } from './quality'
-import { resolveApiKey, resolveModel } from './settings'
+import {
+  resolveApiKey,
+  resolveModel,
+  resolveOpenRouterKey,
+  resolveOpenRouterModel
+} from './settings'
+import {
+  OPENROUTER_URL,
+  openRouterCompletionText,
+  openRouterHeaders,
+  openRouterHttpError
+} from './openRouterCore'
 
 const SKIP_ENTRIES = new Set([
   '.git',
@@ -20,18 +37,33 @@ const SKIP_ENTRIES = new Set([
   '.vscode'
 ])
 
-const PLANNER_PROMPT = `You decompose a coding goal into a short execution plan for autonomous background coding agents.
-Each agent works alone in its own git worktree, edits files, and runs tests after approval.
+const PLANNER_PROMPT = `You decompose a coding goal into an execution plan for up to 10 numbered autonomous background agents (#1 .. #10, also called #agent1 .. #agent10).
+Each agent works alone in its own git worktree, edits files, and runs tests. It only sees its own step, the files it owns and its design-document section, so every task must be self-contained.
 
 Return ONLY a JSON object, no prose:
-{"title":"<=80 chars","steps":[{"id":"s1","title":"<=80 chars","task":"complete instruction","dependsOn":[]}]}
+{"title":"<=80 chars","steps":[{"id":"s1","label":"#1","title":"<=80 chars","task":"complete instruction","owns":["path/or/area"],"designRef":"design section heading","dependsOn":[]}]}
 
 Rules:
-- 2 to 6 steps. Each step is one concrete change a single agent can finish in one session.
-- The task field is a self-contained instruction: name the files or areas to touch, the expected behavior, and the acceptance checks (tests to add or run). Never ask questions.
-- A step may depend only on earlier step ids. Steps that touch different files should leave dependsOn empty so they can run in parallel.
-- The final step must verify the work (lint, tests, typecheck or build) and depend on the implementation steps.
-- Keep the plan minimal; do not invent unrelated work.`
+- 2 to 10 steps; for a full end-to-end build from a template design document use 8 to 10 steps.
+- label: "#1" through "#10", unique and in order. Keep labels when merging or splitting work.
+- owns: the files or directories this agent may create or edit. Keep ownership disjoint between steps that can run in parallel so their branches merge cleanly; never list another agent's files. Quote the concrete paths in the task as well.
+- designRef: the exact design-document section heading this step implements, or "" when there is no design document.
+- task: a self-contained instruction naming the files, expected behavior, interfaces and contracts from the design document, and the acceptance checks (tests, lint, typecheck or build to run). Never ask questions.
+- dependsOn: ids of earlier steps only. Steps that touch disjoint files should leave dependsOn empty so they run in parallel.
+- The final step must verify the integrated work (lint, tests, typecheck, build) and depend on the implementation steps.
+- Keep the plan minimal; do not invent unrelated work.
+
+When the saved design document follows the bundled template (RAG, LangGraph orchestration, guardrails, evaluation, observability, Azure Container Apps, CI/CD, performance testing, SonarQube/coverage/ruff/pylint, functional and non-functional requirements), default to this skeleton and keep its labels; merge or split only if the document clearly requires it:
+- #1: scaffold + tooling (ruff, pylint, mypy, pytest, coverage and SonarQube config, Dockerfile, dependency manifests). Owns pyproject.toml, requirements*.txt, .ruff.toml, pytest.ini, Dockerfile, .dockerignore, sonar-project.properties.
+- #2: RAG (ingestion, chunking, embeddings, retrieval, reranking, citations). Owns the rag package and knowledge/data fixtures.
+- #3: LangGraph graph and router (nodes, shared state, checkpoints, failure handling). Owns the graph package.
+- #4: MCP server and tools (tool registry, permissions, host config). Owns the mcp package and tool config.
+- #5: authentication, authorization and guardrails (input/output guardrails, PII, prompt-injection defenses, secrets policy). Owns the security package.
+- #6: API and data model (endpoints, schemas, persistence, migrations). Owns the api and models/db packages.
+- #7: frontend (chat/workspace UI, API client, streaming, citations and review views). Owns the frontend directory.
+- #8: observability (structured logs, traces, metrics, dashboards, alerts). Owns the observability package and telemetry config.
+- #9: evaluation suite (DeepEval metrics, custom evaluations, golden set, CI gate). Owns evals/ and eval tests.
+- #10: tests, performance testing, Azure Container Apps deployment and CI/CD (integration tests, load tests, Docker Compose, infra, GitHub Actions, RUN.md, .env.example). Owns tests/, tests/perf/, infra/, .github/workflows/, docker-compose.yml, scripts/, scripts/dev.sh, RUN.md, .env.example and dependsOn all implementation steps. It must write docker-compose.yml, .env.example, scripts/dev.sh and a short RUN.md (clone, copy .env.example, docker compose up, or run locally/in WSL).`
 
 async function projectSnapshot(root: string): Promise<string> {
   try {
@@ -53,35 +85,128 @@ function textOf(response: Anthropic.Message): string {
     .join('\n')
 }
 
-export async function requestPlan(goal: string, root: string): Promise<PlanDraft> {
-  const apiKey = resolveApiKey()
-  if (!apiKey) {
-    throw new Error('No Anthropic API key. Add one in the assistant Settings to use the planner.')
-  }
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function combinedFailure(direct: unknown, fallback: unknown): Error {
+  return new Error(
+    `Claude failed: ${errorText(direct)} OpenRouter fallback also failed: ${errorText(fallback)}`
+  )
+}
+
+async function requestAnthropicPlan(
+  apiKey: string,
+  system: string,
+  userPrompt: string
+): Promise<string> {
   const client = new Anthropic({ apiKey })
-  const context = `Goal:\n${goal}\n\nProject root: ${root}\nTop-level entries: ${await projectSnapshot(root)}`
+  const response = await client.messages.create(
+    {
+      model: resolveModel(),
+      max_tokens: 4000,
+      system,
+      messages: [{ role: 'user', content: userPrompt }]
+    },
+    { timeout: 120_000 }
+  )
+  return textOf(response)
+}
+
+async function requestOpenRouterPlan(
+  key: string,
+  system: string,
+  userPrompt: string
+): Promise<string> {
+  let response: Awaited<ReturnType<typeof net.fetch>>
+  try {
+    response = await net.fetch(OPENROUTER_URL, {
+      method: 'POST',
+      headers: openRouterHeaders(key),
+      body: JSON.stringify({
+        model: resolveOpenRouterModel(),
+        max_tokens: 4000,
+        stream: false,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: userPrompt }
+        ]
+      }),
+      signal: AbortSignal.timeout(120_000)
+    })
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new Error('OpenRouter did not answer the planner request in time.')
+    }
+    throw new Error(`Could not reach openrouter.ai: ${errorText(error)}`)
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    throw openRouterHttpError(response.status, detail)
+  }
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw new Error('OpenRouter returned a response that was not valid JSON.')
+  }
+  return openRouterCompletionText(body)
+}
+
+export async function requestPlan(
+  goal: string,
+  root: string,
+  savedDesignDoc = ''
+): Promise<PlanDraft> {
+  const apiKey = resolveApiKey()
+  const fallbackKey = resolveOpenRouterKey()
+  if (!apiKey && !fallbackKey) {
+    throw new Error(
+      'No Anthropic or OpenRouter API key. Add one in the assistant Settings to use the planner.'
+    )
+  }
+  const design = savedDesignDoc ? trimDesignDoc(savedDesignDoc, 20_000) : ''
+  const template = design ? looksLikeTemplateDesignDoc(design) : false
+  const designBlock = design
+    ? `\n\nSaved overlay design document (source of truth for requirements, interfaces, contracts, deployment and quality gates):\n${design}${
+        template
+          ? '\n\nThis design document follows the bundled template: use the 10-agent skeleton above unless the document clearly calls for merging or splitting, keeping labels #1..#10 and disjoint file ownership.'
+          : ''
+      }`
+    : '\n\nNo saved design document yet: derive ownership and interfaces from the goal and the project entries.'
+  const system = `${PLANNER_PROMPT}\n\n${QUALITY_RULES}`
+  const context = `Goal:\n${goal}\n\nProject root: ${root}\nTop-level entries: ${await projectSnapshot(root)}${designBlock}`
+  let directError: unknown = null
   let previousError = ''
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await client.messages.create(
-      {
-        model: resolveModel(),
-        max_tokens: 3000,
-        system: `${PLANNER_PROMPT}\n\n${QUALITY_RULES}`,
-        messages: [
-          {
-            role: 'user',
-            content: attempt
-              ? `${context}\n\nYour previous answer was rejected: ${previousError}\nReturn corrected JSON only.`
-              : context
-          }
-        ]
-      },
-      { timeout: 120_000 }
-    )
+    const userPrompt = attempt
+      ? `${context}\n\nYour previous answer was rejected: ${previousError}\nReturn corrected JSON only.`
+      : context
+    let text: string
+    if (apiKey && !directError) {
+      try {
+        text = await requestAnthropicPlan(apiKey, system, userPrompt)
+      } catch (error) {
+        if (!fallbackKey) throw error
+        directError = error
+        try {
+          text = await requestOpenRouterPlan(fallbackKey, system, userPrompt)
+        } catch (fallbackError) {
+          throw combinedFailure(directError, fallbackError)
+        }
+      }
+    } else {
+      if (!fallbackKey) throw directError ?? new Error('No planner provider is available.')
+      try {
+        text = await requestOpenRouterPlan(fallbackKey, system, userPrompt)
+      } catch (fallbackError) {
+        throw directError ? combinedFailure(directError, fallbackError) : fallbackError
+      }
+    }
     try {
-      return parsePlanText(textOf(response), runTitle(goal, 60))
+      return parsePlanText(text, runTitle(goal, 60))
     } catch (error) {
-      previousError = error instanceof Error ? error.message : String(error)
+      previousError = errorText(error)
     }
   }
   throw new Error(`The planner could not produce a valid plan: ${previousError}`)

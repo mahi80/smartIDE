@@ -36,7 +36,10 @@ function cleanSummary(raw: string): string {
   return line ? line.slice(0, 240) : ''
 }
 
-export function parseRevisedDesign(raw: string): RevisedDesign | null {
+export function parseRevisedDesign(
+  raw: string,
+  fallbackSummary = 'Updated the design document.'
+): RevisedDesign | null {
   const text = raw.trim()
   if (!text) return null
 
@@ -69,6 +72,6 @@ export function parseRevisedDesign(raw: string): RevisedDesign | null {
   if (doc.length < 20 || !/^#{1,6}\s/m.test(doc)) return null
   return {
     doc: doc.endsWith('\n') ? doc : `${doc}\n`,
-    summary: summary || 'Updated the design document.'
+    summary: summary || fallbackSummary
   }
 }

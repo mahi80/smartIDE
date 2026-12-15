@@ -8,6 +8,10 @@ import type {
   CloudCloneResult,
   CloudProvider,
   CloudRepo,
+  DemoEvent,
+  DemoRecipe,
+  DemoStartRequest,
+  DemoStatus,
   DockerStatus,
   CollabActionResult,
   CollabState,
@@ -83,6 +87,8 @@ contextBridge.exposeInMainWorld('smartide', {
   designSave: (text: string) => ipcRenderer.invoke(IPC.designSave, text) as Promise<DesignDoc>,
   designRevise: (request: DesignReviseRequest) =>
     ipcRenderer.invoke(IPC.designRevise, request) as Promise<DesignReviseResult>,
+  designPlan: (prompt: string) =>
+    ipcRenderer.invoke(IPC.designPlan, prompt) as Promise<DesignReviseResult>,
   designReviseCancel: () => ipcRenderer.invoke(IPC.designReviseCancel),
   onDesignReviseDelta: (callback: (delta: string) => void) =>
     subscribe(IPC.designReviseDelta, callback),
@@ -146,6 +152,8 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.cloudRepos, provider, search) as Promise<CloudRepo[]>,
     cloneRepo: (provider: CloudProvider, repoUrl: string, parentDir: string) =>
       ipcRenderer.invoke(IPC.cloudClone, provider, repoUrl, parentDir) as Promise<CloudCloneResult>,
+    createRepo: (name: string, isPrivate: boolean) =>
+      ipcRenderer.invoke(IPC.cloudCreateRepo, name, isPrivate) as Promise<CloudRepo>,
     pickDirectory: () => ipcRenderer.invoke(IPC.cloudPickDir) as Promise<string | null>,
     defaultDirectory: () => ipcRenderer.invoke(IPC.cloudDefaultDir) as Promise<string>,
     openUrl: (url: string) => ipcRenderer.invoke(IPC.cloudOpenUrl, url)
@@ -221,6 +229,8 @@ contextBridge.exposeInMainWorld('smartide', {
     cancel: (id: string) => ipcRenderer.invoke(IPC.runsCancel, id),
     pause: (id: string) => ipcRenderer.invoke(IPC.runsPause, id),
     resume: (id: string) => ipcRenderer.invoke(IPC.runsResume, id),
+    steer: (id: string, text: string) =>
+      ipcRenderer.invoke(IPC.runsSteer, id, text) as Promise<RunInfo>,
     approve: (id: string, approvalId: string, allow: boolean) =>
       ipcRenderer.invoke(IPC.runsApprove, id, approvalId, allow),
     diff: (id: string) => ipcRenderer.invoke(IPC.runsDiff, id) as Promise<RunDiff>,
@@ -240,6 +250,17 @@ contextBridge.exposeInMainWorld('smartide', {
     merge: (id: string) => ipcRenderer.invoke(IPC.plansMerge, id) as Promise<PlanInfo>,
     remove: (id: string) => ipcRenderer.invoke(IPC.plansRemove, id),
     onEvent: (callback: (event: PlanEvent) => void) => subscribe(IPC.plansEvent, callback)
+  },
+  demo: {
+    detect: (root: string) => ipcRenderer.invoke(IPC.demoDetect, root) as Promise<DemoRecipe | null>,
+    start: (request: DemoStartRequest) =>
+      ipcRenderer.invoke(IPC.demoStart, request) as Promise<DemoStatus>,
+    stop: () => ipcRenderer.invoke(IPC.demoStop) as Promise<DemoStatus>,
+    status: () => ipcRenderer.invoke(IPC.demoStatus) as Promise<DemoStatus>,
+    exportBundle: (root: string) =>
+      ipcRenderer.invoke(IPC.demoExport, root) as Promise<SavedFile | null>,
+    openUrl: (url: string) => ipcRenderer.invoke(IPC.demoOpen, url),
+    onEvent: (callback: (event: DemoEvent) => void) => subscribe(IPC.demoEvent, callback)
   },
   collab: {
     status: () => ipcRenderer.invoke(IPC.collabStatus) as Promise<CollabState>,

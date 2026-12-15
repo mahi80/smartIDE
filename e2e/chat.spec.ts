@@ -241,10 +241,10 @@ test.describe('repository chat without an API key', () => {
   test('shows a banner and explains that a key is needed', async ({ fake }) => {
     const smart = await launchSmartIde(fake, { withKey: false })
     try {
-      await expect(smart.ide.locator('.chat-banner')).toContainText('No Anthropic API key')
+      await expect(smart.ide.locator('.chat-banner')).toContainText('No Anthropic or OpenRouter API key')
       await openProject(smart, makeProject({ 'a.py': '' }))
       await ask(smart, 'hello')
-      await expect(smart.ide.locator('.chat-entry.assistant.error')).toContainText('needs an Anthropic API key')
+      await expect(smart.ide.locator('.chat-entry.assistant.error')).toContainText('needs an Anthropic or OpenRouter API key')
       expect(fake.messageRequests).toHaveLength(0)
     } finally {
       await smart.close()

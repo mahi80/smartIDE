@@ -6,7 +6,9 @@ import type {
   EditorSnapshot,
   Mode,
   ModelOption,
+  PlanInfo,
   ProjectTree,
+  RunInfo,
   SettingsStatus
 } from '../../shared/types'
 import { stripHighlightTag } from '../../shared/highlightTag'
@@ -56,6 +58,29 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path
 }
 
+function agentState(status: string): { text: string; glyph: string } {
+  switch (status) {
+    case 'done':
+      return { text: 'done', glyph: '✓' }
+    case 'running':
+      return { text: 'running', glyph: '▮' }
+    case 'waiting':
+      return { text: 'waiting', glyph: '!' }
+    case 'paused':
+      return { text: 'paused', glyph: '⏸' }
+    case 'queued':
+      return { text: 'queued', glyph: '·' }
+    case 'failed':
+      return { text: 'failed', glyph: '✗' }
+    case 'cancelled':
+      return { text: 'cancelled', glyph: '✗' }
+    case 'interrupted':
+      return { text: 'interrupted', glyph: '!' }
+    default:
+      return { text: 'pending', glyph: '·' }
+  }
+}
+
 interface ChatPanelProps {
   open: boolean
   width?: number
@@ -65,6 +90,7 @@ interface ChatPanelProps {
   dirty: boolean
   guest?: boolean
   readSnapshot: () => EditorSnapshot | null
+  onFocusRun?: (runId: string) => void
   onClose: () => void
 }
 
@@ -77,6 +103,7 @@ export function ChatPanel({
   dirty,
   guest = false,
   readSnapshot,
+  onFocusRun,
   onClose
 }: ChatPanelProps): ReactElement {
   const [entries, setEntries] = useState<Entry[]>([])
@@ -86,6 +113,8 @@ export function ChatPanel({
   const [status, setStatus] = useState<SettingsStatus | null>(null)
   const [models, setModels] = useState<ModelOption[]>([])
   const [modelError, setModelError] = useState<string | null>(null)
+  const [plans, setPlans] = useState<PlanInfo[]>([])
+  const [agentRuns, setAgentRuns] = useState<RunInfo[]>([])
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -213,6 +242,62 @@ export function ChatPanel({
   }, [])
 
   useEffect(() => {
+    if (!open || guest) return
+    let cancelled = false
+    void window.smartide.plans
+      .list()
+      .then((list) => {
+        if (!cancelled) setPlans(list)
+      })
+      .catch(() => undefined)
+    void window.smartide.runs
+      .list()
+      .then((list) => {
+        if (!cancelled) setAgentRuns(list)
+      })
+      .catch(() => undefined)
+    const offPlan = window.smartide.plans.onEvent((event) => {
+      if (event.type === 'removed') {
+        setPlans((previous) => previous.filter((plan) => plan.id !== event.planId))
+        return
+      }
+      const plan = event.plan
+      setPlans((previous) =>
+        [plan, ...previous.filter((item) => item.id !== plan.id)].sort(
+          (a, b) => b.createdAt - a.createdAt
+        )
+      )
+    })
+    const offRun = window.smartide.runs.onEvent((event) => {
+      if (event.type === 'status' || event.type === 'done') {
+        const run = event.run
+        setAgentRuns((previous) => {
+          const index = previous.findIndex((item) => item.id === run.id)
+          if (index < 0) return [...previous, run]
+          const next = [...previous]
+          next[index] = run
+          return next
+        })
+        return
+      }
+      if (event.type === 'removed') {
+        setAgentRuns((previous) => previous.filter((run) => run.id !== event.runId))
+        return
+      }
+      if (event.type === 'steer') {
+        setAgentRuns((previous) =>
+          previous.map((run) => (run.id === event.runId ? { ...run, lastSteer: event.text } : run))
+        )
+      }
+    })
+    return () => {
+      cancelled = true
+      offPlan()
+      offRun()
+    }
+  }, [open, guest])
+
+  useEffect(() => {
     const list = scrollRef.current
     if (list) list.scrollTop = list.scrollHeight
   }, [entries, busy])
@@ -324,6 +409,20 @@ export function ChatPanel({
   }
 
   const model = status?.model ?? ''
+  const agentPlan =
+    plans.find((plan) => plan.status === 'running' || plan.status === 'interrupted') ??
+    plans.find((plan) => plan.steps.some((step) => step.runId)) ??
+    plans[0] ??
+    null
+
+  const toggleAgent = (run: RunInfo | null, status: string): void => {
+    if (!run || !['running', 'waiting', 'paused'].includes(status)) return
+    const action =
+      status === 'paused'
+        ? window.smartide.runs.resume(run.id)
+        : window.smartide.runs.pause(run.id)
+    void action.catch(() => undefined)
+  }
 
   return (
     <aside className={`ide-chat ${open ? '' : 'closed'}`} style={{ width }}>
@@ -364,9 +463,58 @@ export function ChatPanel({
         </div>
       </div>
 
-      {status && !status.hasKey && (
+      {!guest && agentPlan && agentPlan.steps.length > 0 && (
+        <div className="chat-agents" aria-label="Plan agents">
+          {agentPlan.steps.map((step) => {
+            const run = step.runId ? agentRuns.find((item) => item.id === step.runId) ?? null : null
+            const status = run?.status ?? step.status
+            const state = agentState(status)
+            const canToggle = Boolean(run) && ['running', 'waiting', 'paused'].includes(status)
+            return (
+              <div key={step.id} className={`chat-agent ${status}`} title={step.task}>
+                <button
+                  type="button"
+                  className="chat-agent-title"
+                  onClick={() => {
+                    if (step.runId) onFocusRun?.(step.runId)
+                  }}
+                  disabled={!step.runId || !onFocusRun}
+                  title={
+                    step.runId
+                      ? `${step.label} (${step.id}): ${step.title} — show in Runs panel`
+                      : `${step.label} (${step.id}): ${step.title}`
+                  }
+                >
+                  <span className="chat-agent-label">{step.label}</span>
+                  <span className="chat-agent-name">{step.title}</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-agent-state"
+                  onClick={() => toggleAgent(run, status)}
+                  disabled={!canToggle}
+                  title={
+                    status === 'paused'
+                      ? `Resume ${step.label}`
+                      : canToggle
+                        ? `Pause ${step.label}${run?.lastSteer ? ` · last steer: ${run.lastSteer}` : ''}`
+                        : `${step.label} is ${state.text}`
+                  }
+                  aria-label={
+                    status === 'paused' ? `Resume agent ${step.label}` : `Agent ${step.label} ${state.text}`
+                  }
+                >
+                  {state.text} <span className="chat-agent-glyph">{state.glyph}</span>
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {status && !status.hasKey && status.openRouterKeySource === 'none' && (
         <div className="chat-banner">
-          <span>No Anthropic API key. Add one in the assistant overlay under Settings.</span>
+          <span>No Anthropic or OpenRouter API key. Add one in the assistant overlay under Settings.</span>
           <button className="ide-mini" onClick={() => void window.smartide.showOverlay()}>
             Open assistant
           </button>

@@ -50,6 +50,8 @@ interface RunRecord {
   finished: boolean
   output: string
   directive: string | null
+  autoApprove: boolean
+  maxIterations: number | null
 }
 
 function assertOwnWorktree(dir: string): void {
@@ -151,6 +153,8 @@ export class RunManager {
       baseSha,
       planId: String(request?.planId ?? '').trim() || null,
       stepId: String(request?.stepId ?? '').trim() || null,
+      label: String(request?.label ?? '').trim().slice(0, 16) || null,
+      lastSteer: null,
       pendingApproval: null,
       merged: false
     }
@@ -159,7 +163,12 @@ export class RunManager {
       agent: null,
       finished: false,
       output: '',
-      directive: typeof request?.directive === 'string' ? request.directive.slice(0, 20_000) : null
+      directive: typeof request?.directive === 'string' ? request.directive.slice(0, 20_000) : null,
+      autoApprove: request?.autoApprove === true,
+      maxIterations:
+        typeof request?.maxIterations === 'number' && Number.isFinite(request.maxIterations)
+          ? Math.floor(request.maxIterations)
+          : null
     }
     this.records.set(id, record)
     this.queue.push(id)
@@ -204,6 +213,32 @@ export class RunManager {
     record.agent?.resume()
     logLine('runs', `resumed ${id}`)
     this.emit({ type: 'status', run: this.snapshot(record) })
+  }
+
+  steer(id: string, text: string): RunInfo {
+    const record = this.records.get(id)
+    if (!record) throw new Error('Run not found.')
+    const note = String(text ?? '')
+      .replace(/\r\n/g, '\n')
+      .trim()
+    if (!note) throw new Error('Describe what the agent should change.')
+    if (note.length > 4_000) throw new Error('Keep the steer note under 4,000 characters.')
+    const name = record.info.label ? `Agent ${record.info.label}` : 'The agent'
+    if (record.finished) {
+      throw new Error(`${name} has finished and cannot take new instructions.`)
+    }
+    if (!record.agent) {
+      throw new Error(`${name} has not started yet; try again once it is running.`)
+    }
+    if (!record.agent.steer(note)) {
+      throw new Error(`${name} is not accepting instructions right now.`)
+    }
+    record.info.lastSteer = note
+    record.output = `${record.output}\n\n[steer] ${note}\n\n`.slice(-MAX_OUTPUT)
+    logLine('runs', `steer ${id} label=${record.info.label ?? '-'} chars=${note.length}`)
+    this.emit({ type: 'steer', runId: id, text: note })
+    this.emit({ type: 'status', run: this.snapshot(record) })
+    return this.snapshot(record)
   }
 
   approve(id: string, approvalId: string, allow: boolean): void {
@@ -268,7 +303,8 @@ export class RunManager {
     this.emit({ type: 'status', run: this.snapshot(record) })
   }
 
-  async discard(id: string): Promise<void> {    const record = this.records.get(id)
+  async discard(id: string): Promise<void> {
+    const record = this.records.get(id)
     if (!record) return
     if (!record.finished) throw new Error('Stop the run before discarding it.')
     if (record.info.planId) {
@@ -321,9 +357,15 @@ export class RunManager {
       directive: record.directive ?? RUN_DIRECTIVE
     }
     const sink: ChatSink = (channel, ...args) => this.onAgentEvent(record, channel, args)
-    void agent.sendMessage(record.info.task, context, sink).catch((error) => {
-      void this.finish(record, 'failed', messageOf(error))
-    })
+    void agent
+      .sendMessage(record.info.task, context, sink, {
+        allowPlan: false,
+        autoApprove: record.autoApprove,
+        maxIterations: record.maxIterations ?? undefined
+      })
+      .catch((error) => {
+        void this.finish(record, 'failed', messageOf(error))
+      })
   }
 
   private onAgentEvent(record: RunRecord, channel: string, args: unknown[]): void {

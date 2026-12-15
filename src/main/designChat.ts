@@ -7,7 +7,9 @@ import {
   DESIGN_REVISE_SYSTEM,
   parseRevisedDesign
 } from './designChatCore'
+import { buildDesignPlanPrompt, DESIGN_PLAN_SYSTEM } from './designPlanCore'
 import { logError } from './log'
+import { readDesignTemplate } from './prep'
 import { startQoderRun } from './qoder'
 import {
   resolveApiKey,
@@ -54,6 +56,44 @@ export async function reviseDesignDocument(
   const instruction = String(request?.instruction ?? '').trim()
   const doc = String(request?.doc ?? '')
   if (!instruction) return { ok: false, error: 'Type the new requirement or change first.' }
+  return runDesignGeneration(
+    DESIGN_REVISE_SYSTEM,
+    buildDesignRevisePrompt(instruction, doc),
+    'Updated the design document.',
+    'The model did not return a complete updated design document. Nothing was changed.',
+    onDelta
+  )
+}
+
+export async function generateDesignFromPlan(
+  rawPrompt: string,
+  onDelta: (delta: string) => void
+): Promise<DesignReviseResult> {
+  const prompt = String(rawPrompt ?? '').replace(/\r\n/g, '\n').trim()
+  if (prompt.length < 8) return { ok: false, error: 'Describe your project in 3-4 lines first.' }
+  if (prompt.length > 4000) return { ok: false, error: 'Keep the plan prompt under 4,000 characters.' }
+  let template: string
+  try {
+    template = await readDesignTemplate()
+  } catch (error) {
+    return { ok: false, error: messageOf(error) }
+  }
+  return runDesignGeneration(
+    DESIGN_PLAN_SYSTEM,
+    buildDesignPlanPrompt(template, prompt),
+    'Generated the design document from the plan.',
+    'The model did not return a complete design document. Nothing was changed.',
+    onDelta
+  )
+}
+
+async function runDesignGeneration(
+  system: string,
+  prompt: string,
+  fallbackSummary: string,
+  parseError: string,
+  onDelta: (delta: string) => void
+): Promise<DesignReviseResult> {
   if (active) return { ok: false, error: 'The design document is already being updated.' }
 
   const state: ReviseState = { canceled: false, stop: () => undefined }
@@ -68,12 +108,11 @@ export async function reviseDesignDocument(
   }
 
   try {
-    const prompt = buildDesignRevisePrompt(instruction, doc)
     const provider = resolveProvider()
     let raw = ''
     if (provider === 'qoder') {
       const run = startQoderRun({
-        prompt: `${DESIGN_REVISE_SYSTEM}\n\n${prompt}`,
+        prompt: `${system}\n\n${prompt}`,
         model: resolveQoderModel(),
         onText: emit,
         timeoutMs: CLI_TIMEOUT_MS
@@ -82,7 +121,7 @@ export async function reviseDesignDocument(
       raw = await run.done
     } else if (provider === 'claude-cli') {
       const run = startClaudeCliRun({
-        prompt: `${DESIGN_REVISE_SYSTEM}\n\n${prompt}`,
+        prompt: `${system}\n\n${prompt}`,
         model: resolveClaudeCliModel(),
         onText: emit,
         timeoutMs: CLI_TIMEOUT_MS
@@ -90,16 +129,11 @@ export async function reviseDesignDocument(
       state.stop = () => run.cancel()
       raw = await run.done
     } else {
-      raw = await anthropicOrOpenRouter(prompt, emit, state)
+      raw = await anthropicOrOpenRouter(system, prompt, emit, state)
     }
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
-    const parsed = parseRevisedDesign(raw)
-    if (!parsed) {
-      return {
-        ok: false,
-        error: 'The model did not return a complete updated design document. Nothing was changed.'
-      }
-    }
+    const parsed = parseRevisedDesign(raw, fallbackSummary)
+    if (!parsed) return { ok: false, error: parseError }
     return { ok: true, doc: parsed.doc, summary: parsed.summary }
   } catch (error) {
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
@@ -111,6 +145,7 @@ export async function reviseDesignDocument(
 }
 
 async function anthropicOrOpenRouter(
+  system: string,
   prompt: string,
   emit: (delta: string) => void,
   state: ReviseState
@@ -119,7 +154,7 @@ async function anthropicOrOpenRouter(
   let directError: unknown = null
   if (apiKey) {
     try {
-      return await anthropicRevise(apiKey, prompt, emit, state)
+      return await anthropicRevise(apiKey, system, prompt, emit, state)
     } catch (error) {
       if (state.canceled) throw error
       directError = error
@@ -128,7 +163,7 @@ async function anthropicOrOpenRouter(
   const fallbackKey = resolveOpenRouterKey()
   if (!fallbackKey) throw directError ?? new Error(NO_KEY)
   try {
-    return await openRouterRevise(fallbackKey, prompt, emit, state)
+    return await openRouterRevise(fallbackKey, system, prompt, emit, state)
   } catch (error) {
     if (state.canceled) throw error
     if (directError) {
@@ -142,6 +177,7 @@ async function anthropicOrOpenRouter(
 
 async function anthropicRevise(
   apiKey: string,
+  system: string,
   prompt: string,
   emit: (delta: string) => void,
   state: ReviseState
@@ -150,7 +186,7 @@ async function anthropicRevise(
   const stream = client.messages.stream({
     model: resolveModel(),
     max_tokens: MAX_TOKENS,
-    system: DESIGN_REVISE_SYSTEM,
+    system,
     messages: [{ role: 'user', content: prompt }]
   })
   state.stop = () => stream.abort()
@@ -167,7 +203,7 @@ async function anthropicRevise(
   }
   if (final.stop_reason === 'max_tokens') {
     throw new Error(
-      'The updated design document hit the model output limit. Ask for a smaller change or shorten the document.'
+      'The design document hit the model output limit. Ask for a smaller change or shorten the document.'
     )
   }
   return text
@@ -175,6 +211,7 @@ async function anthropicRevise(
 
 async function openRouterRevise(
   key: string,
+  system: string,
   prompt: string,
   emit: (delta: string) => void,
   state: ReviseState
@@ -197,7 +234,7 @@ async function openRouterRevise(
         max_tokens: MAX_TOKENS,
         stream: true,
         messages: [
-          { role: 'system', content: DESIGN_REVISE_SYSTEM },
+          { role: 'system', content: system },
           { role: 'user', content: prompt }
         ]
       }),
@@ -252,7 +289,7 @@ async function openRouterRevise(
   }
   if (truncated) {
     throw new Error(
-      'The updated design document hit the model output limit. Ask for a smaller change or shorten the document.'
+      'The design document hit the model output limit. Ask for a smaller change or shorten the document.'
     )
   }
   return text

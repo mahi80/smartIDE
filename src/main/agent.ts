@@ -9,7 +9,7 @@ import { parseHighlightTag } from '../shared/highlightTag'
 import { captureActiveDisplay } from './capture'
 import { startClaudeCliRun, type ClaudeCliRun } from './claudeCli'
 import { logError } from './log'
-import { getPrepContext } from './prep'
+import { getDesignBrief, getPrepContext } from './prep'
 import { startQoderRun, type QoderRun } from './qoder'
 import {
   resolveApiKey,
@@ -81,8 +81,23 @@ export class AgentRunner {
     private readonly getEditor: () => EditorSnapshot | null = () => null,
     private readonly getLastRun: () => { ok: boolean; stdout: string; stderr: string } | null = () =>
       null,
-    private readonly sendIde: (channel: string, ...args: unknown[]) => void = () => undefined
+    private readonly sendIde: (channel: string, ...args: unknown[]) => void = () => undefined,
+    private readonly getBuildSummary: () => Promise<string> | string = () => ''
   ) {}
+
+  private async answerContext(includePrep: boolean): Promise<string> {
+    if (!includePrep) return ''
+    const prep = await getPrepContext().catch(() => '')
+    const design = await getDesignBrief().catch(() => '')
+    const build = await Promise.resolve(this.getBuildSummary()).catch(() => '')
+    const blocks = [prep, design].filter(Boolean)
+    if (build.trim()) {
+      blocks.push(
+        `Live build status (current orchestrator plan and agent runs):\n${build.trim().slice(0, 3_000)}`
+      )
+    }
+    return blocks.join('\n\n')
+  }
 
   async capture(mode: Mode): Promise<void> {
     if (!this.begin()) return
@@ -188,7 +203,7 @@ export class AgentRunner {
       const runBlock = formatRunContext(trimmed, this.getLastRun())
       const instruction =
         mode === 'explain'
-          ? `The interviewer's line: "${trimmed}"\nIf they ask me to write, implement or solve a coding exercise, give one short bullet on the approach, then the complete correct solution in one code block, then unit tests in a second code block covering empty input, case, duplicates and edge cases. Otherwise this is a question about the code in my current editor window: explain the relevant part in two or three one-line bullets — what it does and any bug or risk. Use the editor context and its outline to find the function, class or logic they name; the screenshot may show the interviewer's shared screen instead. Bullets only, not a paragraph.`
+          ? `The interviewer's line: "${trimmed}"\nIf they ask me to write, implement or solve a coding exercise, give one short bullet on the approach, then the complete correct solution in one code block, then unit tests in a second code block covering empty input, case, duplicates and edge cases. Otherwise answer as the candidate who built the system: for questions about architecture, technology choices ("why this router"), authentication/authorization, RAG, evaluation, observability, hosting, MCP or the current build progress, answer from the saved design document and live build status with concrete decisions and trade-offs. For questions about the code in my current editor window, use the editor context and its outline to find the function, class or logic they name; the screenshot may show the interviewer's shared screen instead. Two or three one-line bullets — what it does/why, and any risk. Bullets only, not a paragraph.`
           : mode === 'solve'
             ? `The interviewer's line: "${trimmed}"\nIf they ask me to write, implement or solve a coding exercise, give one short bullet on the approach and complexity, then a complete correct implementation in one code block, then unit tests in a second code block covering empty input, case, duplicates and edge cases; do not change my editor files. Otherwise locate the portion of my editor code that answers them, explain it in two or three one-line bullets, and end with one final line exactly like [HIGHLIGHT 12-34] using 1-based editor buffer line numbers of that portion.`
             : `The interviewer said: "${trimmed}"\nAnswer what they actually want — code in my editor explained, a design choice justified, or a problem solved — directly, as if speaking to them. Use two to four short one-line bullets; use a code block only when they ask for code. If they ask to change or debug my code, use the editor context (not the screenshot alone) and return the complete replacement function/class with the same signature in one code block, plus at most one short bullet. Bullets only, not a paragraph.`
@@ -239,7 +254,7 @@ export class AgentRunner {
         await writeFile(imagePath, Buffer.from(imageData, 'base64'))
       }
 
-      const prep = includePrep ? await getPrepContext() : ''
+      const prep = await this.answerContext(includePrep)
       const fullPrompt = prep ? `${prep}\n\n${prompt}` : prompt
       const run = startClaudeCliRun({
         prompt: fullPrompt,
@@ -277,7 +292,7 @@ export class AgentRunner {
         await writeFile(attachmentPath, Buffer.from(imageData, 'base64'))
       }
 
-      const prep = includePrep ? await getPrepContext() : ''
+      const prep = await this.answerContext(includePrep)
       const fullPrompt = prep ? `${prep}\n\n${prompt}` : prompt
       const run = startQoderRun({
         prompt: fullPrompt,
@@ -365,7 +380,7 @@ export class AgentRunner {
 
   private async anthropicTurn(apiKey: string, includePrep: boolean): Promise<string> {
     const client = new Anthropic({ apiKey })
-    const prep = includePrep ? await getPrepContext() : ''
+    const prep = await this.answerContext(includePrep)
     const stream = client.messages.stream({
       model: resolveModel(),
       max_tokens: 4096,
@@ -389,7 +404,7 @@ export class AgentRunner {
   }
 
   private async openRouterTurn(key: string, includePrep: boolean): Promise<string> {
-    const prep = includePrep ? await getPrepContext() : ''
+    const prep = await this.answerContext(includePrep)
     const controller = new AbortController()
     this.activeAbort = controller
 

@@ -37,6 +37,10 @@
         "to": "design.md"
       },
       {
+        "from": "resources/design-template.md",
+        "to": "design-template.md"
+      },
+      {
         "from": "resources/cra",
         "to": "cra"
       },

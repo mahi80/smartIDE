@@ -2,7 +2,13 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { IPC } from '../shared/ipc'
-import { derivePlanStatus } from '../shared/plan'
+import {
+  derivePlanStatus,
+  designSectionExcerpt,
+  looksLikeTemplateDesignDoc,
+  stepLabel,
+  trimDesignDoc
+} from '../shared/plan'
 import type {
   PlanInfo,
   PlanStepInfo,
@@ -22,10 +28,13 @@ import {
 import { logError, logLine } from './log'
 import { requestPlan } from './planner'
 import { createCheckpointStore, type CheckpointStore } from './planStore'
+import { readDesignDoc } from './prep'
 import { RUN_DIRECTIVE, type RunManager, type RunSend } from './runs'
 import { resolvePgUrl } from './settings'
 
 const MAX_PLANS = 30
+const PLAN_RUN_ITERATIONS = 40
+const DESIGN_DOC_CAP = 20_000
 
 export class PlanManager {
   private readonly records = new Map<string, PlanInfo>()
@@ -61,7 +70,7 @@ export class PlanManager {
       .map((plan) => clonePlan(plan))
   }
 
-  async create(goal: string, root: string): Promise<PlanInfo> {
+  async create(goal: string, root: string, autoApprove = true): Promise<PlanInfo> {
     const text = String(goal ?? '').replace(/\r\n/g, '\n').trim()
     const project = String(root ?? '').trim()
     if (text.length < 8) throw new Error('Describe the goal in a sentence first.')
@@ -71,7 +80,11 @@ export class PlanManager {
     if (this.records.size >= MAX_PLANS) {
       throw new Error('Too many plans. Dismiss an old plan first.')
     }
-    const draft = await requestPlan(text, project)
+    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const savedDesign = looksLikeTemplateDesignDoc(doc.text)
+      ? trimDesignDoc(doc.text, DESIGN_DOC_CAP)
+      : ''
+    const draft = await requestPlan(text, project, savedDesign)
     const plan: PlanInfo = {
       id: `p${Date.now().toString(36)}${randomBytes(2).toString('hex')}`,
       title: draft.title,
@@ -80,8 +93,11 @@ export class PlanManager {
       status: 'draft',
       steps: draft.steps.map((step) => ({
         id: step.id,
+        label: step.label,
         title: step.title,
         task: step.task,
+        designRef: step.designRef,
+        owns: [...step.owns],
         dependsOn: step.dependsOn,
         status: 'pending',
         runId: null,
@@ -93,6 +109,7 @@ export class PlanManager {
       updatedAt: Date.now(),
       revision: 1,
       checkpoint: this.store?.kind ?? 'file',
+      autoApprove: autoApprove !== false,
       error: null,
       merged: false
     }
@@ -136,7 +153,10 @@ export class PlanManager {
           title: step.title,
           planId: plan.id,
           stepId: step.id,
-          directive: this.directive(plan, step, deps, true),
+          label: step.label,
+          autoApprove: plan.autoApprove,
+          maxIterations: PLAN_RUN_ITERATIONS,
+          directive: await this.directive(plan, step, deps, true),
           worktree: step.worktree,
           branch: step.branch,
           baseSha: step.baseSha ?? undefined
@@ -248,6 +268,8 @@ export class PlanManager {
       for (const plan of plans) {
         plan.checkpoint = this.store.kind
         plan.merged = plan.merged === true
+        plan.autoApprove = plan.autoApprove === true
+        plan.steps = plan.steps.map((step, index) => normalizeStep(step, index))
         if (plan.status === 'running') {
           plan.status = 'interrupted'
           for (const step of plan.steps) {
@@ -321,7 +343,10 @@ export class PlanManager {
                 .filter((branch): branch is string => Boolean(branch)),
               planId: plan.id,
               stepId: step.id,
-              directive: this.directive(plan, step, deps, false)
+              label: step.label,
+              autoApprove: plan.autoApprove,
+              maxIterations: PLAN_RUN_ITERATIONS,
+              directive: await this.directive(plan, step, deps, false)
             })
             step.runId = run.id
             step.worktree = run.worktree
@@ -420,25 +445,47 @@ export class PlanManager {
     }
   }
 
-  private directive(
+  private async directive(
     plan: PlanInfo,
     step: PlanStepInfo,
     deps: PlanStepInfo[],
     resuming: boolean
-  ): string {
+  ): Promise<string> {
+    const index = Math.max(
+      0,
+      plan.steps.findIndex((candidate) => candidate.id === step.id)
+    )
+    const label = step.label || stepLabel(index)
+    const number = label.replace(/^#/, '')
+    const owns = step.owns.length ? step.owns.join(', ') : 'the files your task requires'
+    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const excerpt = doc.text
+      ? designSectionExcerpt(doc.text, step.designRef, `${step.title} ${step.task}`)
+      : ''
     const lines = [
       RUN_DIRECTIVE,
       '',
+      `You are agent ${label} (#agent${number}) of ${plan.steps.length}.`,
+      `You own: ${owns}.`,
+      'Other numbered agents are working in parallel on other parts — do not edit their files; keep interfaces from the design doc. Adopt any user update that arrives mid-run.',
+      '',
       `Plan: ${plan.title}`,
       `Overall goal: ${plan.goal}`,
-      `This is step ${step.id} of ${plan.steps.length}: ${step.title}`,
+      `Your step (${step.id}): ${step.title}`,
       deps.length
         ? `Completed prerequisite steps (their committed changes are already in your worktree): ${deps
-            .map((dep) => `${dep.id} — ${dep.title}`)
+            .map((dep) => `${dep.label || dep.id} (${dep.id}) — ${dep.title}`)
             .join('; ')}.`
         : 'This step has no prerequisites.',
       resuming
         ? 'You are resuming a step that was interrupted by an app restart. Inspect the worktree for partial edits and continue; do not redo finished work.'
+        : '',
+      label === '#10' || step.owns.some((item) => /RUN\.md|docker-compose|scripts/i.test(item))
+        ? 'Demo delivery: also write docker-compose.yml, .env.example (no real secrets), an executable scripts/dev.sh, and a short RUN.md with exact steps to clone the repo, copy .env.example and run it with docker compose, locally, or in WSL on another laptop.'
+        : '',
+      step.designRef ? `Design section you implement: ${step.designRef}` : '',
+      excerpt
+        ? `Design document excerpt (authoritative for interfaces and requirements):\n${excerpt}`
         : ''
     ]
     return lines.filter(Boolean).join('\n')
@@ -455,10 +502,25 @@ export class PlanManager {
   }
 }
 
+function normalizeStep(step: PlanStepInfo, index: number): PlanStepInfo {
+  return {
+    ...step,
+    label: step.label || stepLabel(index),
+    designRef: typeof step.designRef === 'string' ? step.designRef : '',
+    owns: Array.isArray(step.owns)
+      ? step.owns.filter((item): item is string => typeof item === 'string')
+      : []
+  }
+}
+
 function clonePlan(plan: PlanInfo): PlanInfo {
   return {
     ...plan,
-    steps: plan.steps.map((step) => ({ ...step, dependsOn: [...step.dependsOn] }))
+    autoApprove: plan.autoApprove === true,
+    steps: plan.steps.map((step, index) => {
+      const normalized = normalizeStep(step, index)
+      return { ...normalized, dependsOn: [...normalized.dependsOn], owns: [...normalized.owns] }
+    })
   }
 }
 

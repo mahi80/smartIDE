@@ -44,6 +44,7 @@ export function IdeApp(): ReactElement {
   const [chatOpen, setChatOpen] = useState(true)
   const [runsOpen, setRunsOpen] = useState(false)
   const [runsExpanded, setRunsExpanded] = useState(false)
+  const [focusRun, setFocusRun] = useState<{ id: string; at: number } | null>(null)
   const [activeRuns, setActiveRuns] = useState(0)
   const [collabOpen, setCollabOpen] = useState(false)
   const [collab, setCollab] = useState<CollabState>({ role: 'none' })
@@ -674,6 +675,7 @@ export function IdeApp(): ReactElement {
                 setRunsExpanded(false)
               }}
               onActiveCount={setActiveRuns}
+              focusRun={focusRun}
             />
           )}
         </main>
@@ -701,6 +703,10 @@ export function IdeApp(): ReactElement {
             activeName={editor.name}
             dirty={editor.dirty}
             readSnapshot={() => contextRef.current?.() ?? null}
+            onFocusRun={(runId) => {
+              setFocusRun({ id: runId, at: Date.now() })
+              setRunsOpen(true)
+            }}
             onClose={() => setChatOpen(false)}
           />
         )}

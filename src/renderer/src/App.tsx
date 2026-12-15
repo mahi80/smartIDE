@@ -99,6 +99,8 @@ export default function App(): ReactElement {
   const [designChat, setDesignChat] = useState<DesignChatItem[]>([])
   const [designAsk, setDesignAsk] = useState('')
   const [designBusy, setDesignBusy] = useState(false)
+  const [designTab, setDesignTab] = useState<'design' | 'plan'>('design')
+  const [planPrompt, setPlanPrompt] = useState('')
   const [designProgress, setDesignProgress] = useState(0)
   const designDeltaRef = useRef(0)
   const designProgressAtRef = useRef(0)
@@ -325,6 +327,7 @@ export default function App(): ReactElement {
 
   const openDesign = (): void => {
     setDesignOpen(true)
+    setDesignTab('design')
     setDesignError(null)
     setDesignDoc(null)
     setDesignDraft('')
@@ -404,6 +407,59 @@ export default function App(): ReactElement {
         finish({ text: 'Stopped. The document was not changed.' })
       } else {
         finish({ error: true, text: result.error ?? 'Could not update the document.' })
+      }
+    } catch (error) {
+      finish({ error: true, text: cleanError(error) })
+    } finally {
+      setDesignBusy(false)
+    }
+  }
+
+  const generateDesign = async (): Promise<void> => {
+    const prompt = planPrompt.trim()
+    if (!prompt || designBusy || designDoc === null) return
+    setDesignBusy(true)
+    setDesignStatus(null)
+    designDeltaRef.current = 0
+    designProgressAtRef.current = 0
+    setDesignProgress(0)
+    const assistantId = nextId++
+    setDesignChat((previous) => [
+      ...previous,
+      { id: nextId++, role: 'user', text: prompt },
+      { id: assistantId, role: 'assistant', text: '', streaming: true }
+    ])
+    const finish = (patch: Partial<DesignChatItem>): void => {
+      setDesignChat((previous) =>
+        previous.map((item) =>
+          item.id === assistantId ? { ...item, ...patch, streaming: false } : item
+        )
+      )
+    }
+    try {
+      const result = await window.smartide.designPlan(prompt)
+      if (result.ok && result.doc) {
+        const summary = result.summary ?? 'Generated the design document from the plan.'
+        setDesignDraft(result.doc)
+        setDesignTab('design')
+        try {
+          const saved = await window.smartide.designSave(result.doc)
+          setDesignDoc(saved)
+          setDesignDraft(saved.text)
+          setDesignStatus(`Saved ${timeLabel()}`)
+          finish({
+            text: `${summary}\nSaved (${result.doc.length.toLocaleString()} characters). Review or edit it above, or describe changes below.`
+          })
+        } catch (error) {
+          finish({
+            error: true,
+            text: `${summary}\nCould not save: ${cleanError(error)}. Use Save to retry.`
+          })
+        }
+      } else if (result.canceled) {
+        finish({ text: 'Stopped. The design document was not changed.' })
+      } else {
+        finish({ error: true, text: result.error ?? 'Could not generate the design document.' })
       }
     } catch (error) {
       finish({ error: true, text: cleanError(error) })
@@ -683,7 +739,7 @@ export default function App(): ReactElement {
           <button
             className="ghost"
             onClick={openDesign}
-            title="Open the design document (overlay only, excluded from screen capture)"
+            title="Open the design sheet: plan a new design from a prompt or edit the document (overlay only, excluded from screen capture)"
           >
             Design
           </button>
@@ -702,7 +758,10 @@ export default function App(): ReactElement {
       {notice && <div className="banner quiet">{notice}</div>}
 
       <div className="chat-pane">
-        {status && status.provider === 'anthropic' && !status.hasKey && (
+        {status &&
+          status.provider === 'anthropic' &&
+          !status.hasKey &&
+          status.openRouterKeySource === 'none' && (
           <div className="banner">
             No API key. <button onClick={openSettings}>Add one</button> to enable answers.
           </div>
@@ -872,7 +931,13 @@ export default function App(): ReactElement {
                 <button
                   className={designDirty ? 'primary' : 'ghost'}
                   onClick={() => void saveDesign()}
-                  disabled={!designDirty || designSaving || designBusy || designDoc === null}
+                  disabled={
+                    !designDirty ||
+                    designSaving ||
+                    designBusy ||
+                    designDoc === null ||
+                    designTab !== 'design'
+                  }
                   title="Save the design document (Ctrl+S)"
                 >
                   {designSaving ? 'Saving…' : 'Save'}
@@ -880,7 +945,7 @@ export default function App(): ReactElement {
                 <button
                   className="ghost"
                   onClick={discardDesign}
-                  disabled={!designDirty || designSaving || designBusy}
+                  disabled={!designDirty || designSaving || designBusy || designTab !== 'design'}
                   title="Discard unsaved edits and reload the saved document"
                 >
                   Discard
@@ -894,69 +959,155 @@ export default function App(): ReactElement {
                 </button>
               </div>
             </div>
-            {designDoc ? (
-              <textarea
-                className="design-doc design-editor"
-                value={designDraft}
-                onChange={(event) => setDesignDraft(event.target.value)}
-                onKeyDown={onDesignEditorKey}
-                readOnly={designBusy}
-                spellCheck={false}
-                placeholder="The design document is empty."
-                aria-label="Design document"
-              />
-            ) : (
-              <p className="hint">{designError ?? 'Loading…'}</p>
-            )}
-            <div className="design-chat">
-              <div className="design-chat-head">
-                <span>Change with AI</span>
-                <span className="hint">Describe a new requirement — the document is rewritten to match.</span>
-              </div>
-              {designChat.length > 0 && (
-                <div className="design-chat-log" ref={designChatRef}>
-                  {designChat.map((item) => (
-                    <div
-                      key={item.id}
-                      className={`design-chat-msg ${item.role} ${item.error ? 'error' : ''}`}
-                    >
-                      {item.role === 'assistant' && item.streaming
-                        ? `Writing updated document… ${designProgress.toLocaleString()} characters`
-                        : item.text}
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="design-chat-input">
-                <textarea
-                  value={designAsk}
-                  onChange={(event) => setDesignAsk(event.target.value)}
-                  onKeyDown={onDesignAskKey}
-                  rows={2}
-                  spellCheck={false}
-                  placeholder="New requirement or change… (Enter to update, Shift+Enter for a new line)"
-                  aria-label="Design change request"
-                  disabled={designBusy}
-                />
-                {designBusy ? (
-                  <button
-                    className="stop"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => void window.smartide.designReviseCancel()}
-                  >
-                    Stop
-                  </button>
-                ) : (
-                  <button
-                    className="primary"
-                    onClick={() => void reviseDesign()}
-                    disabled={!designAsk.trim() || designDoc === null}
-                  >
-                    Update
-                  </button>
-                )}
-              </div>
+            <div className="segmented design-tabs" role="group" aria-label="Design sheet mode">
+              <button
+                type="button"
+                className={designTab === 'design' ? 'seg on' : 'seg'}
+                aria-pressed={designTab === 'design'}
+                onClick={() => setDesignTab('design')}
+                disabled={designBusy}
+              >
+                Design
+              </button>
+              <button
+                type="button"
+                className={designTab === 'plan' ? 'seg on' : 'seg'}
+                aria-pressed={designTab === 'plan'}
+                onClick={() => setDesignTab('plan')}
+                disabled={designBusy}
+              >
+                Plan
+              </button>
             </div>
+            {designTab === 'plan' ? (
+              <div className="design-plan">
+                <label className="field">
+                  <span>Describe your project in 3–4 lines</span>
+                  <textarea
+                    className="design-plan-input"
+                    value={planPrompt}
+                    onChange={(event) => setPlanPrompt(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                        event.preventDefault()
+                        void generateDesign()
+                      }
+                    }}
+                    rows={5}
+                    spellCheck={false}
+                    placeholder="What you are building, the stack, and anything fixed (e.g. Azure, LangGraph, RAG over internal docs)…"
+                    aria-label="Plan prompt"
+                    disabled={designBusy}
+                  />
+                </label>
+                <p className="hint">
+                  Fills the full design template — RAG, LangGraph, security guardrails, DeepEval and
+                  custom evaluation, observability, Azure Container Apps, CI/CD, performance testing,
+                  SonarQube, coverage, ruff/pylint, functional and non-functional requirements,
+                  decisions and milestones. You can edit the result afterwards.
+                </p>
+                {designChat.length > 0 && (
+                  <div className="design-chat-log design-plan-log" ref={designChatRef}>
+                    {designChat.map((item) => (
+                      <div
+                        key={item.id}
+                        className={`design-chat-msg ${item.role} ${item.error ? 'error' : ''}`}
+                      >
+                        {item.role === 'assistant' && item.streaming
+                          ? `Writing the design document… ${designProgress.toLocaleString()} characters`
+                          : item.text}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="design-plan-foot">
+                  {designBusy ? (
+                    <button
+                      className="stop"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => void window.smartide.designReviseCancel()}
+                    >
+                      Stop
+                    </button>
+                  ) : (
+                    <button
+                      className="primary"
+                      onClick={() => void generateDesign()}
+                      disabled={!planPrompt.trim() || designDoc === null}
+                      title="Generate the design document from this prompt (Ctrl+Enter)"
+                    >
+                      Generate design
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                {designDoc ? (
+                  <textarea
+                    className="design-doc design-editor"
+                    value={designDraft}
+                    onChange={(event) => setDesignDraft(event.target.value)}
+                    onKeyDown={onDesignEditorKey}
+                    readOnly={designBusy}
+                    spellCheck={false}
+                    placeholder="The design document is empty."
+                    aria-label="Design document"
+                  />
+                ) : (
+                  <p className="hint">{designError ?? 'Loading…'}</p>
+                )}
+                <div className="design-chat">
+                  <div className="design-chat-head">
+                    <span>Change with AI</span>
+                    <span className="hint">Describe a new requirement — the document is rewritten to match.</span>
+                  </div>
+                  {designChat.length > 0 && (
+                    <div className="design-chat-log" ref={designChatRef}>
+                      {designChat.map((item) => (
+                        <div
+                          key={item.id}
+                          className={`design-chat-msg ${item.role} ${item.error ? 'error' : ''}`}
+                        >
+                          {item.role === 'assistant' && item.streaming
+                            ? `Writing updated document… ${designProgress.toLocaleString()} characters`
+                            : item.text}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="design-chat-input">
+                    <textarea
+                      value={designAsk}
+                      onChange={(event) => setDesignAsk(event.target.value)}
+                      onKeyDown={onDesignAskKey}
+                      rows={2}
+                      spellCheck={false}
+                      placeholder="New requirement or change… (Enter to update, Shift+Enter for a new line)"
+                      aria-label="Design change request"
+                      disabled={designBusy}
+                    />
+                    {designBusy ? (
+                      <button
+                        className="stop"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => void window.smartide.designReviseCancel()}
+                      >
+                        Stop
+                      </button>
+                    ) : (
+                      <button
+                        className="primary"
+                        onClick={() => void reviseDesign()}
+                        disabled={!designAsk.trim() || designDoc === null}
+                      >
+                        Update
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

@@ -3,16 +3,22 @@ import assert from 'node:assert/strict'
 import type { PlanStepInfo, PlanStepStatus } from '../src/shared/types.ts'
 import {
   derivePlanStatus,
+  designSectionExcerpt,
+  looksLikeTemplateDesignDoc,
   parsePlanText,
   planLayers,
-  planProgress
+  planProgress,
+  trimDesignDoc
 } from '../src/shared/plan.ts'
 
 function step(id: string, status: PlanStepStatus): PlanStepInfo {
   return {
     id,
+    label: `#${id}`,
     title: id,
     task: id,
+    designRef: '',
+    owns: [],
     dependsOn: [],
     status,
     runId: null,
@@ -105,6 +111,90 @@ test('derivePlanStatus follows the lifecycle', () => {
   assert.equal(derivePlanStatus(statuses('done', 'failed'), true), 'failed')
   assert.equal(derivePlanStatus(statuses('cancelled', 'cancelled'), true), 'cancelled')
   assert.equal(derivePlanStatus(statuses('done', 'pending'), true), 'running')
+})
+
+test('parsePlanText assigns numbered agent labels, ownership and design refs', () => {
+  const plan = parsePlanText(
+    JSON.stringify({
+      title: 'Build loan copilot',
+      steps: [
+        {
+          id: 'scaffold',
+          label: '#1',
+          title: 'Scaffold',
+          task: 'Create tooling',
+          owns: ['pyproject.toml', 'Dockerfile', 'pyproject.toml'],
+          designRef: '10. Code quality gate'
+        },
+        {
+          id: 'rag',
+          label: 2,
+          title: 'RAG',
+          task: 'Build retrieval',
+          owns: 'src/rag'
+        },
+        {
+          id: 'graph',
+          title: 'Graph',
+          task: 'Build graph',
+          label: '#agent3'
+        },
+        {
+          id: 'api',
+          title: 'API',
+          task: 'Build API',
+          label: '#2'
+        }
+      ]
+    }),
+    'fallback'
+  )
+  assert.deepEqual(
+    plan.steps.map((item) => item.label),
+    ['#1', '#2', '#3', '#4']
+  )
+  assert.deepEqual(plan.steps[0].owns, ['pyproject.toml', 'Dockerfile'])
+  assert.equal(plan.steps[0].designRef, '10. Code quality gate')
+  assert.deepEqual(plan.steps[1].owns, [])
+  assert.equal(plan.steps[2].label, '#3')
+})
+
+test('design helpers detect the bundled template and trim to a section', () => {
+  const templateDoc = [
+    '# Design Document',
+    '## 1. Plan prompt (verbatim)',
+    'Build a support bot.',
+    '## 2. RAG (retrieval-augmented generation)',
+    '- Knowledge sources and ingestion: Confluence pages',
+    '- Citations and grounding in answers: cite page ids',
+    '## 3. LangGraph orchestration',
+    '- Graph nodes and routing: triage -> retrieve -> answer',
+    '## 4. Security guardrails',
+    '- Input guardrails: allow-listed topics',
+    '## 6. Observability',
+    '- Traces, logs and metrics: OpenTelemetry',
+    '## 7. Azure Container Apps hosting',
+    '- Services and containers: api, ui',
+    '## 8. CI/CD',
+    '- Pipeline stages: lint, test, build, deploy',
+    '## 13. Key decisions and rationale',
+    '- Model router and orchestration choice: LangGraph'
+  ].join('\n')
+  assert.equal(looksLikeTemplateDesignDoc(templateDoc), true)
+  assert.equal(
+    looksLikeTemplateDesignDoc('# Underwriting copilot\n## 1. Problem\n## 5. LangGraph flow'),
+    false
+  )
+  const excerpt = designSectionExcerpt(templateDoc, '2. RAG (retrieval-augmented generation)')
+  assert.match(excerpt, /^## 2\. RAG/)
+  assert.match(excerpt, /Citations and grounding/)
+  assert.doesNotMatch(excerpt, /LangGraph orchestration/)
+  const byHint = designSectionExcerpt(templateDoc, '', 'Implement the retrieval and citations pipeline')
+  assert.match(byHint, /^## 2\. RAG/)
+  assert.equal(designSectionExcerpt(templateDoc, '99. Missing'), '')
+  const trimmed = trimDesignDoc(templateDoc, 200)
+  assert.ok(trimmed.length <= 240)
+  assert.match(trimmed, /design document truncated/)
 })
 
 test('planProgress counts completed steps', () => {

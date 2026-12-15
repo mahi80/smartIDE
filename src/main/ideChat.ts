@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { net } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import {
   mkdir,
@@ -12,6 +13,8 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { IPC } from '../shared/ipc'
 import { parseHighlightTag } from '../shared/highlightTag'
+import { isAgentAction, type AgentAction } from '../shared/agentRef'
+import type { AgentControlHandler } from './agentControl'
 import type {
   ChatContext,
   ChatToolEvent,
@@ -21,15 +24,31 @@ import type {
 } from '../shared/types'
 import { logError, logLine } from './log'
 import { PauseGate } from './pauseGate'
+import { AUTO_APPROVE_COVERS, isCommandAutoApproved } from './commandPolicy'
 import { PONYTAIL_RULES } from './ponytail'
 import { QUALITY_RULES } from './quality'
-import { resolveApiKey, resolveModel } from './settings'
-import { designDocPath } from './prep'
+import {
+  resolveApiKey,
+  resolveModel,
+  resolveOpenRouterKey,
+  resolveOpenRouterModel
+} from './settings'
+import { backupDesignDoc, designDocPath, saveDesignDoc } from './prep'
+import {
+  FallbackError,
+  OPENROUTER_URL,
+  openRouterHeaders,
+  openRouterHttpError,
+  readOpenRouterStream,
+  toOpenRouterMessages,
+  toOpenRouterTools
+} from './openRouterCore'
+import { generateDesignFromPlan } from './designChat'
 import { formatSkillsForPrompt, resolveSkillsForPrompt } from './skills'
 import { analyzableRoots, graphExplain, graphImpact, graphMap } from './repoGraph'
 
 const NO_KEY =
-  'The repository chat needs an Anthropic API key. Add one in the assistant overlay under Settings.'
+  'The repository chat needs an Anthropic or OpenRouter API key. Add one in the assistant overlay under Settings.'
 
 const MAX_ROOT_COUNT = 8
 const MAX_ITERATIONS = 24
@@ -149,21 +168,29 @@ Otherwise, work out which portion of my active editor file answers the request, 
 Answer in two to four one-line bullets: what the relevant code does and any bug or risk. Treat my active editor window as the code under discussion. If I explicitly ask for a code change or a command, do it after the explanation, under the normal editing rules.`
 }
 
-const PLAN_PROMPT = `This chat can also turn a large goal into an execution plan: create_plan.
-- Use create_plan when the request spans several files or subsystems and benefits from several isolated agents working in parallel.
-- Do not use it for small fixes, questions, or single-file edits; do those directly.
-- After it returns, list the planned steps in one short bullet each and tell the user to review the plan in the Runs dock and press Run plan. Never run the plan yourself.`
+const PLAN_PROMPT = `This chat is the build orchestrator and can turn a large goal into an execution plan for up to 10 numbered agents (#1 .. #10, also called #agent1 .. #agent10) that work in parallel git worktrees: create_plan and orchestrate_build.
+- Use orchestrate_build when the user gives a short 3-4 line project plan prompt (or asks for the full build from one sentence): it generates and saves the overlay design document from the bundled template, then drafts the numbered plan from that document.
+- Use create_plan when a design document already exists or the request spans several files or subsystems and benefits from several isolated agents. The planner reads the saved overlay design document.
+- When the user wants both the design document and the numbered execution plan from a 3-4 line prompt, use orchestrate_build instead of calling these tools one by one.
+- Do not use either tool for small fixes, questions, or single-file edits; do those directly.
+- After either tool returns, list the agents in one short bullet each starting with their label (#1, #2, ...) and note dependencies briefly. Mention that auto-approve covers only ${AUTO_APPROVE_COVERS}, that every other command still asks, and tell the user to review the plan in the Runs dock and press Run plan. Never run the plan yourself.
+- Use control_agents when the user addresses agents by number, for example "#3 use FastAPI instead of Flask", "pause #agent2", "#2-4 status", "resume all" or "cancel #5": choose the action (steer, pause, resume, cancel or status), pass the agent reference (#3, #agent3, agent 3, #2-4 or all) and, for steer, the new instruction as message. Then confirm in one line from the tool result. A steer note reaches the running agent at its next step and never grants new command permissions.`
 
-const DESIGN_PROMPT = `This chat can also fill the overlay Design document: save_design_doc.
-- Use it when the user asks to generate, rewrite or update the design document shown in the overlay, or to put a design into the overlay.
-- Pass the complete Markdown document in content; it replaces the whole overlay design document. This is the only tool that writes outside the project folders, and it writes only that document.
-- Do not call it for ordinary project files; use write_file for those. Do not paste the whole document into the chat afterwards: confirm it was saved and give a short outline.
-- The overlay Design viewer re-reads the document every time it is opened, and the user can undo the save from the chat.`
+const DESIGN_PROMPT = `This chat can also fill the overlay Design document: save_design_doc and generate_design_doc.
+- Use save_design_doc when the user asks to generate, rewrite or update the design document shown in the overlay, or to put a design into the overlay: pass the complete Markdown document in content; it replaces the whole overlay design document.
+- Use generate_design_doc when the user gives a short 3-4 line project plan prompt (or asks for the full design document from the plan) and wants the bundled design template filled in: RAG, LangGraph, guardrails, evaluation, observability, Azure Container Apps, CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements. Pass the user's prompt as prompt. Do not rewrite the template yourself first.
+- Both tools write outside the project folders, only to that document. Do not call them for ordinary project files; use write_file for those. Do not paste the whole document into the chat afterwards: confirm it was saved and give a short outline of the section headings.
+- The overlay Design sheet re-reads the document every time it is opened, and the user can undo these saves from the chat.`
+
+const AUTO_APPROVE_NOTE = (enabled: boolean): string =>
+  enabled
+    ? `Auto-approve is on for this plan and covers only: ${AUTO_APPROVE_COVERS}. Every other command still needs the user's approval.`
+    : 'Auto-approve is off for this plan; every command needs the user\'s approval.'
 
 const PLAN_TOOL: Anthropic.Tool = {
   name: 'create_plan',
   description:
-    'Turn a multi-step goal into a draft execution plan: an ordered DAG of steps on separate git worktrees. The user reviews the plan and starts it from the Runs dock. Use only for goals that span several files or subsystems.',
+    'Turn a multi-step goal into a draft execution plan of up to 10 numbered agents (#1 .. #10) on separate git worktrees, seeded with the saved overlay design document. The user reviews the plan and starts it from the Runs dock. Use only for goals that span several files or subsystems.',
   input_schema: {
     type: 'object',
     properties: {
@@ -175,6 +202,51 @@ const PLAN_TOOL: Anthropic.Tool = {
     },
     required: ['goal']
   }
+}
+
+const ORCHESTRATE_TOOL: Anthropic.Tool = {
+  name: 'orchestrate_build',
+  description:
+    'One-step build kickoff for a short 3-4 line plan prompt: generates and saves the overlay design document from the bundled template, then drafts the numbered agent plan (#1 .. #10) from it. The user starts the plan from the Runs dock.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      goal: {
+        type: 'string',
+        description: 'The user\'s 3-4 line plan prompt or concrete build goal.'
+      }
+    },
+    required: ['goal']
+  }
+}
+
+const CONTROL_AGENTS_TOOL: Anthropic.Tool = {
+  name: 'control_agents',
+  description:
+    'Control the numbered background agents (#1 .. #10) of the current plan: steer a running agent with a new instruction, pause, resume, cancel or get status. Use when the user addresses agents by number, for example "#3 use FastAPI instead of Flask" or "pause #agent2".',
+  input_schema: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['steer', 'pause', 'resume', 'cancel', 'status'],
+        description: 'What to do with the referenced agents.'
+      },
+      agent: {
+        type: 'string',
+        description: 'Agent reference: #3, #agent3, agent 3, a range like #2-4, or all.'
+      },
+      message: {
+        type: 'string',
+        description: 'The new instruction for the agent; required when action is steer.'
+      }
+    },
+    required: ['action', 'agent']
+  }
+}
+
+function formatSteerNotes(notes: string[]): string {
+  return notes.map((note) => `User update from the orchestrator: ${note}`).join('\n\n')
 }
 
 const TOOLS: Anthropic.Tool[] = [
@@ -298,6 +370,23 @@ const DESIGN_TOOL: Anthropic.Tool = {
   }
 }
 
+const DESIGN_PLAN_TOOL: Anthropic.Tool = {
+  name: 'generate_design_doc',
+  description:
+    'Generate the complete overlay design document from the user\'s short 3-4 line project plan prompt by filling the bundled design template (RAG, LangGraph, security guardrails, DeepEval/custom evaluation, observability, Azure Container Apps, CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements, decisions and milestones). Saves the result to the overlay design document. Use this instead of save_design_doc when the user gives a short plan prompt and wants the templated document.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      prompt: {
+        type: 'string',
+        description:
+          'The user\'s plan prompt (3-4 lines: what to build, stack, constraints). It is kept verbatim in section 1.'
+      }
+    },
+    required: ['prompt']
+  }
+}
+
 const GRAPH_TOOLS: Anthropic.Tool[] = [
   {
     name: 'repo_map',
@@ -386,6 +475,7 @@ export class IdeChatAgent {
   private busy = false
   private cancelRequested = false
   private activeStream: ReturnType<Anthropic['messages']['stream']> | null = null
+  private activeAbort: AbortController | null = null
   private activeCommand: ChildProcess | null = null
   private roots: string[] = []
   private graphRoots: string[] = []
@@ -395,11 +485,15 @@ export class IdeChatAgent {
   private approvals = new Map<string, (allow: boolean) => void>()
   private chatSink: ChatSink | null = null
   private planAllowed = false
+  private autoApprove = false
+  private maxIterations = MAX_ITERATIONS
+  private pendingNotes: string[] = []
   private gate: PauseGate | null = null
 
   constructor(
     private readonly send: (channel: string, ...args: unknown[]) => void,
-    private readonly createPlan?: (goal: string, root: string) => Promise<PlanInfo>
+    private readonly createPlan?: (goal: string, root: string) => Promise<PlanInfo>,
+    private readonly controlAgents?: AgentControlHandler
   ) {}
 
   get isBusy(): boolean {
@@ -416,11 +510,20 @@ export class IdeChatAgent {
     this.gate?.resume()
   }
 
+  steer(text: string): boolean {
+    const note = String(text ?? '').trim()
+    if (!this.busy || this.cancelRequested || !note) return false
+    this.pendingNotes.push(note.slice(0, 4_000))
+    return true
+  }
+
   cancel(): void {
     if (!this.busy) return
     this.cancelRequested = true
     this.gate?.stop()
     this.activeStream?.abort()
+    this.activeAbort?.abort()
+    this.activeAbort = null
     this.activeCommand?.kill()
     for (const resolve of this.approvals.values()) resolve(false)
     this.approvals.clear()
@@ -428,6 +531,7 @@ export class IdeChatAgent {
 
   reset(): void {
     this.cancel()
+    this.pendingNotes = []
     this.history = []
     this.backups = []
   }
@@ -462,7 +566,7 @@ export class IdeChatAgent {
     text: string,
     context: ChatContext,
     sink?: ChatSink,
-    options?: { allowPlan?: boolean }
+    options?: { allowPlan?: boolean; autoApprove?: boolean; maxIterations?: number }
   ): Promise<void> {
     const emit = sink ?? this.send
     if (this.busy) {
@@ -474,6 +578,7 @@ export class IdeChatAgent {
 
     // Claim the run before the first await so two callers cannot interleave history.
     this.busy = true
+    this.pendingNotes = []
     this.gate = new PauseGate()
     const gate = this.gate
     let roots: string[]
@@ -491,7 +596,8 @@ export class IdeChatAgent {
       return
     }
     const apiKey = resolveApiKey()
-    if (!apiKey) {
+    const fallbackKey = resolveOpenRouterKey()
+    if (!apiKey && !fallbackKey) {
       this.busy = false
       this.gate = null
       emit(IPC.chatError, NO_KEY)
@@ -501,6 +607,8 @@ export class IdeChatAgent {
     this.cancelRequested = false
     this.chatSink = sink ?? null
     this.planAllowed = Boolean(this.createPlan) && options?.allowPlan !== false
+    this.autoApprove = options?.autoApprove === true
+    this.maxIterations = clampInt(options?.maxIterations, MAX_ITERATIONS, 1, 80)
     this.roots = roots
     this.graphRoots = await analyzableRoots(roots).catch(() => [])
     this.activeRoot = pickActiveRoot(roots, context.activePath)
@@ -525,29 +633,17 @@ export class IdeChatAgent {
     const tools = [
       ...(graphAvailable ? ALL_TOOLS : TOOLS),
       DESIGN_TOOL,
-      ...(this.planAllowed ? [PLAN_TOOL] : [])
+      DESIGN_PLAN_TOOL,
+      ...(this.planAllowed ? [PLAN_TOOL, ORCHESTRATE_TOOL] : []),
+      ...(this.planAllowed && this.controlAgents ? [CONTROL_AGENTS_TOOL] : [])
     ]
+    const direct: { failed: boolean; error: unknown } = { failed: false, error: null }
     try {
-      const client = new Anthropic({ apiKey })
-      for (let round = 0; round < MAX_ITERATIONS; round += 1) {
+      for (let round = 0; round < this.maxIterations; round += 1) {
         if (this.cancelRequested) break
         await gate.wait()
         if (this.cancelRequested) break
-        const stream = client.messages.stream({
-          model: resolveModel(),
-          max_tokens: 4096,
-          system: systemPrompt,
-          messages: this.history,
-          tools
-        })
-        this.activeStream = stream
-        stream.on('text', (delta) => {
-          if (!delta || this.cancelRequested) return
-          this.chatEmit(IPC.chatDelta, delta)
-        })
-
-        const response = await stream.finalMessage()
-        this.activeStream = null
+        const response = await this.streamRound(systemPrompt, tools, apiKey, fallbackKey, direct)
         if (this.cancelRequested) break
 
         const toolUses = response.content.filter(
@@ -555,11 +651,16 @@ export class IdeChatAgent {
         )
         this.history.push({
           role: 'assistant',
-          content: response.content as Anthropic.ContentBlockParam[]
+          content: response.content
         })
-        if (!toolUses.length) break
+        if (!toolUses.length) {
+          const notes = this.pendingNotes.splice(0)
+          if (!notes.length) break
+          this.history.push({ role: 'user', content: formatSteerNotes(notes) })
+          continue
+        }
 
-        const results: Anthropic.ToolResultBlockParam[] = []
+        const results: Anthropic.ContentBlockParam[] = []
         for (const call of toolUses) {
           if (this.cancelRequested) break
           await gate.wait()
@@ -573,6 +674,8 @@ export class IdeChatAgent {
           })
         }
         if (this.cancelRequested) break
+        const notes = this.pendingNotes.splice(0)
+        if (notes.length) results.push({ type: 'text', text: formatSteerNotes(notes) })
         this.history.push({ role: 'user', content: results })
       }
 
@@ -590,9 +693,13 @@ export class IdeChatAgent {
       }
     } finally {
       this.activeStream = null
+      this.activeAbort = null
       this.activeCommand = null
       this.chatSink = null
       this.planAllowed = false
+      this.autoApprove = false
+      this.maxIterations = MAX_ITERATIONS
+      this.pendingNotes = []
       this.busy = false
       this.cancelRequested = false
       this.gate = null
@@ -600,6 +707,93 @@ export class IdeChatAgent {
       this.graphRoots = []
       this.activeRoot = null
       this.activeDirtyPath = null
+    }
+  }
+
+  private async streamRound(
+    systemPrompt: string,
+    tools: Anthropic.Tool[],
+    apiKey: string | null,
+    fallbackKey: string | null,
+    direct: { failed: boolean; error: unknown }
+  ): Promise<{ content: Anthropic.ContentBlockParam[] }> {
+    if (apiKey && !direct.failed) {
+      try {
+        const client = new Anthropic({ apiKey })
+        const stream = client.messages.stream({
+          model: resolveModel(),
+          max_tokens: 4096,
+          system: systemPrompt,
+          messages: this.history,
+          tools
+        })
+        this.activeStream = stream
+        stream.on('text', (delta) => {
+          if (!delta || this.cancelRequested) return
+          this.chatEmit(IPC.chatDelta, delta)
+        })
+        const response = await stream.finalMessage()
+        if (this.cancelRequested) return { content: [] }
+        return { content: response.content as Anthropic.ContentBlockParam[] }
+      } catch (error) {
+        if (this.cancelRequested || isAbort(error)) throw error
+        if (!fallbackKey) throw error
+        direct.failed = true
+        direct.error = error
+        logLine('chat', 'Anthropic request failed; using the OpenRouter fallback.')
+      } finally {
+        this.activeStream = null
+      }
+    }
+    if (!fallbackKey) throw direct.error ?? new Error(NO_KEY)
+    try {
+      return await this.openRouterRound(fallbackKey, systemPrompt, tools)
+    } catch (error) {
+      if (this.cancelRequested || isAbort(error)) throw error
+      throw direct.failed ? new FallbackError(direct.error, error) : error
+    }
+  }
+
+  private async openRouterRound(
+    key: string,
+    systemPrompt: string,
+    tools: Anthropic.Tool[]
+  ): Promise<{ content: Anthropic.ContentBlockParam[] }> {
+    const controller = new AbortController()
+    this.activeAbort = controller
+    try {
+      let response: Awaited<ReturnType<typeof net.fetch>>
+      try {
+        response = await net.fetch(OPENROUTER_URL, {
+          method: 'POST',
+          headers: openRouterHeaders(key),
+          body: JSON.stringify({
+            model: resolveOpenRouterModel(),
+            max_tokens: 4096,
+            stream: true,
+            messages: toOpenRouterMessages(systemPrompt, this.history),
+            tools: toOpenRouterTools(tools)
+          }),
+          signal: controller.signal
+        })
+      } catch (error) {
+        if (this.cancelRequested || isAbort(error)) throw error
+        throw new Error(`Could not reach openrouter.ai: ${messageOf(error)}`)
+      }
+      if (!response.ok || !response.body) {
+        const detail = await response.text().catch(() => '')
+        throw openRouterHttpError(response.status, detail)
+      }
+      const accumulator = await readOpenRouterStream(response.body, (delta) => {
+        if (!delta || this.cancelRequested) return
+        this.chatEmit(IPC.chatDelta, delta)
+      })
+      if (this.cancelRequested) return { content: [] }
+      const blocks = accumulator.contentBlocks()
+      if (!blocks.length) throw new Error('OpenRouter returned an empty response.')
+      return { content: blocks as unknown as Anthropic.ContentBlockParam[] }
+    } finally {
+      this.activeAbort = null
     }
   }
 
@@ -689,8 +883,14 @@ export class IdeChatAgent {
         return this.toolGraphImpact(input)
       case 'create_plan':
         return this.toolCreatePlan(input)
+      case 'orchestrate_build':
+        return this.toolOrchestrateBuild(input)
+      case 'control_agents':
+        return this.toolControlAgents(input)
       case 'save_design_doc':
         return this.toolSaveDesignDoc(input)
+      case 'generate_design_doc':
+        return this.toolGenerateDesignDoc(input)
       default:
         return { text: `Unknown tool "${name}".`, summary: 'unknown tool', isError: true }
     }
@@ -964,9 +1164,14 @@ export class IdeChatAgent {
     if (!info || !info.isDirectory()) throw new Error(`No such folder: ${input.cwd ?? cwd}`)
 
     const id = `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    const allowed = await this.requestApproval(id, command, cwd)
-    if (!allowed) {
-      return { text: 'The user denied this command.', summary: 'denied', isError: true }
+    const autoApproved = this.autoApprove && isCommandAutoApproved(command)
+    if (autoApproved) {
+      logLine('chat', `auto-approved command: ${command.slice(0, 120)}`)
+    } else {
+      const allowed = await this.requestApproval(id, command, cwd)
+      if (!allowed) {
+        return { text: 'The user denied this command.', summary: 'denied', isError: true }
+      }
     }
     await this.gate?.wait()
     if (this.cancelRequested) {
@@ -1067,10 +1272,77 @@ export class IdeChatAgent {
     const root = this.activeRoot ?? this.roots[0]
     if (!root) throw new Error('Open a project folder before creating a plan.')
     const plan = await this.createPlan(goal, root)
-    const steps = plan.steps.map((step) => `- ${step.id}: ${step.title}`).join('\n')
+    const steps = plan.steps
+      .map(
+        (step) =>
+          `- ${step.label} (${step.id}): ${step.title}${
+            step.dependsOn.length ? ` — after ${step.dependsOn.join(', ')}` : ''
+          }`
+      )
+      .join('\n')
     return {
-      text: `Drafted plan "${plan.title}" (id ${plan.id}) with ${plan.steps.length} steps:\n${steps}\n\nThe plan is waiting for the user in the Runs dock. Show the steps as short bullets and tell the user to press Run plan there; do not execute it yourself.`,
-      summary: `${plan.steps.length} steps drafted`
+      text: `Drafted plan "${plan.title}" (id ${plan.id}) with ${plan.steps.length} numbered agents:\n${steps}\n\n${AUTO_APPROVE_NOTE(plan.autoApprove)}\n\nThe plan is waiting for the user in the Runs dock. Show the agents as short numbered bullets starting with their labels (#1, #2, ...), say what auto-approve covers, and tell the user to press Run plan there; do not execute it yourself.`,
+      summary: `${plan.steps.length} agents drafted`
+    }
+  }
+
+  private async toolOrchestrateBuild(input: Record<string, unknown>): Promise<ToolResult> {
+    if (!this.createPlan || !this.planAllowed) {
+      throw new Error('Plans can only be drafted from the host chat.')
+    }
+    const goal = typeof input.goal === 'string' ? input.goal.trim() : ''
+    if (goal.length < 12) throw new Error('Describe the goal in one or two sentences.')
+    const root = this.activeRoot ?? this.roots[0]
+    if (!root) throw new Error('Open a project folder before creating a plan.')
+    const generated = await generateDesignFromPlan(goal, () => undefined)
+    if (!generated.ok || !generated.doc) {
+      throw new Error(generated.error ?? 'Could not generate the design document.')
+    }
+    const saved = await this.saveGeneratedDesign(generated.doc)
+    const plan = await this.createPlan(goal, root)
+    const headings = generated.doc
+      .split('\n')
+      .filter((line) => /^##\s/.test(line))
+      .map((line) => line.replace(/^##\s+/, '').trim())
+    const steps = plan.steps
+      .map(
+        (step) =>
+          `- ${step.label} (${step.id}): ${step.title}${
+            step.dependsOn.length ? ` — after ${step.dependsOn.join(', ')}` : ''
+          }`
+      )
+      .join('\n')
+    return {
+      text: `Generated and saved the overlay design document (${saved.text.length} bytes; sections: ${headings.join('; ')}), then drafted plan "${plan.title}" (id ${plan.id}) with ${plan.steps.length} numbered agents:\n${steps}\n\n${AUTO_APPROVE_NOTE(plan.autoApprove)}\n\nIn your reply give a one-line outline of the design sections, list the agents as short numbered bullets starting with their labels (#1, #2, ...), say what auto-approve covers, and tell the user the plan is waiting in the Runs dock to press Run plan. Never run the plan yourself.`,
+      summary: `design + ${plan.steps.length} agents`
+    }
+  }
+
+  private async toolControlAgents(input: Record<string, unknown>): Promise<ToolResult> {
+    if (!this.controlAgents || !this.planAllowed) {
+      throw new Error('Agent controls are only available from the host orchestrator chat.')
+    }
+    const action = String(input.action ?? '')
+      .trim()
+      .toLowerCase()
+    if (!isAgentAction(action)) {
+      throw new Error(`Unknown control action "${action}". Use steer, pause, resume, cancel or status.`)
+    }
+    const agent = String(input.agent ?? '').trim()
+    if (!agent) throw new Error('Which agent? Pass a label like #3, a range like #2-4, or all.')
+    const message = String(input.message ?? '').trim()
+    if (action === 'steer' && !message) {
+      throw new Error('Steering needs a message with the new instruction for the agent.')
+    }
+    const outcome = await this.controlAgents({
+      action: action as AgentAction,
+      agent,
+      message
+    })
+    return {
+      text: outcome.text,
+      summary: outcome.isError ? 'failed' : action,
+      isError: outcome.isError
     }
   }
 
@@ -1088,6 +1360,33 @@ export class IdeChatAgent {
       text: `Saved the overlay design document (${content.length} bytes). Open Design in the overlay to view it; the user can undo this save from the chat.`,
       summary: `saved ${Math.round(content.length / 100) / 10} kB`
     }
+  }
+
+  private async toolGenerateDesignDoc(input: Record<string, unknown>): Promise<ToolResult> {
+    const prompt = String(input.prompt ?? '').replace(/\r\n/g, '\n').trim()
+    if (prompt.length < 8) throw new Error('Describe the project in 3-4 lines first.')
+    const result = await generateDesignFromPlan(prompt, () => undefined)
+    if (!result.ok || !result.doc) {
+      throw new Error(result.error ?? 'Could not generate the design document.')
+    }
+    const saved = await this.saveGeneratedDesign(result.doc)
+    const headings = result.doc
+      .split('\n')
+      .filter((line) => /^##\s/.test(line))
+      .map((line) => line.replace(/^##\s+/, '').trim())
+    return {
+      text: `Generated and saved the overlay design document (${saved.text.length} bytes) from the plan prompt. Sections: ${headings.join('; ')}. Tell the user to open Design in the overlay to review or edit it; the user can undo this save from the chat.`,
+      summary: `generated ${Math.round(saved.text.length / 100) / 10} kB`
+    }
+  }
+
+  private async saveGeneratedDesign(doc: string): Promise<{ path: string; text: string }> {
+    const file = designDocPath()
+    const previous = await readFile(file, 'utf8').catch(() => null)
+    await mkdir(dirname(file), { recursive: true })
+    this.pushBackup(file, previous)
+    await backupDesignDoc()
+    return saveDesignDoc(doc)
   }
 
   private requestApproval(id: string, command: string, cwd: string): Promise<boolean> {
@@ -1233,14 +1532,27 @@ function describeTool(name: string, input: Record<string, unknown>): string {
     }
     case 'create_plan':
       return `Plan ${truncate(typeof input.goal === 'string' ? input.goal : '', 60)}`
+    case 'orchestrate_build':
+      return `Design + plan ${truncate(typeof input.goal === 'string' ? input.goal : '', 60)}`
+    case 'control_agents': {
+      const action = typeof input.action === 'string' ? input.action : ''
+      const agent = typeof input.agent === 'string' ? input.agent : ''
+      return `Agents ${action} ${truncate(agent, 24)}`.trim()
+    }
     case 'save_design_doc':
       return 'Save overlay design doc'
+    case 'generate_design_doc':
+      return 'Generate design from plan'
     default:
       return name
   }
 }
 
 function friendlyChatError(error: unknown): string {
+  if (error instanceof FallbackError) {
+    const direct = error.direct ? friendlyChatError(error.direct) : NO_KEY
+    return `Claude failed: ${direct} OpenRouter fallback also failed: ${friendlyChatError(error.fallback)}`
+  }
   const message = messageOf(error)
   if (message === NO_KEY) return NO_KEY
   const status = (error as { status?: number }).status

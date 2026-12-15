@@ -11,6 +11,7 @@ import type {
   RunInfo
 } from '../../shared/types'
 import { planLayers, planProgress } from '../../shared/plan'
+import { DemoPanel } from './DemoPanel'
 import { MarkdownLite } from './MarkdownLite'
 
 interface Props {
@@ -20,6 +21,7 @@ interface Props {
   onToggleExpand: () => void
   onClose: () => void
   onActiveCount: (count: number) => void
+  focusRun?: { id: string; at: number } | null
 }
 
 type RunEntry =
@@ -48,6 +50,13 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path
 }
 
+function agentLabel(label: string | null | undefined): string {
+  if (!label) return ''
+  if (label.startsWith('#agent')) return label
+  if (label.startsWith('#')) return `#agent${label.slice(1)}`
+  return label
+}
+
 function upsertPlan(list: PlanInfo[], plan: PlanInfo): PlanInfo[] {
   const next = [plan, ...list.filter((item) => item.id !== plan.id)]
   return next.sort((a, b) => b.createdAt - a.createdAt)
@@ -59,7 +68,8 @@ export function RunsPanel({
   projects,
   onToggleExpand,
   onClose,
-  onActiveCount
+  onActiveCount,
+  focusRun
 }: Props): ReactElement {
   const [runs, setRuns] = useState<RunInfo[]>([])
   const [selected, setSelected] = useState<string | null>(null)
@@ -156,6 +166,16 @@ export function RunsPanel({
         }
         return [...list, { kind: 'approval', id: event.request.id, request: event.request }]
       })
+      return
+    }
+    if (event.type === 'steer') {
+      setRuns((previous) =>
+        previous.map((run) => (run.id === event.runId ? { ...run, lastSteer: event.text } : run))
+      )
+      append(event.runId, (list) => [
+        ...list,
+        { kind: 'note', id: nextEntryId++, text: `Steer note: ${event.text}` }
+      ])
       return
     }
     if (event.type === 'error') {
@@ -269,11 +289,17 @@ export function RunsPanel({
   const currentPlan = plans.find((plan) => plan.id === planId) ?? plans[0] ?? null
   const progress = currentPlan ? planProgress(currentPlan.steps) : { done: 0, total: 0 }
   const layers = currentPlan ? planLayers(currentPlan.steps) : []
+  const planLabel = (id: string): string =>
+    currentPlan?.steps.find((step) => step.id === id)?.label || id
 
   useEffect(() => {
     const scroll = scrollRef.current
     if (scroll) scroll.scrollTop = scroll.scrollHeight
   }, [currentEntries.length, current?.status, selected])
+
+  useEffect(() => {
+    if (focusRun) setSelected(focusRun.id)
+  }, [focusRun])
 
   const startRun = async (): Promise<void> => {
     const text = task.trim()
@@ -451,7 +477,10 @@ export function RunsPanel({
             title={`${run.title}\n${run.status}${run.branch ? ` · ${run.branch}` : ''}`}
           >
             <span className={`runs-dot ${run.status}`} />
-            <span className="runs-tab-title">{run.title}</span>
+            <span className="runs-tab-title">
+              {run.label ? `${run.label} ` : ''}
+              {run.title}
+            </span>
           </button>
         ))}
       </div>
@@ -551,6 +580,13 @@ export function RunsPanel({
             </div>
           </div>
           {currentPlan.error && <div className="runs-plan-warn">{currentPlan.error}</div>}
+          {currentPlan.autoApprove && (
+            <div className="runs-plan-auto">
+              Auto-approve on: only pytest, ruff, pylint, mypy, npm/pnpm/yarn
+              test/build/lint/typecheck, venv pip install and docker build run without asking;
+              every other command still asks.
+            </div>
+          )}
           {planStore?.error && (
             <div className="runs-plan-warn">
               PostgreSQL unavailable ({planStore.error}). Using file checkpoints.
@@ -575,12 +611,21 @@ export function RunsPanel({
                     >
                       <span className="plan-card-top">
                         <span className={`runs-dot ${step.status}`} />
-                        <span className="plan-card-id">{step.id}</span>
+                        <span className="plan-card-id" title={`Step ${step.id}`}>
+                          {step.label || step.id}
+                        </span>
                         <span className="plan-card-status">{step.status}</span>
                       </span>
                       <span className="plan-card-title">{step.title}</span>
+                      {step.owns.length > 0 && (
+                        <span className="plan-card-owns" title={step.owns.join(', ')}>
+                          owns {step.owns.join(', ')}
+                        </span>
+                      )}
                       {step.dependsOn.length > 0 && (
-                        <span className="plan-card-deps">after {step.dependsOn.join(', ')}</span>
+                        <span className="plan-card-deps">
+                          after {step.dependsOn.map(planLabel).join(', ')}
+                        </span>
                       )}
                     </button>
                   )
@@ -588,6 +633,12 @@ export function RunsPanel({
               </div>
             ))}
           </div>
+          <DemoPanel
+            root={currentPlan.root}
+            planId={currentPlan.id}
+            planStatus={currentPlan.status}
+            planMerged={currentPlan.merged}
+          />
         </div>
       )}
 
@@ -603,7 +654,7 @@ export function RunsPanel({
                 )}
                 {current.planId && (
                   <span className="runs-files" title="This run is a step of a plan">
-                    plan {current.stepId ?? ''}
+                    plan {agentLabel(current.label) || current.stepId || ''}
                   </span>
                 )}
                 {current.merged && (
@@ -670,6 +721,11 @@ export function RunsPanel({
             {current.worktree && (
               <div className="runs-path" title={current.worktree}>
                 {current.worktree}
+              </div>
+            )}
+            {current.lastSteer && (
+              <div className="runs-steer" title={current.lastSteer}>
+                Last steer: {current.lastSteer}
               </div>
             )}
             <div className="runs-scroll" ref={scrollRef}>

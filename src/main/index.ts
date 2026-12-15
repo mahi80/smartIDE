@@ -40,10 +40,13 @@ import type {
   WslStatus
 } from '../shared/types'
 import { AgentRunner } from './agent'
-import { cloneCloudRepo, listCloudRepos } from './cloud'
+import { controlAgents } from './agentControl'
+import { cloneCloudRepo, createGithubRepo, listCloudRepos } from './cloud'
 import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
-import { cancelDesignRevise, reviseDesignDocument } from './designChat'
+import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from './designChat'
+import { buildBuildSummary } from './designBriefCore'
+import { DemoRunner } from './demoRun'
 import { IdeChatAgent } from './ideChat'
 import { activateLicense, isLicenseBlocked, licenseStatus } from './license'
 import { PlanManager } from './plans'
@@ -64,7 +67,13 @@ import { logError, logLine, logsDir } from './log'
 import { listAnthropicModels } from './models'
 import { listClaudeCliModels } from './claudeCli'
 import { PhoneBridge } from './phone/bridge'
-import { ensureDesignDoc, ensurePrep, readDesignDoc, saveDesignDoc } from './prep'
+import {
+  backupDesignDoc,
+  ensureDesignDoc,
+  ensurePrep,
+  readDesignDoc,
+  saveDesignDoc
+} from './prep'
 import { scanProject } from './project'
 import { PythonKernel } from './python'
 import { listQoderModels } from './qoder'
@@ -109,6 +118,7 @@ let runner: AgentRunner | null = null
 let chat: IdeChatAgent | null = null
 let runManager: RunManager | null = null
 let planManager: PlanManager | null = null
+let demoManager: DemoRunner | null = null
 let stt: SttService | null = null
 let phone: PhoneBridge | null = null
 let collabHost: CollabHost | null = null
@@ -166,15 +176,32 @@ if (!gotLock) {
       (channel, ...args) => {
         sendIde(channel, ...args)
         showIde()
+      },
+      async () => {
+        const plans = planManager ? await planManager.list() : []
+        const runs = runManager ? runManager.list() : []
+        return buildBuildSummary(plans, runs)
       }
     )
-    chat = new IdeChatAgent(sendIde, async (goal, root) => {
-      if (!planManager) throw new Error('Plans are not ready yet.')
-      if (isLicenseBlocked()) {
-        throw new Error('The trial has ended. Enter a licence key before planning new work.')
+    chat = new IdeChatAgent(
+      sendIde,
+      async (goal, root) => {
+        if (!planManager) throw new Error('Plans are not ready yet.')
+        if (isLicenseBlocked()) {
+          throw new Error('The trial has ended. Enter a licence key before planning new work.')
+        }
+        return planManager.create(goal, root)
+      },
+      async (request) => {
+        if (!runManager || !planManager) {
+          return { text: 'Agents are not ready yet.', isError: true }
+        }
+        if (isLicenseBlocked()) {
+          return { text: 'The trial has ended. Enter a licence key to control agents.', isError: true }
+        }
+        return controlAgents(runManager, planManager, request)
       }
-      return planManager.create(goal, root)
-    })
+    )
     runManager = new RunManager((channel, ...args) => {
       sendIde(channel, ...args)
       sendRuns(channel, ...args)
@@ -185,7 +212,14 @@ if (!gotLock) {
         }
       }
     })
-    planManager = new PlanManager(sendIde, runManager)
+    planManager = new PlanManager((channel, ...args) => {
+      sendIde(channel, ...args)
+      sendRuns(channel, ...args)
+    }, runManager)
+    demoManager = new DemoRunner((channel, ...args) => {
+      sendIde(channel, ...args)
+      sendRuns(channel, ...args)
+    })
     registerIpc()
     registerShortcuts()
     initUpdater((next) => {
@@ -202,6 +236,7 @@ if (!gotLock) {
     disposeTerminals()
     chat?.cancel()
     runManager?.dispose()
+    demoManager?.dispose()
     void planManager?.dispose()
     phone?.stop()
     void collabHost?.stop()
@@ -671,6 +706,12 @@ function registerIpc(): void {
     runManager?.resume(String(id ?? ''))
   })
 
+  ipcMain.handle(IPC.runsSteer, (_event, id: unknown, text: unknown) => {
+    if (!runManager) throw new Error('Runs are not ready.')
+    if (collabGuest?.isActive) throw new Error('Background runs are host-only.')
+    return runManager.steer(String(id ?? ''), String(text ?? ''))
+  })
+
   ipcMain.handle(IPC.runsApprove, (_event, id: unknown, approvalId: unknown, allow: unknown) => {
     if (collabGuest?.isActive) return
     runManager?.approve(String(id ?? ''), String(approvalId ?? ''), Boolean(allow))
@@ -716,7 +757,11 @@ function registerIpc(): void {
     const blocked = blockedMessage()
     if (blocked) throw new Error(blocked)
     const record = (request ?? {}) as Record<string, unknown>
-    return planManager.create(String(record.goal ?? ''), String(record.root ?? ''))
+    return planManager.create(
+      String(record.goal ?? ''),
+      String(record.root ?? ''),
+      record.autoApprove !== false
+    )
   })
 
   ipcMain.handle(IPC.plansApprove, (_event, id: unknown) => {
@@ -752,6 +797,66 @@ function registerIpc(): void {
   ipcMain.handle(IPC.plansRemove, (_event, id: unknown) => {
     if (collabGuest?.isActive) throw new Error('Planning is host-only.')
     return planManager?.remove(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.demoDetect, async (_event, root: unknown) => {
+    if (!demoManager) return null
+    return demoManager.detect(String(root ?? ''))
+  })
+
+  ipcMain.handle(IPC.demoStatus, () => {
+    return (
+      demoManager?.status() ?? {
+        state: 'idle',
+        target: 'local',
+        kind: null,
+        root: '',
+        command: null,
+        label: null,
+        port: null,
+        url: null,
+        error: null,
+        pid: null,
+        lines: []
+      }
+    )
+  })
+
+  ipcMain.handle(IPC.demoStart, async (_event, request: unknown) => {
+    if (!demoManager) throw new Error('The demo runner is not ready.')
+    if (collabGuest?.isActive) throw new Error('The demo runner is host-only.')
+    const record = (request ?? {}) as Record<string, unknown>
+    const target = record.target === 'wsl' ? 'wsl' : 'local'
+    const planId = String(record.planId ?? '').trim() || null
+    let root = String(record.root ?? '').trim()
+    if (planId) {
+      const plan = (await planManager?.list())?.find((candidate) => candidate.id === planId)
+      if (!plan) throw new Error('Plan not found.')
+      if (plan.status !== 'done' || !plan.merged) {
+        throw new Error('Merge the plan into the main branch before running the demo.')
+      }
+      root = plan.root
+    }
+    if (!root) throw new Error('Choose a project folder first.')
+    return demoManager.start({ root, target, planId })
+  })
+
+  ipcMain.handle(IPC.demoStop, () => {
+    return demoManager?.stop() ?? null
+  })
+
+  ipcMain.handle(IPC.demoExport, async (_event, root: unknown) => {
+    if (!demoManager) throw new Error('The demo runner is not ready.')
+    if (collabGuest?.isActive) throw new Error('Saving a demo bundle is host-only.')
+    return demoManager.exportBundle(String(root ?? ''))
+  })
+
+  ipcMain.handle(IPC.demoOpen, async (_event, url: unknown) => {
+    const value = String(url ?? '')
+    if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(value)) {
+      throw new Error('Only local demo links can be opened.')
+    }
+    await shell.openExternal(value)
   })
 
   ipcMain.handle(IPC.phoneStatus, () => {
@@ -1133,6 +1238,14 @@ function registerIpc(): void {
     )
   })
 
+  ipcMain.handle(IPC.designPlan, async (_event, prompt: unknown) => {
+    const result = await generateDesignFromPlan(String(prompt ?? ''), (delta) =>
+      sendOverlay(IPC.designReviseDelta, delta)
+    )
+    if (result.ok) await backupDesignDoc()
+    return result
+  })
+
   ipcMain.handle(IPC.designReviseCancel, () => {
     cancelDesignRevise()
   })
@@ -1388,6 +1501,10 @@ function registerIpc(): void {
       }
       return cloneCloudRepo(provider as CloudProvider, String(repoUrl ?? ''), String(parentDir ?? ''))
     }
+  )
+
+  ipcMain.handle(IPC.cloudCreateRepo, (_event, name: unknown, isPrivate: unknown) =>
+    createGithubRepo(String(name ?? ''), Boolean(isPrivate))
   )
 
   ipcMain.handle(IPC.cloudPickDir, async (): Promise<string | null> => {

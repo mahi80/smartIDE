@@ -10,6 +10,7 @@ import type {
   PullRequestResult
 } from '../shared/types'
 import { gitBinary } from './binaries'
+import { githubCreateRepoPayload } from './cloudCore'
 import { logError } from './log'
 import { gitAuthEnvFor } from './gitRemote'
 import { resolveGithubToken, resolveGitlabToken } from './settings'
@@ -78,6 +79,60 @@ async function gitlabFailure(response: Response): Promise<Error> {
   return new Error(`GitLab API error ${response.status}${detail ? `: ${detail}` : ''}`)
 }
 
+interface GithubRepo {
+  id: number
+  name: string
+  full_name: string
+  clone_url: string
+  private: boolean
+  description: string | null
+  default_branch: string
+}
+
+function mapGithubRepo(repo: GithubRepo): CloudRepo {
+  return {
+    id: String(repo.id),
+    name: repo.name,
+    fullName: repo.full_name,
+    url: repo.clone_url,
+    private: Boolean(repo.private),
+    description: repo.description ?? '',
+    defaultBranch: repo.default_branch || 'main'
+  }
+}
+
+export async function createGithubRepo(rawName: string, isPrivate: boolean): Promise<CloudRepo> {
+  const token = tokenFor('github')
+  if (!token) throw new Error(tokenHint('github'))
+  const payload = githubCreateRepoPayload(rawName, isPrivate)
+  const response = await fetch(`${API}/user/repos`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'User-Agent': 'SmartIDE'
+    },
+    body: JSON.stringify(payload)
+  })
+  if (!response.ok) {
+    if (response.status === 422) {
+      const detail = await apiMessage(response)
+      if (/already exists/i.test(detail)) {
+        throw new Error(
+          `${payload.name} already exists on GitHub. Pick another name or clone it from the list.`
+        )
+      }
+      throw new Error(
+        `GitHub could not create the repository${detail ? `: ${detail}` : ''}`
+      )
+    }
+    throw await githubFailure(response)
+  }
+  const repo = (await response.json()) as GithubRepo
+  return mapGithubRepo(repo)
+}
+
 export async function listCloudRepos(
   provider: CloudProvider,
   search: string
@@ -98,24 +153,8 @@ export async function listCloudRepos(
       }
     )
     if (!response.ok) throw await githubFailure(response)
-    const data = (await response.json()) as Array<{
-      id: number
-      name: string
-      full_name: string
-      clone_url: string
-      private: boolean
-      description: string | null
-      default_branch: string
-    }>
-    repos = data.map((repo) => ({
-      id: String(repo.id),
-      name: repo.name,
-      fullName: repo.full_name,
-      url: repo.clone_url,
-      private: Boolean(repo.private),
-      description: repo.description ?? '',
-      defaultBranch: repo.default_branch || 'main'
-    }))
+    const data = (await response.json()) as GithubRepo[]
+    repos = data.map(mapGithubRepo)
   } else {
     const response = await fetch(
       `${GITLAB_API}/projects?membership=true&simple=true&per_page=100&order_by=last_activity_at`,

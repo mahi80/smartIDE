@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { ChatApprovalRequest, RunEvent, RunInfo } from '../../shared/types'
+import type { ChatApprovalRequest, PlanEvent, PlanInfo, RunEvent, RunInfo } from '../../shared/types'
+import { DemoPanel } from './DemoPanel'
 
 const ACTIVE = new Set<RunInfo['status']>(['queued', 'running', 'waiting', 'paused'])
 
@@ -20,8 +21,16 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function agentLabel(label: string | null | undefined): string {
+  if (!label) return ''
+  if (label.startsWith('#agent')) return label
+  if (label.startsWith('#')) return `#agent${label.slice(1)}`
+  return label
+}
+
 export function RunsMonitor(): ReactElement {
   const [runs, setRuns] = useState<RunInfo[]>([])
+  const [plans, setPlans] = useState<PlanInfo[]>([])
   const [tail, setTail] = useState<Record<string, string[]>>({})
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<Set<string>>(new Set())
@@ -68,6 +77,13 @@ export function RunsMonitor(): ReactElement {
         push(event.runId, event.text)
         return
       }
+      if (event.type === 'steer') {
+        setRuns((previous) =>
+          previous.map((run) => (run.id === event.runId ? { ...run, lastSteer: event.text } : run))
+        )
+        push(event.runId, `Steer: ${event.text}`)
+        return
+      }
       if (event.type === 'error') {
         push(event.runId, `Error: ${event.message}`)
         return
@@ -77,9 +93,28 @@ export function RunsMonitor(): ReactElement {
       }
     })
 
+    void window.smartide.plans
+      .list()
+      .then((list) => {
+        if (alive) setPlans(list)
+      })
+      .catch(() => undefined)
+    const offPlans = window.smartide.plans.onEvent((event: PlanEvent) => {
+      if (event.type === 'removed') {
+        setPlans((previous) => previous.filter((plan) => plan.id !== event.planId))
+        return
+      }
+      const plan = event.plan
+      setPlans((previous) => [
+        plan,
+        ...previous.filter((candidate) => candidate.id !== plan.id)
+      ])
+    })
+
     return () => {
       alive = false
       off()
+      offPlans()
     }
   }, [])
 
@@ -125,6 +160,10 @@ export function RunsMonitor(): ReactElement {
     .filter((run) => !ACTIVE.has(run.status))
     .sort((a, b) => (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt))
     .slice(0, 4)
+  const demoPlan =
+    [...plans]
+      .filter((plan) => plan.status === 'done')
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
 
   return (
     <div className="monitor">
@@ -143,6 +182,18 @@ export function RunsMonitor(): ReactElement {
       <div className="monitor-note">
         ponytail mode: least code that works; agents report what they skipped
       </div>
+
+      {demoPlan && (
+        <div className="monitor-demo">
+          <DemoPanel
+            root={demoPlan.root}
+            planId={demoPlan.id}
+            planStatus={demoPlan.status}
+            planMerged={demoPlan.merged}
+            compact
+          />
+        </div>
+      )}
 
       <div className="monitor-body">
         {active.length === 0 && (
@@ -164,9 +215,18 @@ export function RunsMonitor(): ReactElement {
                 <span className="monitor-state">{stateLabel(run)}</span>
               </div>
               <div className="monitor-meta">
-                {run.stepId ? `${run.stepId} · ` : ''}
+                {(agentLabel(run.label) || run.stepId) && (
+                  <span className="monitor-agent">
+                    {agentLabel(run.label) || run.stepId} ·{' '}
+                  </span>
+                )}
                 {run.branch ?? run.root}
               </div>
+              {run.lastSteer && (
+                <div className="monitor-steer" title={run.lastSteer}>
+                  Steer: {run.lastSteer}
+                </div>
+              )}
               {(tail[run.id] ?? []).map((line, index) => (
                 <div key={index} className="monitor-line" title={line}>
                   {line}
@@ -248,6 +308,16 @@ export function RunsMonitor(): ReactElement {
                   <span className="monitor-card-title">{run.title}</span>
                   <span className="monitor-state">{run.status}</span>
                 </div>
+                {(agentLabel(run.label) || run.stepId) && (
+                  <div className="monitor-meta">
+                    {agentLabel(run.label) || run.stepId} · {run.branch ?? run.root}
+                  </div>
+                )}
+                {run.lastSteer && (
+                  <div className="monitor-steer" title={run.lastSteer}>
+                    Steer: {run.lastSteer}
+                  </div>
+                )}
                 {run.error && <div className="monitor-line error">{run.error}</div>}
               </article>
             ))}

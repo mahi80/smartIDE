@@ -1,9 +1,14 @@
 import type { PlanStatus, PlanStepInfo } from './types'
 
+export const MAX_PLAN_AGENTS = 10
+
 export interface PlanDraftStep {
   id: string
+  label: string
   title: string
   task: string
+  designRef: string
+  owns: string[]
   dependsOn: string[]
 }
 
@@ -18,6 +23,31 @@ function cleanText(value: unknown, cap: number): string {
 
 function cleanTask(value: unknown): string {
   return typeof value === 'string' ? value.trim().slice(0, 4000) : ''
+}
+
+export function stepLabel(index: number): string {
+  return `#${index + 1}`
+}
+
+function normalizeLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const match = raw.trim().match(/^#?\s*(?:agent)?\s*(\d{1,2})$/i)
+  if (!match) return null
+  const n = Number(match[1])
+  if (!Number.isInteger(n) || n < 1 || n > MAX_PLAN_AGENTS) return null
+  return `#${n}`
+}
+
+function parseOwns(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const owns: string[] = []
+  for (const item of value) {
+    const clean = cleanText(item, 120).replace(/^["'`]+|["'`]+$/g, '').trim()
+    if (!clean || owns.includes(clean)) continue
+    owns.push(clean)
+    if (owns.length >= 12) break
+  }
+  return owns
 }
 
 function extractJson(text: string): unknown {
@@ -35,6 +65,18 @@ function extractJson(text: string): unknown {
   }
 }
 
+function nextFreeLabel(used: Set<string>, start: number): string {
+  for (let n = start + 1; n <= MAX_PLAN_AGENTS; n += 1) {
+    const label = `#${n}`
+    if (!used.has(label)) return label
+  }
+  for (let n = 1; n <= MAX_PLAN_AGENTS; n += 1) {
+    const label = `#${n}`
+    if (!used.has(label)) return label
+  }
+  return `#${used.size + 1}`
+}
+
 export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
   const raw = extractJson(text) as { title?: unknown; steps?: unknown }
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.steps)) {
@@ -42,6 +84,7 @@ export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
   }
   const steps: PlanDraftStep[] = []
   const seen = new Set<string>()
+  const labels = new Set<string>()
   for (const item of raw.steps) {
     if (!item || typeof item !== 'object') continue
     const step = item as Record<string, unknown>
@@ -62,8 +105,19 @@ export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
       if (!clean || clean === id || !seen.has(clean)) continue
       if (!dependsOn.includes(clean)) dependsOn.push(clean)
     }
+    let label = normalizeLabel(step.label ?? step.agent)
+    if (!label || labels.has(label)) label = nextFreeLabel(labels, steps.length)
     seen.add(id)
-    steps.push({ id, title, task, dependsOn })
+    labels.add(label)
+    steps.push({
+      id,
+      label,
+      title,
+      task,
+      designRef: cleanText(step.designRef ?? step.design_ref ?? step.section, 160),
+      owns: parseOwns(step.owns ?? step.files ?? step.ownership),
+      dependsOn
+    })
   }
   if (steps.length < 2) {
     throw new Error('The planner produced fewer than two usable steps.')
@@ -107,4 +161,115 @@ export function derivePlanStatus(steps: PlanStepInfo[], started: boolean): PlanS
 
 export function planProgress(steps: PlanStepInfo[]): { done: number; total: number } {
   return { done: steps.filter((step) => step.status === 'done').length, total: steps.length }
+}
+
+const TEMPLATE_HEADINGS = [
+  'plan prompt',
+  'rag (retrieval',
+  'langgraph orchestration',
+  'security guardrails',
+  'evaluation (deepeval',
+  'azure container apps',
+  'ci/cd',
+  'performance testing',
+  'sonarqube',
+  'key decisions and rationale'
+]
+
+export function looksLikeTemplateDesignDoc(text: string): boolean {
+  const headings = String(text ?? '')
+    .split(/\r?\n/)
+    .filter((line) => /^#{1,3}\s/.test(line))
+    .map((line) => line.toLowerCase())
+  if (!headings.length) return false
+  const hits = TEMPLATE_HEADINGS.filter((marker) =>
+    headings.some((heading) => heading.includes(marker))
+  ).length
+  return hits >= 5
+}
+
+export function trimDesignDoc(text: string, cap = 20_000): string {
+  const clean = String(text ?? '').trim()
+  if (clean.length <= cap) return clean
+  const cut = clean.slice(0, cap)
+  const newline = cut.lastIndexOf('\n')
+  const body = newline > cap * 0.6 ? cut.slice(0, newline) : cut
+  return `${body.trimEnd()}\n…(design document truncated at ${cap} characters)`
+}
+
+interface DocSection {
+  heading: string
+  body: string
+}
+
+function docSections(doc: string): DocSection[] {
+  const sections: DocSection[] = []
+  let current: DocSection | null = null
+  for (const line of String(doc ?? '').split(/\r?\n/)) {
+    const match = line.match(/^#{2,3}\s+(.+?)\s*$/)
+    if (match) {
+      if (current) sections.push(current)
+      current = { heading: match[1].trim(), body: '' }
+      continue
+    }
+    if (current) current.body += `${line}\n`
+  }
+  if (current) sections.push(current)
+  return sections
+}
+
+const SECTION_HINTS: Array<[RegExp, string]> = [
+  [/rag|retriev|embed|chunk|vector|rerank|ingest/i, 'rag'],
+  [/langgraph|router|routing|orchestrat|graph/i, 'langgraph'],
+  [/mcp|tool server|tool policy/i, 'mcp'],
+  [/auth|guardrail|security|pii|prompt injection|secrets/i, 'security'],
+  [/eval|deepeval|golden/i, 'evaluation'],
+  [/observab|trace|telemetry|metric|monitor/i, 'observability'],
+  [/container app|azure|deploy|hosting|docker|compose/i, 'container apps'],
+  [/ci\/cd|pipeline|github actions|github workflow/i, 'ci/cd'],
+  [/performance|load test|latency|throughput|locust|\bk6\b/i, 'performance'],
+  [/sonar|coverage|ruff|pylint|mypy|quality gate/i, 'sonarqube'],
+  [/frontend|front-end|\bui\b|react|next\.js|screen|workspace/i, 'frontend'],
+  [/api|data model|schema|database|postgres/i, 'api']
+]
+
+export function designSectionExcerpt(
+  doc: string,
+  designRef: string,
+  hint = '',
+  cap = 4_000
+): string {
+  const sections = docSections(doc)
+  if (!sections.length) return ''
+  const ref = String(designRef ?? '').trim().toLowerCase()
+  let chosen: DocSection | undefined
+  if (ref) {
+    chosen = sections.find((section) => {
+      const heading = section.heading.toLowerCase()
+      return heading.includes(ref) || ref.includes(heading)
+    })
+  }
+  if (!chosen && hint) {
+    const text = hint.toLowerCase()
+    const refs = SECTION_HINTS.filter(([pattern]) => pattern.test(text))
+    let bestScore = 0
+    for (const section of sections) {
+      const heading = section.heading.toLowerCase()
+      let score = 0
+      if (refs.some(([pattern]) => pattern.test(heading))) score += 2
+      const words = heading
+        .replace(/[^a-z0-9/ ]/g, ' ')
+        .split(/\s+/)
+        .filter((word) => word.length >= 5)
+      if (words.some((word) => text.includes(word))) score += 3
+      if (score > bestScore) {
+        bestScore = score
+        chosen = section
+      }
+    }
+  }
+  if (!chosen) return ''
+  const text = `## ${chosen.heading}\n${chosen.body.trim()}`.trim()
+  if (text.length <= cap) return text
+  return `${text.slice(0, cap).trimEnd()}\n…(section truncated)`
 }

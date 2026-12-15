@@ -21,6 +21,7 @@ export const IPC = {
   designRead: 'design:read',
   designSave: 'design:save',
   designRevise: 'design:revise',
+  designPlan: 'design:plan',
   designReviseCancel: 'design:revise-cancel',
   designReviseDelta: 'design:revise-delta',
   appVersion: 'app:version',
@@ -59,6 +60,7 @@ export const IPC = {
   logsOpen: 'logs:open',
   cloudRepos: 'cloud:repos',
   cloudClone: 'cloud:clone',
+  cloudCreateRepo: 'cloud:create-repo',
   cloudPickDir: 'cloud:pick-dir',
   cloudDefaultDir: 'cloud:default-dir',
   cloudOpenUrl: 'cloud:open-url',
@@ -120,6 +122,7 @@ export const IPC = {
   runsCancel: 'runs:cancel',
   runsPause: 'runs:pause',
   runsResume: 'runs:resume',
+  runsSteer: 'runs:steer',
   runsApprove: 'runs:approve',
   runsDiff: 'runs:diff',
   runsMerge: 'runs:merge',
@@ -134,5 +137,12 @@ export const IPC = {
   plansCancel: 'plans:cancel',
   plansMerge: 'plans:merge',
   plansRemove: 'plans:remove',
-  plansEvent: 'plans:event'
+  plansEvent: 'plans:event',
+  demoDetect: 'demo:detect',
+  demoStart: 'demo:start',
+  demoStop: 'demo:stop',
+  demoStatus: 'demo:status',
+  demoExport: 'demo:export',
+  demoOpen: 'demo:open',
+  demoEvent: 'demo:event'
 } as const

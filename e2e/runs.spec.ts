@@ -156,7 +156,7 @@ test.describe('background runs', () => {
     await expect(panel.locator('.runs-plan-name')).toHaveText('Add greeting and farewell', { timeout: 30_000 })
     await expect(panel.locator('.runs-plan .runs-status')).toHaveText('draft')
     await expect(panel.locator('.plan-card-title')).toHaveText(['Add greeting', 'Add farewell'])
-    await expect(panel.locator('.plan-card-deps')).toHaveText('after greet')
+    await expect(panel.locator('.plan-card-deps')).toHaveText('after #1')
     await expect(panel.locator('.plan-layer')).toHaveCount(2)
 
     await panel.getByRole('button', { name: 'Run plan' }).click()

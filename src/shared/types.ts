@@ -350,6 +350,8 @@ export interface RunInfo {
   baseSha: string | null
   planId: string | null
   stepId: string | null
+  label: string | null
+  lastSteer: string | null
   pendingApproval: ChatApprovalRequest | null
   merged: boolean
 }
@@ -362,6 +364,9 @@ export interface RunCreateRequest {
   merge?: string[]
   planId?: string
   stepId?: string
+  label?: string
+  autoApprove?: boolean
+  maxIterations?: number
   directive?: string
   worktree?: string
   branch?: string
@@ -380,6 +385,7 @@ export type RunEvent =
   | { type: 'delta'; runId: string; text: string }
   | { type: 'tool'; runId: string; event: ChatToolEvent }
   | { type: 'approval'; runId: string; request: ChatApprovalRequest }
+  | { type: 'steer'; runId: string; text: string }
   | { type: 'note'; runId: string; text: string }
   | { type: 'error'; runId: string; message: string }
   | { type: 'done'; run: RunInfo }
@@ -397,8 +403,11 @@ export type PlanStepStatus =
 
 export interface PlanStepInfo {
   id: string
+  label: string
   title: string
   task: string
+  designRef: string
+  owns: string[]
   dependsOn: string[]
   status: PlanStepStatus
   runId: string | null
@@ -418,6 +427,7 @@ export interface PlanInfo {
   updatedAt: number
   revision: number
   checkpoint: 'postgres' | 'file'
+  autoApprove: boolean
   error: string | null
   merged: boolean
 }
@@ -425,6 +435,7 @@ export interface PlanInfo {
 export interface PlanCreateRequest {
   goal: string
   root: string
+  autoApprove?: boolean
 }
 
 export interface PlanStoreStatus {
@@ -480,6 +491,44 @@ export interface CollabZipProgress {
   total: number
 }
 
+export type DemoKind = 'compose' | 'docker' | 'node' | 'python'
+
+export interface DemoRecipe {
+  kind: DemoKind
+  command: string
+  label: string
+  port: number | null
+  url: string | null
+}
+
+export type DemoTarget = 'local' | 'wsl'
+
+export type DemoState = 'idle' | 'starting' | 'running' | 'stopped' | 'error'
+
+export interface DemoStatus {
+  state: DemoState
+  target: DemoTarget
+  kind: DemoKind | null
+  root: string
+  command: string | null
+  label: string | null
+  port: number | null
+  url: string | null
+  error: string | null
+  pid: number | null
+  lines: string[]
+}
+
+export interface DemoStartRequest {
+  root: string
+  target: DemoTarget
+  planId?: string | null
+}
+
+export type DemoEvent =
+  | { type: 'status'; status: DemoStatus }
+  | { type: 'output'; line: string }
+
 export interface SmartIdeApi {
   capture(mode: Mode): Promise<unknown>
   prompt(text: string, mode: Mode): Promise<unknown>
@@ -493,6 +542,7 @@ export interface SmartIdeApi {
   designDoc(): Promise<DesignDoc>
   designSave(text: string): Promise<DesignDoc>
   designRevise(request: DesignReviseRequest): Promise<DesignReviseResult>
+  designPlan(prompt: string): Promise<DesignReviseResult>
   designReviseCancel(): Promise<unknown>
   onDesignReviseDelta(callback: (delta: string) => void): () => void
   toggleMaximize(): Promise<boolean>
@@ -541,6 +591,7 @@ export interface SmartIdeApi {
   cloud: {
     listRepos(provider: CloudProvider, search: string): Promise<CloudRepo[]>
     cloneRepo(provider: CloudProvider, repoUrl: string, parentDir: string): Promise<CloudCloneResult>
+    createRepo(name: string, isPrivate: boolean): Promise<CloudRepo>
     pickDirectory(): Promise<string | null>
     defaultDirectory(): Promise<string>
     openUrl(url: string): Promise<unknown>
@@ -601,6 +652,7 @@ export interface SmartIdeApi {
     cancel(id: string): Promise<unknown>
     pause(id: string): Promise<unknown>
     resume(id: string): Promise<unknown>
+    steer(id: string, text: string): Promise<RunInfo>
     approve(id: string, approvalId: string, allow: boolean): Promise<unknown>
     diff(id: string): Promise<RunDiff>
     merge(id: string): Promise<RunInfo>
@@ -618,6 +670,15 @@ export interface SmartIdeApi {
     merge(id: string): Promise<PlanInfo>
     remove(id: string): Promise<unknown>
     onEvent(cb: (event: PlanEvent) => void): () => void
+  }
+  demo: {
+    detect(root: string): Promise<DemoRecipe | null>
+    start(request: DemoStartRequest): Promise<DemoStatus>
+    stop(): Promise<DemoStatus>
+    status(): Promise<DemoStatus>
+    exportBundle(root: string): Promise<SavedFile | null>
+    openUrl(url: string): Promise<unknown>
+    onEvent(cb: (event: DemoEvent) => void): () => void
   }
   collab: {
     status(): Promise<CollabState>

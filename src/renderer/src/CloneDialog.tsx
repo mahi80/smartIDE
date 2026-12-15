@@ -19,6 +19,11 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
   const [baseDir, setBaseDir] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [newOpen, setNewOpen] = useState(false)
+  const [newName, setNewName] = useState('')
+  const [newPrivate, setNewPrivate] = useState(true)
+  const [creating, setCreating] = useState(false)
+  const locked = busy || creating
 
   const hasToken =
     provider === 'github'
@@ -46,11 +51,11 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !busy) onClose()
+      if (event.key === 'Escape' && !busy && !creating) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [busy, onClose])
+  }, [busy, creating, onClose])
 
   const loadRepos = useCallback(
     async (target: CloudProvider): Promise<void> => {
@@ -88,8 +93,9 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
     }
   }
 
-  const clone = async (): Promise<void> => {
-    if (!url.trim()) {
+  const clone = async (targetUrl?: string): Promise<void> => {
+    const repoUrl = (targetUrl ?? url).trim()
+    if (!repoUrl) {
       setError('Pick a repository or paste a URL.')
       return
     }
@@ -100,7 +106,7 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
     setBusy(true)
     setError(null)
     try {
-      const result = await window.smartide.cloud.cloneRepo(provider, url.trim(), baseDir.trim())
+      const result = await window.smartide.cloud.cloneRepo(provider, repoUrl, baseDir.trim())
       if (!result.ok || !result.path) {
         throw new Error(result.error ?? 'Clone failed.')
       }
@@ -110,6 +116,30 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
     } finally {
       setBusy(false)
     }
+  }
+
+  const createRepo = async (): Promise<void> => {
+    if (!newName.trim()) {
+      setError('Enter a name for the new repository.')
+      return
+    }
+    setCreating(true)
+    setError(null)
+    let repo: CloudRepo
+    try {
+      repo = await window.smartide.cloud.createRepo(newName.trim(), newPrivate)
+    } catch (createError) {
+      setCreating(false)
+      setError(cleanError(createError))
+      return
+    }
+    setRepos((previous) => [repo, ...previous.filter((item) => item.id !== repo.id)])
+    setFilter('')
+    setUrl(repo.url)
+    setNewOpen(false)
+    setNewName('')
+    setCreating(false)
+    await clone(repo.url)
   }
 
   const needle = filter.trim().toLowerCase()
@@ -122,11 +152,11 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
     : repos
 
   return (
-    <div className="scrim" onMouseDown={() => (busy ? undefined : onClose())}>
+    <div className="scrim" onMouseDown={() => (locked ? undefined : onClose())}>
       <div className="sheet ide-sheet" onMouseDown={(event) => event.stopPropagation()}>
         <div className="sheet-head">
           <h2>Clone a repository</h2>
-          <button className="ghost" onClick={onClose} disabled={busy}>
+          <button className="ghost" onClick={onClose} disabled={locked}>
             Close
           </button>
         </div>
@@ -137,7 +167,7 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
             className={provider === 'github' ? 'seg on' : 'seg'}
             aria-pressed={provider === 'github'}
             onClick={() => setProvider('github')}
-            disabled={busy}
+            disabled={locked}
           >
             GitHub
           </button>
@@ -146,7 +176,7 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
             className={provider === 'gitlab' ? 'seg on' : 'seg'}
             aria-pressed={provider === 'gitlab'}
             onClick={() => setProvider('gitlab')}
-            disabled={busy}
+            disabled={locked}
           >
             GitLab
           </button>
@@ -168,6 +198,7 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
                 onChange={(event) => setFilter(event.target.value)}
                 placeholder="Filter by name"
                 spellCheck={false}
+                disabled={locked}
               />
             </label>
             <div className="repo-list">
@@ -182,7 +213,7 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
                   type="button"
                   className={url === repo.url ? 'repo-row on' : 'repo-row'}
                   onClick={() => setUrl(repo.url)}
-                  disabled={busy}
+                  disabled={locked}
                 >
                   <span className="repo-name">
                     {repo.fullName}
@@ -196,12 +227,63 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
               <button
                 className="ghost"
                 onClick={() => void loadRepos(provider)}
-                disabled={busy || loadingRepos}
+                disabled={locked || loadingRepos}
               >
                 {loadingRepos ? 'Loading…' : 'Refresh list'}
               </button>
+              {provider === 'github' && (
+                <button
+                  className="ghost"
+                  onClick={() => {
+                    setNewOpen((value) => !value)
+                    setError(null)
+                  }}
+                  disabled={locked}
+                >
+                  {newOpen ? 'Close new repo' : 'New repository'}
+                </button>
+              )}
               <span className="hint">{repos.length} repositories</span>
             </div>
+            {newOpen && provider === 'github' && (
+              <div className="repo-create">
+                <label className="field">
+                  <span>New repository name</span>
+                  <input
+                    value={newName}
+                    onChange={(event) => setNewName(event.target.value)}
+                    placeholder={baseDir ? 'agentic-underwriting-demo' : 'new-repo-name'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-label="New repository name"
+                    disabled={locked}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !locked && newName.trim()) {
+                        event.preventDefault()
+                        void createRepo()
+                      }
+                    }}
+                  />
+                </label>
+                <label className="repo-create-private">
+                  <input
+                    type="checkbox"
+                    checked={newPrivate}
+                    onChange={(event) => setNewPrivate(event.target.checked)}
+                    disabled={locked}
+                  />
+                  <span>Private</span>
+                </label>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void createRepo()}
+                  disabled={locked || !newName.trim()}
+                >
+                  {creating ? 'Creating…' : 'Create & clone'}
+                </button>
+              </div>
+            )}
           </>
         )}
 
@@ -215,6 +297,7 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
             }
             autoComplete="off"
             spellCheck={false}
+            disabled={locked}
           />
         </label>
 
@@ -222,7 +305,7 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
           <span>Clone into</span>
           <div className="path-row">
             <input value={baseDir} readOnly placeholder="Choose a folder" />
-            <button type="button" className="ghost" onClick={() => void chooseDir()} disabled={busy}>
+            <button type="button" className="ghost" onClick={() => void chooseDir()} disabled={locked}>
               Choose…
             </button>
           </div>
@@ -232,8 +315,8 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
 
         <div className="sheet-foot">
           <span className="hint">Uses the git installed on this PC.</span>
-          <button className="primary" onClick={() => void clone()} disabled={busy}>
-            {busy ? 'Cloning…' : 'Clone'}
+          <button className="primary" onClick={() => void clone()} disabled={locked}>
+            {busy ? 'Cloning…' : creating ? 'Creating…' : 'Clone'}
           </button>
         </div>
       </div>
