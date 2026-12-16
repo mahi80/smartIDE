@@ -272,8 +272,8 @@ test.describe('Git panel', () => {
       // extra http header config at all.
       expect(existsSync(log)).toBe(true)
       const recorded = readFileSync(log, 'utf8')
-      expect(recorded).toMatch(/^ARGS push\b/m)
-      expect(recorded).toMatch(/^ARGS pull\b/m)
+      expect(recorded).toMatch(/^ARGS -c core\.safecrlf=false push\b/m)
+      expect(recorded).toMatch(/^ARGS -c core\.safecrlf=false pull\b/m)
       expect(recorded).not.toContain('GIT_CONFIG_COUNT')
       expect(recorded).not.toContain('extraheader')
       expect(recorded).not.toContain('Authorization')
