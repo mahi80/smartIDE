@@ -46,14 +46,14 @@ Use Antigravity for long unattended runs; keep SmartIDE for the changes you want
 2. The app installs only for your Windows user. If Git, Python, Docker Desktop or Cloudflare Tunnel (`cloudflared`) is missing, setup asks whether to install it: Git and Docker show the normal Windows administrator (UAC) prompt, Python installs for your user without admin rights, and cloudflared is a small per-user install. Decline any of them to install it yourself later.
 3. Launch **SmartIDE** from the Start menu.
 
-> The build is not code-signed, so SmartScreen may show "Windows protected your PC" the first time. Choose **More info → Run anyway**.
+> Release installers are code-signed when the `WIN_CSC_LINK` signing secret is configured, so SmartScreen shows the verified publisher instead of a warning. Local builds without signing secrets are unsigned: if SmartScreen shows "Windows protected your PC", choose **More info → Run anyway**.
 
 ## Install on macOS (DMG)
 
 Download the DMG from the [latest release](https://github.com/mahi80/smartide-downloads/releases/latest): `SmartIDE-<version>-arm64.dmg` for Apple Silicon or `SmartIDE-<version>-x64.dmg` for Intel Macs.
 
 1. Open the DMG and drag **SmartIDE** into Applications.
-2. The build is ad-hoc signed but not notarized. If macOS blocks the first launch, either Control-click the app and choose **Open**, or clear the quarantine flag once:
+2. Release DMGs are Developer ID signed and notarized when the macOS signing and notarization secrets are configured. Local builds without those secrets are ad-hoc signed and not notarized; if macOS blocks the first launch, either Control-click the app and choose **Open**, or clear the quarantine flag once:
 
    ```bash
    xattr -cr /Applications/SmartIDE.app
@@ -65,7 +65,7 @@ Download the DMG from the [latest release](https://github.com/mahi80/smartide-do
 macOS notes:
 
 - The terminal uses your login shell (`$SHELL`, zsh by default) and inherits the PATH from your shell profile, so Homebrew, nvm and the Qoder CLI resolve as they do in Terminal.
-- Keys and tokens are stored in the macOS Keychain. Because the build is unsigned, macOS may ask for Keychain access again after an app update.
+- Keys and tokens are stored in the macOS Keychain. Signed builds keep Keychain access across updates; ad-hoc builds may ask again after an update.
 - Local Whisper speech-to-text is bundled for Apple Silicon. On Intel Macs, add a Groq key in Settings for transcription.
 - Logs are in `~/Library/Application Support/smartide/logs`, and the cached interview answers are in `~/Library/Application Support/smartide/prep.md`.
 
@@ -80,7 +80,8 @@ Ubuntu notes:
 
 - Install **git** and **python3** with pip (`sudo apt install git python3 python3-pip`) for Clone/Push and the Python console; the editor and assistant run without them. Install `docker.io` or Docker Desktop if you want the Docker Build/Compose buttons.
 - Settings, API keys and cached data live in `~/.config/smartide`.
-- The screen-aware overlay capture is macOS-only; on Linux SmartIDE provides the IDE, terminal, repository chat and live sharing.
+- The screen-aware overlay works on Linux through Electron desktop capture. X11 sessions capture directly; Wayland sessions use the xdg-desktop-portal (PipeWire) picker, so install `xdg-desktop-portal` plus a backend such as `xdg-desktop-portal-gnome`, `xdg-desktop-portal-kde` or `xdg-desktop-portal-wlr`, or log in with X11/XWayland. The overlay requests always-on-top and all-workspaces pinning, which X11 window managers and most Wayland compositors honour; some tiling compositors ignore always-on-top.
+- System-audio listening on Linux captures the default output monitor through PulseAudio/PipeWire (`parec`). Install `pulseaudio-utils` (`pipewire-pulse` too on PipeWire sessions) and make sure a default output device is set. If `parec` is missing or no monitor is found, the Listen notice says which package or setting to fix.
 
 ## On a new Windows PC
 
@@ -178,6 +179,8 @@ For a larger change, ask the chat to plan it. The planner returns 2–6 steps wi
 - Agents follow the bundled [ponytail](https://ponytail.dev) rules: the least code that works, no unasked abstractions, and a closing note on anything skipped or risky — while keeping validation, error handling, security and accessibility intact.
 - Every agent, in chat and in runs, also follows a default engineering baseline on Windows and Ubuntu/WSL: the project's ADRs and tool configs come first; then Sonar-style defaults (no duplicated or dead code, bounded complexity, no swallowed exceptions or hardcoded secrets), clean under ruff/pylint for Python and eslint/tsc for TypeScript/JavaScript, new logic with tests and coverage on touched files, and no dependency with a known CVE (checked with pip-audit, osv-scanner or npm audit). Commands are written to run on both platforms, and if a check cannot run the agent says so instead of implying it passed.
 - Plan progress is checkpointed to PostgreSQL when `SMARTIDE_PG_URL` or the encrypted setting is set (a file fallback otherwise), so an interrupted plan survives a restart and can resume its interrupted steps.
+- **Spec-to-proof acceptance matrix**: the design sheet numbers requirements from the saved design (`FR-n`, `NFR-n`, `SEC-n`, `EVAL-n`, plus bullets or table rows under requirement/security/evaluation headings). When drafting a plan, every step declares which requirement IDs it satisfies. Open the design sheet's **Acceptance** tab to see each requirement mapped to its plan step, files, gate tests, demo-verification screenshots and a citation such as `Design §11 FR-1, implemented in step #2, test passing, demo verified`. **Export PDF** saves that matrix as a shareable report, and overlay E answers cite the same entries instead of paraphrasing.
+- **Interview answer quality, measured**: the design sheet's **Eval** tab builds golden interviewer questions from your prep notes and saved design (numbered design sections, ready one-liners, and live build/acceptance state), answers each through the same E-mode pipeline, and grades the answers for grounding, expected-fact recall, `Design §X` citation validity and latency. **Run eval** uses your configured model and saves each report to the app-data folder as `evals/interview-eval-*.json` and `.md`, showing first-token p50/p90, the share of answers grounded in design/build state, and any invented citations. When a new interviewer question arrives while an answer is still streaming, the stale answer is interrupted and the new question is answered next.
 
 ## Live workspace sharing
 
@@ -244,8 +247,8 @@ $hex.ToUpper() -replace '(.{4})(?=.)', '$1-'
 
 The installed app checks for a new release at launch and every six hours.
 
-- **Windows** downloads the update in the background and installs it when you restart (Settings → Updates, or the **Restart vX** button in the IDE header). Because the build is not code-signed, SmartScreen may warn once when the update runs; choose **More info → Run anyway**.
-- **macOS and Linux** builds are unsigned, so the app shows **Update vX** and opens the release download page instead of self-installing. Quit SmartIDE, run the new package, and reopen.
+- **Windows** downloads the update in the background and installs it when you restart (Settings → Updates, or the **Restart vX** button in the IDE header). Signed releases verify the publisher signature before installing; unsigned local builds skip that check and may show SmartScreen once when the update runs.
+- **macOS and Linux** builds do not self-install from the in-app updater, so the app shows **Update vX** and opens the release download page. Quit SmartIDE, run the new signed/notarized package, and reopen.
 - The feed is the public [smartide-downloads](https://github.com/mahi80/smartide-downloads) repository; only the licence signer stays in a separate private repository.
 - Updates never change your settings, keys, licence or cached data.
 
@@ -266,7 +269,16 @@ npm test           # pairing, plan, run, WSL, updater and pause-gate unit tests
 npm run build      # bundle main/preload/renderer into out/
 npm run dist:win   # NSIS one-click installer in release/ (Windows)
 npm run dist:mac   # DMG in release/ (run on a Mac)
+npm run dist:linux # AppImage and deb in release/ (Linux)
 ```
+
+### Signing and notarization
+
+Packaging reads signing settings from environment variables so certificates never live in the repository:
+
+- **Windows**: set `WIN_CSC_LINK` (base64-encoded `.pfx`, a file path, or an HTTPS URL) and `WIN_CSC_KEY_PASSWORD`. Optionally set `WIN_CSC_PUBLISHER_NAME` to the certificate's exact subject CN. electron-builder signs the app executable and installer with SHA-256 and an RFC 3161 timestamp, and update signature verification turns on. Without `WIN_CSC_LINK`, `dist:win` falls back to the unsigned installer (no certificate is embedded, SmartScreen warns).
+- **macOS**: set `CSC_LINK` (base64-encoded `.p12`, a file path, or an HTTPS URL) and `CSC_KEY_PASSWORD`, plus notarization credentials — either `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`, or `APPLE_API_KEY`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`, or `APPLE_KEYCHAIN` and `APPLE_KEYCHAIN_PROFILE`. electron-builder enables hardened runtime, applies `build/entitlements.mac.plist` / `build/entitlements.mac.inherit.plist`, and submits the app for notarization. Without `CSC_LINK`/`CSC_NAME`, `dist:mac` falls back to the ad-hoc signed, unnotarized DMG.
+- **CI**: `.github/workflows/windows.yml` reads `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` and optional `WIN_CSC_PUBLISHER_NAME`; `.github/workflows/mac.yml` reads `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD` and the Apple notarization secrets. Keep these in repository secrets; never commit certificates or passwords.
 
 ## Testing
 
@@ -308,8 +320,8 @@ How the suite stays offline:
 | `overlay.spec.ts` | Overlay show/hide, ask, modes, editor P/S/E hand-off, editor mirror, Settings (API key, model, click-through, backend) |
 | `license.spec.ts` | Licence dialog, invalid key, expired-trial wall |
 | `collab.spec.ts` | Share dialog checks, invite validation, host and guest session end to end |
-| `runs.spec.ts` | Worktree runs, diff, merge, discard, stop, command approval, plans as a dependency graph |
+| `runs.spec.ts` | Worktree runs, diff, merge, discard, stop, command approval, plans as a dependency graph, acceptance matrix and PDF export |
 
 ## Platforms
 
-Windows 10/11 (x64), macOS (Apple Silicon and Intel) and Ubuntu (x64 AppImage + deb) are supported. The Windows one-click installer is published above; macOS DMGs are built by the `mac.yml` workflow and Linux packages by the `linux.yml` workflow on `v*` tags (or manually), then attached to the release. The macOS app is ad-hoc signed, so expect right-click → Open or the `xattr -cr` step on first launch. The AppImage needs `libfuse2`/`libfuse2t64` (or `--appimage-extract-and-run`), and system-audio loopback needs per-platform permissions (Screen Recording / audio capture on macOS, a PulseAudio/PipeWire monitor on Linux).
+Windows 10/11 (x64), macOS (Apple Silicon and Intel) and Ubuntu (x64 AppImage + deb) are supported. The Windows installer is built by the `windows.yml` workflow (code-signed when `WIN_CSC_LINK` is set), macOS DMGs by `mac.yml` (Developer ID signed and notarized when the signing secrets are set, otherwise ad-hoc signed) and Linux packages by `linux.yml`, then attached to the release. The AppImage needs `libfuse2`/`libfuse2t64` (or `--appimage-extract-and-run`). Screen capture and the overlay work on all three platforms (Screen Recording permission on macOS; X11 or xdg-desktop-portal/PipeWire on Linux), and system-audio loopback needs Windows, macOS 14.2+ with System Audio Recording allowed, or a PulseAudio/PipeWire monitor (`parec`) on Linux.

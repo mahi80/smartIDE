@@ -1,6 +1,7 @@
-import type { PlanStatus, PlanStepInfo } from './types'
+import type { PlanContract, PlanStatus, PlanStepInfo } from './types'
 
 export const MAX_PLAN_AGENTS = 10
+export const MAX_PLAN_CONTRACTS = 6
 
 export interface PlanDraftStep {
   id: string
@@ -8,12 +9,14 @@ export interface PlanDraftStep {
   title: string
   task: string
   designRef: string
+  requirements: string[]
   owns: string[]
   dependsOn: string[]
 }
 
 export interface PlanDraft {
   title: string
+  contracts: PlanContract[]
   steps: PlanDraftStep[]
 }
 
@@ -50,6 +53,32 @@ function parseOwns(value: unknown): string[] {
   return owns
 }
 
+export function normalizeRequirementId(raw: unknown): string | null {
+  const clean = cleanText(raw, 40)
+    .toUpperCase()
+    .replace(/[\s_]+/g, '')
+    .replace(/[.,;:]+$/, '')
+  const match = clean.match(/^([A-Z]{2,6})[-.]?(\d+(?:\.\d+)*)$/)
+  if (!match) return null
+  return `${match[1]}-${match[2]}`
+}
+
+export function normalizeRequirementIds(value: unknown): string[] {
+  const raw: unknown[] = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[\s,;]+/)
+      : []
+  const ids: string[] = []
+  for (const item of raw) {
+    const id = normalizeRequirementId(item)
+    if (!id || ids.includes(id)) continue
+    ids.push(id)
+    if (ids.length >= 24) break
+  }
+  return ids
+}
+
 function extractJson(text: string): unknown {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
   const body = fenced ? fenced[1] : text
@@ -65,6 +94,59 @@ function extractJson(text: string): unknown {
   }
 }
 
+export function normalizeContractPath(raw: unknown, index = 0): string {
+  const text = cleanText(raw, 160).replace(/\\/g, '/').replace(/^\.?\//, '')
+  const relative = text.replace(/^\.smartide\/contracts\//i, '')
+  const parts = relative.split('/').filter((part) => part && part !== '.')
+  if (
+    !parts.length ||
+    parts.length > 6 ||
+    parts.some((part) => part === '..' || !/^[A-Za-z0-9._-]+$/.test(part))
+  ) {
+    return `contract-${index + 1}.md`
+  }
+  return parts.join('/').slice(0, 120)
+}
+
+function parseContracts(raw: unknown): PlanContract[] {
+  if (!Array.isArray(raw)) return []
+  const contracts: PlanContract[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const content =
+      typeof record.content === 'string'
+        ? record.content.replace(/\r\n/g, '\n').trim().slice(0, 8_000)
+        : ''
+    if (!content) continue
+    let path = normalizeContractPath(record.path ?? record.name, contracts.length)
+    while (seen.has(path.toLowerCase())) {
+      path = path.replace(/(\.[A-Za-z0-9]+)?$/, (ext) => `-${contracts.length + 1}${ext}`)
+    }
+    seen.add(path.toLowerCase())
+    contracts.push({
+      path,
+      summary: cleanText(record.summary ?? record.description, 200),
+      content
+    })
+    if (contracts.length >= MAX_PLAN_CONTRACTS) break
+  }
+  return contracts
+}
+
+export function contractsExcerpt(contracts: PlanContract[] | undefined, cap = 6_000): string {
+  if (!contracts?.length) return ''
+  const blocks = contracts.map((contract) => {
+    const heading = `### .smartide/contracts/${contract.path}`
+    const summary = contract.summary ? `\n_${contract.summary}_` : ''
+    return `${heading}${summary}\n\`\`\`\n${contract.content}\n\`\`\``
+  })
+  const text = blocks.join('\n\n')
+  if (text.length <= cap) return text
+  return `${text.slice(0, cap).trimEnd()}\n…(contracts truncated)`
+}
+
 function nextFreeLabel(used: Set<string>, start: number): string {
   for (let n = start + 1; n <= MAX_PLAN_AGENTS; n += 1) {
     const label = `#${n}`
@@ -78,7 +160,7 @@ function nextFreeLabel(used: Set<string>, start: number): string {
 }
 
 export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
-  const raw = extractJson(text) as { title?: unknown; steps?: unknown }
+  const raw = extractJson(text) as { title?: unknown; contracts?: unknown; steps?: unknown }
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.steps)) {
     throw new Error('The planner response has no steps array.')
   }
@@ -115,6 +197,9 @@ export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
       title,
       task,
       designRef: cleanText(step.designRef ?? step.design_ref ?? step.section, 160),
+      requirements: normalizeRequirementIds(
+        step.requirements ?? step.requirementIds ?? step.requirement_ids ?? step.reqIds
+      ),
       owns: parseOwns(step.owns ?? step.files ?? step.ownership),
       dependsOn
     })
@@ -126,7 +211,11 @@ export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
     throw new Error('The planner produced a cyclic dependency graph.')
   }
   const title = cleanText(raw.title, 120) || fallbackTitle
-  return { title, steps }
+  return { title, contracts: parseContracts(raw.contracts), steps }
+}
+
+export function planOrder(steps: Pick<PlanDraftStep, 'id' | 'dependsOn'>[]): string[] {
+  return planLayers(steps).flat()
 }
 
 export function planLayers(steps: Pick<PlanDraftStep, 'id' | 'dependsOn'>[]): string[][] {

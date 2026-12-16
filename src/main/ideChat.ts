@@ -178,7 +178,7 @@ const PLAN_PROMPT = `This chat is the build orchestrator and can turn a large go
 
 const DESIGN_PROMPT = `This chat can also fill the overlay Design document: save_design_doc and generate_design_doc.
 - Use save_design_doc when the user asks to generate, rewrite or update the design document shown in the overlay, or to put a design into the overlay: pass the complete Markdown document in content; it replaces the whole overlay design document.
-- Use generate_design_doc when the user gives a short 3-4 line project plan prompt (or asks for the full design document from the plan) and wants the bundled design template filled in: RAG, LangGraph, guardrails, evaluation, observability, Azure Container Apps, CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements. Pass the user's prompt as prompt. Do not rewrite the template yourself first.
+- Use generate_design_doc when the user gives a short 3-4 line project plan prompt (or asks for the full design document from the plan) and wants the bundled design template filled in: RAG, LangGraph router, guardrails, MCP server policy, agent tool-call authorization via Key Vault, evaluation, observability, Azure Container Apps (or the target cloud equivalent), CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements. Pass the user's prompt as prompt. Do not rewrite the template yourself first.
 - Both tools write outside the project folders, only to that document. Do not call them for ordinary project files; use write_file for those. Do not paste the whole document into the chat afterwards: confirm it was saved and give a short outline of the section headings.
 - The overlay Design sheet re-reads the document every time it is opened, and the user can undo these saves from the chat.`
 
@@ -373,7 +373,7 @@ const DESIGN_TOOL: Anthropic.Tool = {
 const DESIGN_PLAN_TOOL: Anthropic.Tool = {
   name: 'generate_design_doc',
   description:
-    'Generate the complete overlay design document from the user\'s short 3-4 line project plan prompt by filling the bundled design template (RAG, LangGraph, security guardrails, DeepEval/custom evaluation, observability, Azure Container Apps, CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements, decisions and milestones). Saves the result to the overlay design document. Use this instead of save_design_doc when the user gives a short plan prompt and wants the templated document.',
+    'Generate the complete overlay design document from the user\'s short 3-4 line project plan prompt by filling the bundled design template (RAG, LangGraph supervisor/agent/model router, security guardrails, MCP server requirement, agent tool-call authorization via Key Vault/managed identity, DeepEval/custom evaluation, observability and tool-call audit, Azure Container Apps or target-cloud equivalent, CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements, decisions and milestones). The default cloud architecture checks are mandatory for any cloud. Saves the result to the overlay design document. Use this instead of save_design_doc when the user gives a short plan prompt and wants the templated document.',
   input_schema: {
     type: 'object',
     properties: {

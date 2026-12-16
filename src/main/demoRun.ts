@@ -327,7 +327,7 @@ export class DemoRunner {
   }
 }
 
-async function readDemoFiles(root: string): Promise<DemoFile[]> {
+export async function readDemoFiles(root: string): Promise<DemoFile[]> {
   const files: DemoFile[] = []
   const top = await readdir(root, { withFileTypes: true }).catch(() => [])
   const topNames = new Set(top.filter((entry) => entry.isFile()).map((entry) => entry.name))

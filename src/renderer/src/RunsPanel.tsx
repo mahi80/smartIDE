@@ -8,7 +8,9 @@ import type {
   ProjectTree,
   RunDiff,
   RunEvent,
-  RunInfo
+  RunInfo,
+  VerifyReport,
+  VerifyStatus
 } from '../../shared/types'
 import { planLayers, planProgress } from '../../shared/plan'
 import { DemoPanel } from './DemoPanel'
@@ -62,6 +64,97 @@ function upsertPlan(list: PlanInfo[], plan: PlanInfo): PlanInfo[] {
   return next.sort((a, b) => b.createdAt - a.createdAt)
 }
 
+function verifyLabel(status: VerifyStatus): string {
+  switch (status) {
+    case 'passed':
+      return 'verified'
+    case 'failed':
+      return 'verify failed'
+    case 'skipped':
+      return 'verify skipped'
+    case 'error':
+      return 'verify error'
+    default:
+      return 'verifying…'
+  }
+}
+
+function VerifyReportView({
+  runId,
+  report
+}: {
+  runId: string
+  report: VerifyReport
+}): ReactElement {
+  const [images, setImages] = useState<Record<string, string | null>>({})
+  const shotKey = report.screenshots.join('|')
+  useEffect(() => {
+    let alive = true
+    for (const name of report.screenshots) {
+      void window.smartide.runs
+        .verifyImage(runId, name)
+        .then((url) => {
+          if (alive) setImages((previous) => ({ ...previous, [name]: url }))
+        })
+        .catch(() => undefined)
+    }
+    return () => {
+      alive = false
+    }
+    // shotKey identifies the screenshot list; runId scopes the fetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runId, shotKey])
+  return (
+    <div className={`runs-verify ${report.status}`}>
+      <div className="runs-verify-head">
+        <span className={`runs-verify-badge ${report.status}`}>{verifyLabel(report.status)}</span>
+        <span className="runs-verify-summary">{report.summary}</span>
+        {report.url && (
+          <span className="runs-verify-url" title={report.recipe ?? ''}>
+            {report.url}
+          </span>
+        )}
+      </div>
+      {report.checks.length > 0 && (
+        <ul className="runs-verify-checks">
+          {report.checks.map((check) => (
+            <li key={check.name} className={check.status}>
+              <span className="runs-verify-check-name">{check.name}</span>
+              <span className="runs-verify-check-detail">{check.detail}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {report.consoleErrors.length > 0 && (
+        <div className="runs-verify-errors">
+          <div className="runs-verify-label">Console errors</div>
+          <pre>{report.consoleErrors.slice(0, 8).join('\n')}</pre>
+        </div>
+      )}
+      {report.failedRequests.length > 0 && (
+        <div className="runs-verify-errors">
+          <div className="runs-verify-label">Failed requests</div>
+          <pre>{report.failedRequests.slice(0, 8).join('\n')}</pre>
+        </div>
+      )}
+      {report.screenshots.length > 0 && (
+        <div className="runs-verify-shots">
+          {report.screenshots.map((name) => (
+            <figure key={name}>
+              {images[name] ? (
+                <img src={images[name] as string} alt={name} />
+              ) : (
+                <span className="runs-verify-shot-missing">{name}</span>
+              )}
+              <figcaption>{name}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function RunsPanel({
   open,
   expanded,
@@ -86,6 +179,8 @@ export function RunsPanel({
   const [planStore, setPlanStore] = useState<PlanStoreStatus | null>(null)
   const [planBusy, setPlanBusy] = useState(false)
   const [composeMode, setComposeMode] = useState<'run' | 'plan'>('run')
+  const [verifyOn, setVerifyOn] = useState(false)
+  const [verifyBusy, setVerifyBusy] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const append = (runId: string, add: (list: RunEntry[]) => RunEntry[]): void => {
@@ -307,7 +402,7 @@ export function RunsPanel({
     setBusy(true)
     setNotice(null)
     try {
-      const info = await window.smartide.runs.create({ task: text, root })
+      const info = await window.smartide.runs.create({ task: text, root, verify: verifyOn })
       setTask('')
       setSelected(info.id)
       setRuns((previous) => upsertRun(previous, info))
@@ -376,6 +471,23 @@ export function RunsPanel({
       setNotice(cleanError(error))
     } finally {
       setPlanBusy(false)
+    }
+  }
+
+  const verifyRun = async (run: RunInfo): Promise<void> => {
+    if (verifyBusy) return
+    setVerifyBusy(run.id)
+    setNotice(null)
+    try {
+      const info = await window.smartide.runs.verify(run.id)
+      setRuns((previous) => upsertRun(previous, info))
+      if (info.verification) {
+        setNotice(`Verification ${info.verification.status}: ${info.verification.summary}`)
+      }
+    } catch (error) {
+      setNotice(cleanError(error))
+    } finally {
+      setVerifyBusy(null)
     }
   }
 
@@ -507,6 +619,22 @@ export function RunsPanel({
             >
               {currentPlan.checkpoint === 'postgres' ? 'PG' : 'file'}
             </span>
+            {currentPlan.contracts && currentPlan.contracts.length > 0 && (
+              <span
+                className="runs-files"
+                title={currentPlan.contracts
+                  .map(
+                    (contract) =>
+                      `.smartide/contracts/${contract.path}${
+                        contract.summary ? ` — ${contract.summary}` : ''
+                      }`
+                  )
+                  .join('\n')}
+              >
+                {currentPlan.contracts.length} contract(s)
+                {currentPlan.contractsSha ? ` @ ${currentPlan.contractsSha.slice(0, 7)}` : ''}
+              </span>
+            )}
             {plans.length > 1 && (
               <select
                 className="runs-plan-select"
@@ -553,8 +681,23 @@ export function RunsPanel({
                 </button>
               )}
               {currentPlan.merged && (
-                <span className="runs-files" title="Step branches are merged into the current branch">
-                  merged
+                <span
+                  className="runs-files"
+                  title={
+                    currentPlan.mergeSummary
+                      ? `Merged into ${currentPlan.mergeSummary.target}: ${currentPlan.mergeSummary.order.join(', ')}${
+                          currentPlan.mergeSummary.rebased.length
+                            ? ` · rebased and re-verified: ${currentPlan.mergeSummary.rebased.join(', ')}`
+                            : ' · merged cleanly on the first attempt'
+                        }`
+                      : 'Step branches are merged into the current branch'
+                  }
+                >
+                  {currentPlan.mergeSummary
+                    ? currentPlan.mergeSummary.cleanFirstAttempt
+                      ? 'merged · clean first attempt'
+                      : `merged · rebased ${currentPlan.mergeSummary.rebased.length}`
+                    : 'merged'}
                 </span>
               )}
               {['draft', 'running', 'interrupted'].includes(currentPlan.status) && (
@@ -607,13 +750,35 @@ export function RunsPanel({
                       onClick={() => {
                         if (step.runId) setSelected(step.runId)
                       }}
-                      title={step.task}
+                      title={[
+                        step.task,
+                        step.gate
+                          ? `Gate: ${step.gate.status} (attempt ${step.gate.attempts})${
+                              step.gate.checks.length
+                                ? ` — ${step.gate.checks
+                                    .map((check) => `${check.name}: ${check.status}`)
+                                    .join(', ')}`
+                                : ''
+                            }${step.gate.error ? `\n${step.gate.error}` : ''}`
+                          : ''
+                      ]
+                        .filter(Boolean)
+                        .join('\n')}
                     >
                       <span className="plan-card-top">
                         <span className={`runs-dot ${step.status}`} />
                         <span className="plan-card-id" title={`Step ${step.id}`}>
                           {step.label || step.id}
                         </span>
+                        {step.gate && step.gate.status !== 'pending' && (
+                          <span className={`plan-card-gate ${step.gate.status}`}>
+                            {step.gate.status === 'running'
+                              ? 'gate…'
+                              : step.gate.status === 'passed'
+                                ? 'gate ✓'
+                                : 'gate ✗'}
+                          </span>
+                        )}
                         <span className="plan-card-status">{step.status}</span>
                       </span>
                       <span className="plan-card-title">{step.title}</span>
@@ -662,6 +827,14 @@ export function RunsPanel({
                     merged
                   </span>
                 )}
+                {current.verification && (
+                  <span
+                    className={`runs-verify-badge ${current.verification.status}`}
+                    title={current.verification.summary}
+                  >
+                    {verifyLabel(current.verification.status)}
+                  </span>
+                )}
               </div>
               <div className="runs-run-actions">
                 {current.status === 'done' && !current.planId && !current.merged && (
@@ -704,6 +877,24 @@ export function RunsPanel({
                 >
                   {diffBusy === current.id ? 'Diff…' : 'Diff'}
                 </button>
+                {!['queued', 'running', 'waiting', 'paused'].includes(current.status) &&
+                  current.worktree &&
+                  !current.merged && (
+                    <button
+                      className="ide-mini"
+                      onClick={() => void verifyRun(current)}
+                      disabled={
+                        verifyBusy === current.id || current.verification?.status === 'running'
+                      }
+                      title="Boot the app in a headless browser, click the primary flow, capture a screenshot, console errors and failed requests"
+                    >
+                      {verifyBusy === current.id || current.verification?.status === 'running'
+                        ? 'Verifying…'
+                        : current.verification
+                          ? 'Verify again'
+                          : 'Verify'}
+                    </button>
+                  )}
                 {!['queued', 'running', 'waiting', 'paused'].includes(current.status) && (
                   <>
                     {!current.planId && (
@@ -727,6 +918,9 @@ export function RunsPanel({
               <div className="runs-steer" title={current.lastSteer}>
                 Last steer: {current.lastSteer}
               </div>
+            )}
+            {current.verification && (
+              <VerifyReportView runId={current.id} report={current.verification} />
             )}
             <div className="runs-scroll" ref={scrollRef}>
               {currentEntries.map((entry, index) => {
@@ -903,6 +1097,14 @@ export function RunsPanel({
               Plan
             </button>
           </div>
+          <button
+            className={`ide-mini runs-verify-toggle ${verifyOn ? 'on' : ''}`}
+            onClick={() => setVerifyOn((previous) => !previous)}
+            aria-pressed={verifyOn}
+            title="After the run edits code, boot the app in a hidden browser, click the primary flow and attach the screenshot, console errors and failed requests to the run. One self-repair attempt is automatic."
+          >
+            {verifyOn ? 'Verify: on' : 'Verify: off'}
+          </button>
           <button
             className="primary"
             onClick={submit}

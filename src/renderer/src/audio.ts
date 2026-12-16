@@ -28,18 +28,76 @@ export class SystemAudioListener {
   private silenceMs = 0
   private noiseFloor = 0.004
   private stopped = false
+  private linux = false
+  private linuxCleanup: Array<() => void> = []
   private onSegment: ((samples: Float32Array) => void) | null = null
   private onLevel: ((level: number) => void) | null = null
+  private onError: ((message: string) => void) | null = null
+
+  get active(): boolean {
+    return !this.stopped
+  }
 
   async start(
     onSegment: (samples: Float32Array) => void,
     onLevel: (level: number) => void,
-    onEnded?: () => void
+    onEnded?: () => void,
+    onError?: (message: string) => void
   ): Promise<void> {
     this.onSegment = onSegment
     this.onLevel = onLevel
+    this.onError = onError ?? null
     this.stopped = false
 
+    if (this.useLinuxPulse()) {
+      await this.startLinux(onEnded)
+      return
+    }
+
+    await this.startDisplayMedia(onEnded)
+  }
+
+  private useLinuxPulse(): boolean {
+    return (
+      typeof navigator !== 'undefined' &&
+      /Linux/i.test(navigator.userAgent) &&
+      typeof window !== 'undefined' &&
+      Boolean(window.smartide?.audio)
+    )
+  }
+
+  private async startLinux(onEnded?: () => void): Promise<void> {
+    const audio = window.smartide.audio
+    this.linux = true
+    this.linuxCleanup = [
+      audio.onLinuxLevel((level) => {
+        if (!this.stopped) this.onLevel?.(level)
+      }),
+      audio.onLinuxSegment((samples) => {
+        if (this.stopped) return
+        this.handle(samples)
+      }),
+      audio.onLinuxError((message) => {
+        if (this.stopped) return
+        this.finishLinux()
+        this.onError?.(message)
+      }),
+      audio.onLinuxEnded(() => {
+        if (this.stopped) return
+        this.finishLinux()
+        onEnded?.()
+      })
+    ]
+    try {
+      await audio.linuxStart()
+    } catch (error) {
+      this.unsubscribeLinux()
+      this.linux = false
+      throw error
+    }
+  }
+
+  private async startDisplayMedia(onEnded?: () => void): Promise<void> {
     const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
     stream.getVideoTracks().forEach((track) => track.stop())
     const audioTrack = stream.getAudioTracks()[0]
@@ -47,7 +105,7 @@ export class SystemAudioListener {
       stream.getTracks().forEach((track) => track.stop())
       const macHint = navigator.userAgent.includes('Mac')
         ? ' On macOS, system audio needs 14.2 or newer and SmartIDE allowed under Screen & System Audio Recording.'
-        : ''
+        : ' On Linux, system audio requires PulseAudio or PipeWire (parec); check that pulseaudio-utils is installed.'
       throw new Error(`No system audio track. Desktop audio capture is unavailable.${macHint}`)
     }
 
@@ -81,10 +139,29 @@ export class SystemAudioListener {
     this.sink = sink
   }
 
-  stop(): void {
-    if (this.stopped) return
+  private unsubscribeLinux(): void {
+    for (const unsubscribe of this.linuxCleanup) unsubscribe()
+    this.linuxCleanup = []
+  }
+
+  private finishLinux(): void {
     this.stopped = true
     if (this.speaking) this.finalize()
+    this.linux = false
+    this.unsubscribeLinux()
+    this.onLevel?.(0)
+  }
+
+  stop(): void {
+    if (!this.stopped) {
+      this.stopped = true
+      if (this.speaking) this.finalize()
+    }
+    if (this.linux) {
+      this.linux = false
+      this.unsubscribeLinux()
+      void window.smartide.audio.linuxStop().catch(() => undefined)
+    }
     this.processor?.disconnect()
     this.source?.disconnect()
     this.sink?.disconnect()

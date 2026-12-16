@@ -2,11 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { PlanStepInfo, PlanStepStatus } from '../src/shared/types.ts'
 import {
+  contractsExcerpt,
   derivePlanStatus,
   designSectionExcerpt,
   looksLikeTemplateDesignDoc,
   parsePlanText,
   planLayers,
+  planOrder,
   planProgress,
   trimDesignDoc
 } from '../src/shared/plan.ts'
@@ -202,4 +204,40 @@ test('planProgress counts completed steps', () => {
     planProgress([step('a', 'done'), step('b', 'failed'), step('c', 'done')]),
     { done: 2, total: 3 }
   )
+})
+
+test('parsePlanText normalizes shared contracts and dedupes paths', () => {
+  const plan = parsePlanText(
+    JSON.stringify({
+      title: 'Contracts',
+      contracts: [
+        {
+          path: '.smartide/contracts/api/openapi.yaml',
+          summary: 'Loan API',
+          content: 'openapi: 3.1.0'
+        },
+        { path: '../evil.sql', summary: 'bad path', content: 'create table loans(id int);' },
+        { path: 'api/openapi.yaml', summary: 'duplicate', content: 'second copy' },
+        { path: 'notes.md', content: '   ' }
+      ],
+      steps: [
+        { id: 'a', title: 'A', task: 'do a' },
+        { id: 'b', title: 'B', task: 'do b' }
+      ]
+    }),
+    'fallback'
+  )
+  assert.deepEqual(
+    plan.contracts.map((contract) => contract.path),
+    ['api/openapi.yaml', 'contract-2.md', 'api/openapi-3.yaml']
+  )
+  assert.equal(plan.contracts[0].summary, 'Loan API')
+  assert.equal(plan.contracts[0].content, 'openapi: 3.1.0')
+  assert.equal(contractsExcerpt(plan.contracts).includes('### .smartide/contracts/api/openapi.yaml'), true)
+  assert.match(contractsExcerpt(plan.contracts, 60), /contracts truncated/)
+  assert.equal(planOrder([
+    { id: 'a', dependsOn: [] },
+    { id: 'b', dependsOn: ['a'] },
+    { id: 'c', dependsOn: ['a'] }
+  ]).join(','), 'a,b,c')
 })

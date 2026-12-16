@@ -128,8 +128,20 @@ test.describe('background runs', () => {
     const plan = {
       title: 'Add greeting and farewell',
       steps: [
-        { id: 'greet', title: 'Add greeting', task: 'Create greet.py with a greet function', dependsOn: [] },
-        { id: 'bye', title: 'Add farewell', task: 'Create bye.py with a bye function', dependsOn: ['greet'] }
+        {
+          id: 'greet',
+          title: 'Add greeting',
+          task: 'Create greet.py with a greet function',
+          requirements: ['NFR-1', 'SEC-1'],
+          dependsOn: []
+        },
+        {
+          id: 'bye',
+          title: 'Add farewell',
+          task: 'Create bye.py with a bye function',
+          requirements: ['EVAL-1'],
+          dependsOn: ['greet']
+        }
       ]
     }
     fake.responder = (body) => {
@@ -170,5 +182,27 @@ test.describe('background runs', () => {
     expect(readFileSync(join(root, 'greet.py'), 'utf8')).toContain('def greet')
     expect(readFileSync(join(root, 'bye.py'), 'utf8')).toContain('def bye')
     expect(gitOut(root, 'status', '--porcelain')).toBe('')
+
+    await smart.overlay.locator('.titlebar').getByRole('button', { name: 'Design' }).click()
+    await smart.overlay.getByRole('button', { name: 'Acceptance' }).click()
+    const nfrRow = smart.overlay.locator('.acceptance-row[data-requirement="NFR-1"]')
+    await expect(nfrRow).toBeVisible({ timeout: 20_000 })
+    await expect(nfrRow.locator('.acceptance-citation')).toContainText(
+      /Design §\S+ NFR-1, implemented in step #1/
+    )
+    await expect(smart.overlay.locator('.acceptance-row[data-requirement="SEC-1"]')).toBeVisible()
+    const evalRow = smart.overlay.locator('.acceptance-row[data-requirement="EVAL-1"]')
+    await expect(evalRow.locator('.acceptance-citation')).toContainText(
+      /Design §\S+ EVAL-1, implemented in step #2/
+    )
+
+    const pdfPath = join(smart.home, 'acceptance-matrix.pdf')
+    await smart.pickSave(pdfPath)
+    await smart.overlay.getByRole('button', { name: 'Export PDF' }).click()
+    await expect(smart.overlay.locator('.acceptance-panel')).toContainText('Saved acceptance-matrix.pdf', {
+      timeout: 30_000
+    })
+    expect(existsSync(pdfPath)).toBe(true)
+    expect(readFileSync(pdfPath).subarray(0, 5).toString('latin1')).toBe('%PDF-')
   })
 })

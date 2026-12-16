@@ -331,6 +331,161 @@ export interface ChatUndoResult {
   error?: string
 }
 
+export type VerifyStatus = 'running' | 'passed' | 'failed' | 'error' | 'skipped'
+
+export interface VerifyCheck {
+  name: string
+  status: 'passed' | 'failed' | 'skipped'
+  detail: string
+}
+
+export interface VerifyReport {
+  id: string
+  status: VerifyStatus
+  url: string | null
+  recipe: string | null
+  startedAt: number
+  finishedAt: number | null
+  checks: VerifyCheck[]
+  consoleErrors: string[]
+  failedRequests: string[]
+  screenshots: string[]
+  summary: string
+  error?: string | null
+}
+
+export type RequirementKind =
+  | 'functional'
+  | 'non-functional'
+  | 'security'
+  | 'evaluation'
+  | 'other'
+
+export interface DesignRequirement {
+  id: string
+  kind: RequirementKind
+  text: string
+  section: string
+  sectionTitle: string
+}
+
+export type AcceptanceStatus =
+  | 'verified'
+  | 'tested'
+  | 'implemented'
+  | 'in_progress'
+  | 'pending'
+  | 'failed'
+  | 'uncovered'
+
+export interface AcceptanceEvidence {
+  planId: string
+  planTitle: string
+  stepId: string
+  stepLabel: string
+  stepTitle: string
+  stepStatus: PlanStepStatus
+  runId: string | null
+  verifyId: string | null
+  runStatus: RunStatus | null
+  gateStatus: StepGateStatus | null
+  checks: GateCheck[]
+  files: string[]
+  verificationStatus: VerifyStatus | null
+  verificationSummary: string | null
+  screenshots: string[]
+}
+
+export interface AcceptanceRow {
+  requirementId: string
+  kind: RequirementKind
+  text: string
+  section: string
+  sectionTitle: string
+  status: AcceptanceStatus
+  steps: AcceptanceEvidence[]
+  citation: string
+  orphan?: boolean
+}
+
+export interface AcceptanceMatrix {
+  generatedAt: number
+  requirements: AcceptanceRow[]
+  total: number
+  covered: number
+  verified: number
+  summary: string
+}
+
+export type EvalQuestionKind = 'design' | 'prep' | 'build'
+
+export interface EvalQuestion {
+  id: string
+  kind: EvalQuestionKind
+  question: string
+  section: string
+  expectedTerms: string[]
+  source: string
+}
+
+export interface EvalCitation {
+  text: string
+  valid: boolean
+}
+
+export type EvalGradeLabel = 'grounded' | 'partial' | 'weak' | 'error'
+
+export interface EvalGrade {
+  grounding: number
+  factRecall: number
+  fromDesignState: boolean
+  citations: EvalCitation[]
+  inventedCitations: number
+  label: EvalGradeLabel
+}
+
+export interface EvalQuestionResult {
+  question: EvalQuestion
+  answer: string
+  error?: string
+  firstTokenMs: number
+  totalMs: number
+  grade: EvalGrade
+}
+
+export interface EvalSummary {
+  total: number
+  answered: number
+  fromDesignStateRate: number
+  avgGrounding: number
+  avgFactRecall: number
+  firstTokenP50Ms: number
+  firstTokenP90Ms: number
+  totalP50Ms: number
+  inventedCitations: number
+  groundedCount: number
+}
+
+export interface EvalReport {
+  createdAt: string
+  provider: string
+  model: string
+  summary: EvalSummary
+  results: EvalQuestionResult[]
+  reportPath?: string
+}
+
+export interface EvalProgress {
+  index: number
+  total: number
+  phase: 'start' | 'done'
+  question: EvalQuestion
+  answer?: string
+  error?: string
+  firstTokenMs?: number
+  totalMs?: number
+}
+
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled'
 
 export interface RunInfo {
@@ -354,6 +509,9 @@ export interface RunInfo {
   lastSteer: string | null
   pendingApproval: ChatApprovalRequest | null
   merged: boolean
+  verify?: boolean
+  verification?: VerifyReport | null
+  repairAttempts?: number
 }
 
 export interface RunCreateRequest {
@@ -371,6 +529,7 @@ export interface RunCreateRequest {
   worktree?: string
   branch?: string
   baseSha?: string
+  verify?: boolean
 }
 
 export interface RunDiff {
@@ -401,12 +560,47 @@ export type PlanStepStatus =
   | 'cancelled'
   | 'interrupted'
 
+export type GateCheckStatus = 'passed' | 'failed' | 'skipped'
+
+export interface GateCheck {
+  name: string
+  command?: string
+  status: GateCheckStatus
+  detail: string
+  durationMs?: number
+}
+
+export type StepGateStatus = 'pending' | 'running' | 'passed' | 'failed'
+
+export interface StepGateInfo {
+  status: StepGateStatus
+  checks: GateCheck[]
+  attempts: number
+  error: string | null
+}
+
+export interface PlanContract {
+  path: string
+  summary: string
+  content: string
+}
+
+export interface MergeSummary {
+  target: string
+  mergedAt: number
+  cleanFirstAttempt: boolean
+  order: string[]
+  rebased: string[]
+  verified: string[]
+}
+
 export interface PlanStepInfo {
   id: string
   label: string
   title: string
   task: string
   designRef: string
+  requirements?: string[]
   owns: string[]
   dependsOn: string[]
   status: PlanStepStatus
@@ -414,6 +608,7 @@ export interface PlanStepInfo {
   worktree: string | null
   branch: string | null
   baseSha: string | null
+  gate?: StepGateInfo
 }
 
 export interface PlanInfo {
@@ -430,6 +625,9 @@ export interface PlanInfo {
   autoApprove: boolean
   error: string | null
   merged: boolean
+  contracts?: PlanContract[]
+  contractsSha?: string | null
+  mergeSummary?: MergeSummary | null
 }
 
 export interface PlanCreateRequest {
@@ -658,7 +856,26 @@ export interface SmartIdeApi {
     merge(id: string): Promise<RunInfo>
     discard(id: string): Promise<unknown>
     remove(id: string): Promise<unknown>
+    verify(id: string): Promise<RunInfo>
+    verifyImage(id: string, name: string): Promise<string | null>
     onEvent(cb: (event: RunEvent) => void): () => void
+  }
+  acceptance: {
+    matrix(): Promise<AcceptanceMatrix>
+    exportPdf(): Promise<SavedFile | null>
+  }
+  eval: {
+    runInterview(maxQuestions?: number): Promise<EvalReport>
+    cancelInterview(): Promise<void>
+    onInterviewProgress(cb: (progress: EvalProgress) => void): () => void
+  }
+  audio: {
+    linuxStart(): Promise<void>
+    linuxStop(): Promise<void>
+    onLinuxLevel(cb: (level: number) => void): () => void
+    onLinuxSegment(cb: (samples: Float32Array) => void): () => void
+    onLinuxError(cb: (message: string) => void): () => void
+    onLinuxEnded(cb: () => void): () => void
   }
   plans: {
     status(): Promise<PlanStoreStatus>

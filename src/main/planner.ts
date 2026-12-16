@@ -7,6 +7,7 @@ import {
   trimDesignDoc,
   type PlanDraft
 } from '../shared/plan'
+import { parseDesignRequirements } from './acceptanceCore'
 import { runTitle } from './runCore'
 import { QUALITY_RULES } from './quality'
 import {
@@ -41,29 +42,31 @@ const PLANNER_PROMPT = `You decompose a coding goal into an execution plan for u
 Each agent works alone in its own git worktree, edits files, and runs tests. It only sees its own step, the files it owns and its design-document section, so every task must be self-contained.
 
 Return ONLY a JSON object, no prose:
-{"title":"<=80 chars","steps":[{"id":"s1","label":"#1","title":"<=80 chars","task":"complete instruction","owns":["path/or/area"],"designRef":"design section heading","dependsOn":[]}]}
+{"title":"<=80 chars","contracts":[{"path":"api/openapi.yaml","summary":"<=120 chars","content":"full shared contract text"}],"steps":[{"id":"s1","label":"#1","title":"<=80 chars","task":"complete instruction","owns":["path/or/area"],"designRef":"design section heading","requirements":["FR-1","NFR-3"],"dependsOn":[]}]}
 
 Rules:
 - 2 to 10 steps; for a full end-to-end build from a template design document use 8 to 10 steps.
+- contracts: 1 to 5 shared contracts that every agent must conform to — API schema/OpenAPI, shared TypeScript or Python types, database schema/migrations, module boundaries. Write each one as an object with path (relative/file.ext), summary (one line) and content (the complete contract text) fields. Keep them concise and deterministic (exact names, routes, fields, status codes); include no secrets. The app pins each contract under .smartide/contracts/<path> before any agent starts, so paths must be relative and unique. Return an empty array only when the work has no shared interfaces. Reference the contract paths in step tasks and never contradict them.
 - label: "#1" through "#10", unique and in order. Keep labels when merging or splitting work.
 - owns: the files or directories this agent may create or edit. Keep ownership disjoint between steps that can run in parallel so their branches merge cleanly; never list another agent's files. Quote the concrete paths in the task as well.
 - designRef: the exact design-document section heading this step implements, or "" when there is no design document.
+- requirements: IDs of the numbered design requirements this step satisfies (for example ["FR-1","NFR-3","SEC-2","EVAL-1"]). Use only IDs from the requirement catalog supplied with the design document. Every catalog requirement must appear in at least one step; a step with no matching requirement uses [].
 - task: a self-contained instruction naming the files, expected behavior, interfaces and contracts from the design document, and the acceptance checks (tests, lint, typecheck or build to run). Never ask questions.
 - dependsOn: ids of earlier steps only. Steps that touch disjoint files should leave dependsOn empty so they run in parallel.
 - The final step must verify the integrated work (lint, tests, typecheck, build) and depend on the implementation steps.
 - Keep the plan minimal; do not invent unrelated work.
 
-When the saved design document follows the bundled template (RAG, LangGraph orchestration, guardrails, evaluation, observability, Azure Container Apps, CI/CD, performance testing, SonarQube/coverage/ruff/pylint, functional and non-functional requirements), default to this skeleton and keep its labels; merge or split only if the document clearly requires it:
-- #1: scaffold + tooling (ruff, pylint, mypy, pytest, coverage and SonarQube config, Dockerfile, dependency manifests). Owns pyproject.toml, requirements*.txt, .ruff.toml, pytest.ini, Dockerfile, .dockerignore, sonar-project.properties.
-- #2: RAG (ingestion, chunking, embeddings, retrieval, reranking, citations). Owns the rag package and knowledge/data fixtures.
-- #3: LangGraph graph and router (nodes, shared state, checkpoints, failure handling). Owns the graph package.
-- #4: MCP server and tools (tool registry, permissions, host config). Owns the mcp package and tool config.
-- #5: authentication, authorization and guardrails (input/output guardrails, PII, prompt-injection defenses, secrets policy). Owns the security package.
+When the saved design document follows the bundled template (RAG, LangGraph orchestration, guardrails, evaluation, observability, Azure Container Apps, CI/CD, performance testing, SonarQube/coverage/ruff/pylint, functional and non-functional requirements), default to this skeleton and keep its labels; merge or split only if the document clearly requires it. Apply the default architecture checks for any cloud and assign them to steps: security guardrails, MCP server requirement, agent tool-call authorization backed by Key Vault/managed identity, LangGraph supervisor/agent router, observability and tool-call audit, evaluation, SonarQube/coverage/SAST, private networking, IaC and CI/CD (map vendor names to the target cloud):
+- #1: scaffold + tooling (ruff, pylint, mypy, pytest, coverage and SonarQube config, security scanning, Dockerfile, dependency manifests). Owns pyproject.toml, requirements*.txt, .ruff.toml, pytest.ini, Dockerfile, .dockerignore, sonar-project.properties.
+- #2: RAG (ingestion, chunking, embeddings, retrieval, reranking, citations, index ACLs). Owns the rag package and knowledge/data fixtures.
+- #3: LangGraph graph, supervisor/agent router and model router (nodes, specialist agents, routing, shared state, checkpoints, budgets, failure handling). Owns the graph package.
+- #4: MCP server and tools (tool registry, transport, per-tool scopes, schema validation, permission policy, Key Vault-backed tool-call authorization). Owns the mcp package and tool config.
+- #5: authentication, authorization and guardrails (input/output guardrails, PII, prompt-injection defenses, default-deny policy, secrets from Key Vault/managed identity). Owns the security package.
 - #6: API and data model (endpoints, schemas, persistence, migrations). Owns the api and models/db packages.
 - #7: frontend (chat/workspace UI, API client, streaming, citations and review views). Owns the frontend directory.
-- #8: observability (structured logs, traces, metrics, dashboards, alerts). Owns the observability package and telemetry config.
-- #9: evaluation suite (DeepEval metrics, custom evaluations, golden set, CI gate). Owns evals/ and eval tests.
-- #10: tests, performance testing, Azure Container Apps deployment and CI/CD (integration tests, load tests, Docker Compose, infra, GitHub Actions, RUN.md, .env.example). Owns tests/, tests/perf/, infra/, .github/workflows/, docker-compose.yml, scripts/, scripts/dev.sh, RUN.md, .env.example and dependsOn all implementation steps. It must write docker-compose.yml, .env.example, scripts/dev.sh and a short RUN.md (clone, copy .env.example, docker compose up, or run locally/in WSL).`
+- #8: observability (structured logs, OpenTelemetry traces per run/node/tool call, per-tool-call audit, token cost metrics, dashboards and alerts). Owns the observability package and telemetry config.
+- #9: evaluation suite (DeepEval metrics, custom evaluations, golden set, LLM-as-judge, red-team tests, CI gate). Owns evals/ and eval tests.
+- #10: tests, performance testing, target-cloud deployment and CI/CD (integration tests, load tests, Docker Compose, infra/IaC, GitHub Actions, RUN.md, .env.example). Owns tests/, tests/perf/, infra/, .github/workflows/, docker-compose.yml, scripts/, scripts/dev.sh, RUN.md, .env.example and dependsOn all implementation steps. It must write docker-compose.yml, .env.example, scripts/dev.sh and a short RUN.md (clone, copy .env.example, docker compose up, or run locally/in WSL).`
 
 async function projectSnapshot(root: string): Promise<string> {
   try {
@@ -104,7 +107,7 @@ async function requestAnthropicPlan(
   const response = await client.messages.create(
     {
       model: resolveModel(),
-      max_tokens: 4000,
+      max_tokens: 6000,
       system,
       messages: [{ role: 'user', content: userPrompt }]
     },
@@ -125,7 +128,7 @@ async function requestOpenRouterPlan(
       headers: openRouterHeaders(key),
       body: JSON.stringify({
         model: resolveOpenRouterModel(),
-        max_tokens: 4000,
+        max_tokens: 6000,
         stream: false,
         messages: [
           { role: 'system', content: system },
@@ -153,10 +156,22 @@ async function requestOpenRouterPlan(
   return openRouterCompletionText(body)
 }
 
+function requirementCatalog(fullDesignDoc: string): string {
+  const requirements = parseDesignRequirements(fullDesignDoc)
+  if (!requirements.length) return ''
+  const lines = requirements.map((requirement) => {
+    const text = requirement.text.length > 180 ? `${requirement.text.slice(0, 179)}…` : requirement.text
+    const meta = [requirement.kind, requirement.section].filter(Boolean).join(', ')
+    return `- ${requirement.id}${meta ? ` (${meta})` : ''}: ${text}`
+  })
+  return `\n\nNumbered requirements in the saved design document (declare which IDs each step satisfies in "requirements"; cover every one with at least one step):\n${lines.join('\n')}`
+}
+
 export async function requestPlan(
   goal: string,
   root: string,
-  savedDesignDoc = ''
+  savedDesignDoc = '',
+  fullDesignDoc = savedDesignDoc
 ): Promise<PlanDraft> {
   const apiKey = resolveApiKey()
   const fallbackKey = resolveOpenRouterKey()
@@ -174,8 +189,9 @@ export async function requestPlan(
           : ''
       }`
     : '\n\nNo saved design document yet: derive ownership and interfaces from the goal and the project entries.'
+  const catalogBlock = requirementCatalog(fullDesignDoc)
   const system = `${PLANNER_PROMPT}\n\n${QUALITY_RULES}`
-  const context = `Goal:\n${goal}\n\nProject root: ${root}\nTop-level entries: ${await projectSnapshot(root)}${designBlock}`
+  const context = `Goal:\n${goal}\n\nProject root: ${root}\nTop-level entries: ${await projectSnapshot(root)}${designBlock}${catalogBlock}`
   let directError: unknown = null
   let previousError = ''
   for (let attempt = 0; attempt < 2; attempt += 1) {

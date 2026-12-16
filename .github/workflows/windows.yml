@@ -1,0 +1,72 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Package NSIS installer
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          WIN_CSC_PUBLISHER_NAME: ${{ secrets.WIN_CSC_PUBLISHER_NAME }}
+        run: npx electron-builder --win nsis --publish never
+
+      - name: Verify installer signature
+        shell: pwsh
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+        run: |
+          if (-not $env:WIN_CSC_LINK) {
+            Write-Host "No WIN_CSC_LINK secret configured; skipping Authenticode verification for this unsigned build."
+            exit 0
+          }
+          $installer = Get-Item "release/SmartIDE-Setup.exe"
+          $signature = Get-AuthenticodeSignature $installer.FullName
+          Write-Host "Installer signature: $($signature.Status) — $($signature.SignerCertificate.Subject)"
+          if ($signature.Status -ne 'Valid') {
+            throw "SmartIDE-Setup.exe signature is $($signature.Status), expected Valid."
+          }
+          $exe = Get-ChildItem "release/win-unpacked" -Filter "SmartIDE.exe" | Select-Object -First 1
+          if ($exe) {
+            $appSignature = Get-AuthenticodeSignature $exe.FullName
+            if ($appSignature.Status -ne 'Valid') {
+              throw "SmartIDE.exe signature is $($appSignature.Status), expected Valid."
+            }
+          }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartide-windows
+          path: |
+            release/SmartIDE-Setup.exe
+            release/SmartIDE-Setup.exe.blockmap
+            release/latest.yml
+          if-no-files-found: error

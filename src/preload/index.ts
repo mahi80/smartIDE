@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/ipc'
 import type {
+  AcceptanceMatrix,
   ChatApprovalRequest,
   ChatContext,
   ChatToolEvent,
@@ -22,6 +23,8 @@ import type {
   DesignReviseResult,
   EditorFileChanged,
   EditorSnapshot,
+  EvalProgress,
+  EvalReport,
   GitActionResult,
   GitStatusInfo,
   HighlightTarget,
@@ -237,7 +240,32 @@ contextBridge.exposeInMainWorld('smartide', {
     merge: (id: string) => ipcRenderer.invoke(IPC.runsMerge, id) as Promise<RunInfo>,
     discard: (id: string) => ipcRenderer.invoke(IPC.runsDiscard, id),
     remove: (id: string) => ipcRenderer.invoke(IPC.runsRemove, id),
+    verify: (id: string) => ipcRenderer.invoke(IPC.runsVerify, id) as Promise<RunInfo>,
+    verifyImage: (id: string, name: string) =>
+      ipcRenderer.invoke(IPC.runsVerifyImage, id, name) as Promise<string | null>,
     onEvent: (callback: (event: RunEvent) => void) => subscribe(IPC.runsEvent, callback)
+  },
+  acceptance: {
+    matrix: () => ipcRenderer.invoke(IPC.acceptanceMatrix) as Promise<AcceptanceMatrix>,
+    exportPdf: () => ipcRenderer.invoke(IPC.acceptanceExportPdf) as Promise<SavedFile | null>
+  },
+  eval: {
+    runInterview: (maxQuestions?: number) =>
+      ipcRenderer.invoke(IPC.evalInterviewRun, maxQuestions) as Promise<EvalReport>,
+    cancelInterview: () => ipcRenderer.invoke(IPC.evalInterviewCancel) as Promise<void>,
+    onInterviewProgress: (callback: (progress: EvalProgress) => void) =>
+      subscribe(IPC.evalInterviewProgress, callback)
+  },
+  audio: {
+    linuxStart: () => ipcRenderer.invoke(IPC.audioLinuxStart) as Promise<void>,
+    linuxStop: () => ipcRenderer.invoke(IPC.audioLinuxStop) as Promise<void>,
+    onLinuxLevel: (callback: (level: number) => void) =>
+      subscribe(IPC.audioLinuxLevel, callback),
+    onLinuxSegment: (callback: (samples: Float32Array) => void) =>
+      subscribe(IPC.audioLinuxSegment, callback),
+    onLinuxError: (callback: (message: string) => void) =>
+      subscribe(IPC.audioLinuxError, callback),
+    onLinuxEnded: (callback: () => void) => subscribe(IPC.audioLinuxEnded, callback)
   },
   plans: {
     status: () => ipcRenderer.invoke(IPC.plansStatus) as Promise<PlanStoreStatus>,

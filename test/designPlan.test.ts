@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   buildDesignPlanPrompt,
+  DEFAULT_ARCHITECTURE_CHECKS,
   DESIGN_PLAN_SYSTEM,
   PLAN_PROMPT_PLACEHOLDER
 } from '../src/main/designPlanCore.ts'
@@ -32,6 +33,38 @@ test('bundled design template covers the required areas', () => {
     assert.ok(template.includes(needle), `template should mention ${needle}`)
   }
   assert.ok(template.includes(PLAN_PROMPT_PLACEHOLDER))
+})
+
+test('bundled design template includes the default cloud architecture checks', () => {
+  for (const needle of [
+    'supervisor/agent router',
+    'Model router',
+    'MCP server requirement',
+    'Tool-call authorization for agents',
+    'Key Vault and secret flow',
+    'Per-tool-call audit',
+    'token cost tracking',
+    'Target cloud mapping',
+    'Infrastructure as code',
+    'Security hotspots',
+    'Architecture defaults verified'
+  ]) {
+    assert.ok(template.includes(needle), `template should mention ${needle}`)
+  }
+})
+
+test('design plan prompt treats default architecture checks as mandatory for any cloud', () => {
+  assert.ok(DEFAULT_ARCHITECTURE_CHECKS.length >= 8)
+  for (const check of DEFAULT_ARCHITECTURE_CHECKS) {
+    assert.ok(DESIGN_PLAN_SYSTEM.includes(check), `system prompt should include ${check}`)
+  }
+  assert.match(DESIGN_PLAN_SYSTEM, /mandatory architecture check for any cloud/)
+  assert.match(DESIGN_PLAN_SYSTEM, /never drop a check because the vendor differs/)
+  const prompt = buildDesignPlanPrompt(template, 'Build an AWS claims assistant.')
+  assert.match(prompt, /Default architecture checks to verify in the target cloud/)
+  assert.match(prompt, /required for every cloud/)
+  assert.ok(prompt.includes('MCP server requirement'))
+  assert.ok(prompt.includes('Key Vault'))
 })
 
 test('builds a plan prompt with the template filled and the raw plan prompt verbatim', () => {
