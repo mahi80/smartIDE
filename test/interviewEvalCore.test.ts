@@ -29,11 +29,17 @@ const design = readFileSync('resources/design.md', 'utf8')
 const prep = readFileSync('resources/prep.md', 'utf8')
 const emptyEvidence: EvalEvidence = { prep: '', design: '', build: '', acceptance: '' }
 
-test('contentTerms normalizes requirement IDs and drops stopwords', () => {
-  const terms = contentTerms('The design uses FR-1 and NFR-2.2 with PostgreSQL for the agent.')
+test('contentTerms normalizes requirement IDs, folds plurals and drops stopwords', () => {
+  const terms = contentTerms(
+    'The design uses FR-1 and NFR-2.2 with PostgreSQL services, policies, analysis and business rules for the agent.'
+  )
   assert.ok(terms.includes('fr_1'))
   assert.ok(terms.includes('nfr_2_2'))
   assert.ok(terms.includes('postgresql'))
+  assert.ok(terms.includes('service'))
+  assert.ok(terms.includes('policy'))
+  assert.ok(terms.includes('business'))
+  assert.ok(terms.includes('analysis'))
   assert.ok(!terms.includes('the'))
   assert.ok(!terms.includes('with'))
 })
@@ -68,7 +74,9 @@ test('buildGoldenQuestions builds design, prep and build questions from seeded d
 
   const buildQuestion = questions.find((question) => question.kind === 'build')
   assert.ok(buildQuestion)
-  assert.deepEqual(buildQuestion.expectedTerms, ['FR-1'])
+  assert.equal(buildQuestion.expectedTerms[0], 'FR-1')
+  assert.ok(buildQuestion.expectedTerms.length <= 5)
+  assert.ok(buildQuestion.expectedTerms.includes('copilot'))
 
   const ids = questions.map((question) => question.id)
   assert.equal(new Set(ids).size, ids.length)
@@ -105,6 +113,45 @@ test('buildGoldenQuestions ignores fenced code headings and placeholder lines', 
   assert.equal(questions.length, 1)
   assert.ok(questions[0].question.includes('architecture'))
   assert.ok(!questions[0].source.includes('Risks'))
+})
+
+test('golden design questions rank expected terms by real frequency, not first mention', () => {
+  const doc = [
+    '# Doc',
+    '## 4. Architecture',
+    'Alpha introduces beta and gamma once, then alpha repeats beta, and alpha repeats again with gamma and delta.',
+    'Alpha and beta close the section so alpha and beta end up most frequent.'
+  ].join('\n')
+  const [question] = buildGoldenQuestions({ prep: '', design: doc, build: '', acceptance: '' })
+  assert.ok(question)
+  assert.deepEqual(question.expectedTerms.slice(0, 3), ['alpha', 'beta', 'gamma'])
+})
+
+test('golden design questions skip pure numbers and keep plurals folded', () => {
+  const doc = [
+    '# Doc',
+    '## 1. Problem and business outcome',
+    'Underwriters spend 100 hours on memos; 100 memos are reviewed by underwriters, and underwriters draft memos with credit memory.'
+  ].join('\n')
+  const [question] = buildGoldenQuestions({ prep: '', design: doc, build: '', acceptance: '' })
+  assert.ok(question)
+  assert.ok(question.expectedTerms.includes('underwriter'))
+  assert.ok(question.expectedTerms.includes('memo'))
+  assert.ok(!question.expectedTerms.includes('100'))
+  assert.ok(question.expectedTerms.length <= 5)
+})
+
+test('build question falls back to status prose when no requirement is covered', () => {
+  const acceptance = [
+    'Acceptance matrix (0/35 requirements covered, 0 verified):',
+    '- Design §4 FR-1, not yet covered by a plan step — Answer questions with citations'
+  ].join('\n')
+  const [question] = buildGoldenQuestions({ prep: '', design: '', build: '', acceptance })
+  assert.ok(question)
+  assert.ok(question.expectedTerms.length > 0)
+  assert.ok(question.expectedTerms.length <= 5)
+  assert.ok(!question.expectedTerms.some((term) => /^(?:FR|NFR|SEC|EVAL|REQ)-/i.test(term)))
+  assert.ok(question.expectedTerms.includes('covered'))
 })
 
 test('collectHeadingNumbers ignores headings inside code fences', () => {
@@ -171,6 +218,49 @@ test('gradeAnswer rewards grounded answers and flags invented citations', () => 
   const empty = gradeAnswer(question, '   ', evidence)
   assert.equal(empty.label, 'error')
   assert.deepEqual(emptyGrade(), empty)
+})
+
+test('gradeAnswer matches expected facts across plural variants', () => {
+  const evidence: EvalEvidence = {
+    prep: '',
+    design: '# Doc\n\n## 4. Architecture\n\nUnderwriters follow policies and draft memos from credit data.\n',
+    build: '',
+    acceptance: ''
+  }
+  const question: EvalQuestion = {
+    id: 'D1',
+    kind: 'design',
+    question: 'How does it work?',
+    section: '§4 Architecture',
+    expectedTerms: ['underwriter', 'policy', 'memo'],
+    source: ''
+  }
+  const grade = gradeAnswer(question, 'Underwriters follow policies and write memos.', evidence)
+  assert.equal(grade.factRecall, 1)
+  assert.equal(grade.label, 'grounded')
+})
+
+test('gradeAnswer matches derived word forms without matching unrelated lookalikes', () => {
+  const evidence: EvalEvidence = {
+    prep: '',
+    design: '# Doc\n\n## 4. Architecture\n\nThe service validates tokens before routing and the deployment uses agents.\n',
+    build: '',
+    acceptance: ''
+  }
+  const question: EvalQuestion = {
+    id: 'D1',
+    kind: 'design',
+    question: 'How does it work?',
+    section: '§4 Architecture',
+    expectedTerms: ['validation', 'deploy', 'agent', 'contract'],
+    source: ''
+  }
+  const grade = gradeAnswer(
+    question,
+    'The service validates tokens before routing; the agentic deployment is not a contrast.',
+    evidence
+  )
+  assert.equal(grade.factRecall, 0.75)
 })
 
 test('summarizeEval aggregates rates, percentiles and counts', () => {

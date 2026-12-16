@@ -37,7 +37,8 @@ const STOPWORDS = new Set([
   'verified', 'plan', 'status', 'current', 'live', 'design', 'document', 'work', 'works',
   'working', 'different', 'difference', 'between', 'whats', 'lets', 'keep', 'keeps',
   'kept', 'well', 'just', 'like', 'also', 'much', 'many', 'still', 'even', 'own', 'same',
-  'non', 'pre', 'overall', 'part', 'parts', 'first', 'new', 'way', 'ways', 'thing', 'things'
+  'non', 'pre', 'overall', 'part', 'parts', 'first', 'new', 'way', 'ways', 'thing', 'things',
+  'yet'
 ])
 
 function normalizeRequirementTokens(text: string): string {
@@ -48,28 +49,42 @@ function normalizeRequirementTokens(text: string): string {
     })
 }
 
-export function contentTerms(text: string): string[] {
+function foldPlural(token: string): string {
+  if (token.length <= 3 || /[^a-z]/.test(token)) return token
+  if (token.endsWith('ies') && token.length > 4) return `${token.slice(0, -3)}y`
+  if (/(?:ses|xes|zes|ches|shes)$/.test(token)) return token.slice(0, -2)
+  if (token.endsWith('s') && !/(?:ss|us|is)$/.test(token)) return token.slice(0, -1)
+  return token
+}
+
+function tokenStream(text: string): string[] {
   const tokens = normalizeRequirementTokens(text).match(/[a-z0-9_]+/g) ?? []
-  const seen = new Set<string>()
   const out: string[] = []
   for (const token of tokens) {
     if (token.length < 3) continue
     if (STOPWORDS.has(token)) continue
     if (/^_+$/.test(token)) continue
-    if (seen.has(token)) continue
-    seen.add(token)
-    out.push(token)
+    const folded = foldPlural(token)
+    if (STOPWORDS.has(folded)) continue
+    out.push(folded)
   }
   return out
 }
 
-function extractExpectedTerms(text: string, limit = 6): string[] {
+export function contentTerms(text: string): string[] {
+  return [...new Set(tokenStream(text))]
+}
+
+export const EXPECTED_TERM_LIMIT = 5
+
+function extractExpectedTerms(text: string, limit = EXPECTED_TERM_LIMIT): string[] {
   const counts = new Map<string, number>()
   const order = new Map<string, number>()
   let index = 0
-  for (const term of contentTerms(text)) {
+  for (const term of tokenStream(text)) {
+    if (/^\d+$/.test(term)) continue
+    if (!counts.has(term)) order.set(term, index++)
     counts.set(term, (counts.get(term) ?? 0) + 1)
-    if (!order.has(term)) order.set(term, index++)
   }
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || (order.get(a[0]) ?? 0) - (order.get(b[0]) ?? 0))
@@ -212,7 +227,7 @@ export function buildGoldenQuestions(
     if (body.length < 40) continue
     const topic = DESIGN_TOPICS.find((candidate) => candidate.match.test(section.title))
     if (!topic) continue
-    const expectedTerms = extractExpectedTerms(body, 6)
+    const expectedTerms = extractExpectedTerms(body)
     if (!expectedTerms.length) continue
     designPool.push(
       makeQuestion(
@@ -233,7 +248,7 @@ export function buildGoldenQuestions(
         if (!match) continue
         const question = match[1].replace(/\s+/g, ' ').trim()
         const answer = match[2].trim()
-        const expectedTerms = extractExpectedTerms(answer, 6)
+        const expectedTerms = extractExpectedTerms(answer)
         if (!expectedTerms.length) continue
         prepPool.push(makeQuestion('prep', question, 'prep · ready one-liners', expectedTerms, answer))
       }
@@ -242,22 +257,36 @@ export function buildGoldenQuestions(
     if (body.length < 40) continue
     const topic = PREP_TOPICS.find((candidate) => candidate.match.test(section.title))
     if (!topic) continue
-    const expectedTerms = extractExpectedTerms(body, 6)
+    const expectedTerms = extractExpectedTerms(body)
     if (!expectedTerms.length) continue
     prepTopicPool.push(makeQuestion('prep', topic.ask, `prep · ${section.title}`, expectedTerms, body))
   }
 
   if (evidence.acceptance.trim() || evidence.build.trim()) {
-    const requirementIds = [
-      ...new Set(
-        (evidence.acceptance.match(/\b(?:FR|NFR|SEC|EVAL|REQ)-\d+(?:\.\d+)*\b/gi) ?? []).map((id) =>
-          id.toUpperCase()
-        )
-      )
-    ].slice(0, 6)
-    const expectedTerms = requirementIds.length
-      ? requirementIds
-      : extractExpectedTerms(evidence.build, 6)
+    const coveredIds: string[] = []
+    for (const line of evidence.acceptance.split('\n')) {
+      const match = line.match(/\b((?:FR|NFR|SEC|EVAL|REQ)-\d+(?:\.\d+)*)\b/i)
+      if (!match) continue
+      if (/not yet covered/i.test(line)) continue
+      const id = match[1].toUpperCase()
+      if (!coveredIds.includes(id)) coveredIds.push(id)
+    }
+    const expectedTerms = coveredIds.slice(0, 3)
+    if (expectedTerms.length < EXPECTED_TERM_LIMIT) {
+      const acceptanceHead = coveredIds.length
+        ? ''
+        : (evidence.acceptance
+            .split('\n')
+            .find((line) => line.trim() && !line.trim().startsWith('- ')) ?? '')
+      const prose = [evidence.build, acceptanceHead]
+        .join('\n')
+        .replace(/\b(?:FR|NFR|SEC|EVAL|REQ)-\d+(?:\.\d+)*\b/gi, ' ')
+      for (const term of extractExpectedTerms(prose, EXPECTED_TERM_LIMIT - expectedTerms.length)) {
+        if (!expectedTerms.some((existing) => contentTerms(existing).includes(term))) {
+          expectedTerms.push(term)
+        }
+      }
+    }
     if (expectedTerms.length) {
       buildPool.push(
         makeQuestion(
@@ -354,8 +383,20 @@ export function validateCitations(
   return { citations, invented: citations.filter((citation) => !citation.valid).length }
 }
 
-export function emptyGrade(label: EvalGrade['label'] = 'error'): EvalGrade {
-  return {
+function shareStem(a: string, b: string): boolean {
+  if (a === b) return true
+  if (!/^[a-z]+$/.test(a) || !/^[a-z]+$/.test(b)) return false
+  if (a.length < 5 || b.length < 5) return false
+  let common = 0
+  while (common < a.length && common < b.length && a[common] === b[common]) common += 1
+  return common >= Math.max(5, Math.min(a.length, b.length) - 1)
+}
+
+function answerHasTerm(answerTerms: string[], expected: string): boolean {
+  return answerTerms.some((term) => shareStem(term, expected))
+}
+
+export function emptyGrade(label: EvalGrade['label'] = 'error'): EvalGrade {  return {
     grounding: 0,
     factRecall: 0,
     fromDesignState: false,
@@ -386,7 +427,7 @@ export function gradeAnswer(
   let recallHits = 0
   for (const term of expected) {
     const pieces = contentTerms(term)
-    if (pieces.length && pieces.every((piece) => answerSet.has(piece))) recallHits += 1
+    if (pieces.length && pieces.every((piece) => answerHasTerm(answerTerms, piece))) recallHits += 1
   }
   const factRecall = expected.length ? recallHits / expected.length : 0
 
