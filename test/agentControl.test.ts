@@ -23,6 +23,8 @@ function run(overrides: Partial<RunInfo> & { id: string }): RunInfo {
     label: null,
     lastSteer: null,
     merged: false,
+    leadReview: false,
+    reviewOf: null,
     pendingApproval: null,
     ...overrides
   }

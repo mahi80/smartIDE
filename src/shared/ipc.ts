@@ -58,6 +58,7 @@ export const IPC = {
   settingsSaveGitlabToken: 'settings:save-gitlab-token',
   settingsSavePgUrl: 'settings:save-pg-url',
   settingsSaveRuntime: 'settings:save-runtime',
+  settingsSaveTeamLead: 'settings:save-team-lead',
   settingsListModels: 'settings:list-models',
   wslStatus: 'wsl:status',
   phoneStatus: 'phone:status',

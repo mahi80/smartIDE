@@ -42,6 +42,7 @@ import {
   gitRebaseOnto,
   gitRemoveWorktree
 } from './git'
+import { buildLeadReviewTask, LEAD_REVIEW_DIRECTIVE, leadRunTitle } from './leadCore'
 import { logError, logLine } from './log'
 import { requestPlan } from './planner'
 import { createCheckpointStore, type CheckpointStore } from './planStore'
@@ -60,6 +61,7 @@ export class PlanManager {
   private readonly completing = new Set<string>()
   private readonly scheduling = new Set<string>()
   private readonly reschedule = new Set<string>()
+  private readonly leadSpawning = new Set<string>()
   private store: CheckpointStore | null = null
   private storeError: string | undefined
   private readonly ready: Promise<void>
@@ -68,7 +70,8 @@ export class PlanManager {
   constructor(
     private readonly send: RunSend,
     private readonly runs: RunManager,
-    private readonly gates: GateRunner = new GateRunner()
+    private readonly gates: GateRunner = new GateRunner(),
+    private readonly leadEnabled?: () => boolean
   ) {
     this.unsubscribeRuns = runs.subscribe((run) => this.onRun(run))
     this.ready = this.init()
@@ -134,7 +137,8 @@ export class PlanManager {
       checkpoint: this.store?.kind ?? 'file',
       autoApprove: autoApprove !== false,
       error: null,
-      merged: false
+      merged: false,
+      leadRunId: null
     }
     this.records.set(plan.id, plan)
     await this.persist(plan)
@@ -247,6 +251,17 @@ export class PlanManager {
     const plan = this.require(id)
     if (plan.status !== 'done') throw new Error('Only completed plans can be merged.')
     if (plan.merged) throw new Error('This plan is already merged.')
+    const lead = plan.leadRunId ? this.runs.info(plan.leadRunId) : null
+    if (
+      this.leadSpawning.has(id) ||
+      (lead &&
+        !lead.merged &&
+        ['queued', 'running', 'waiting', 'paused'].includes(lead.status))
+    ) {
+      throw new Error(
+        'The team lead review is still running. Wait for it to finish, then merge the plan.'
+      )
+    }
     const completed = plan.steps.filter((step) => step.status === 'done' && step.branch)
     if (completed.length === 0) throw new Error('This plan has no completed branches to merge.')
     const ungated = completed.find((step) => normalizeGate(step.gate).status !== 'passed')
@@ -337,6 +352,33 @@ export class PlanManager {
         throw new Error(plan.error)
       }
     }
+    if (lead && !lead.merged && lead.status === 'done' && lead.worktree && lead.branch) {
+      try {
+        await gitCommitWorktree(lead.worktree, `smartide plan ${plan.id}: team lead review fixes`)
+        await gitMergeBranchIntoHead(
+          plan.root,
+          lead.branch,
+          `smartide plan ${plan.id}: merge team lead review into ${target}`
+        )
+      } catch (error) {
+        throw new Error(`Could not merge the team lead review: ${messageOf(error)}`)
+      }
+      await gitRemoveWorktree(plan.root, lead.worktree).catch((error) => logError('plans', error))
+      await gitDeleteBranch(plan.root, lead.branch)
+      this.runs.markMerged(lead.id)
+      logLine('plans', `merged team lead review run ${lead.id} into ${target}`)
+      const leadGate = await this.gates.run(plan.root, {
+        verify: true,
+        reuseVerification: null,
+        artifactKey: `${plan.id}-lead`
+      })
+      if (leadGate.status === 'failed') {
+        const detail = gateFailureSummary({ checks: leadGate.checks, error: null })
+        plan.error = `Gate failed on ${target} after merging the team lead review: ${detail}`
+        await this.refresh(plan)
+        throw new Error(plan.error)
+      }
+    }
     for (const step of plan.steps) {
       if (step.worktree) {
         await gitRemoveWorktree(plan.root, step.worktree).catch((error) => logError('plans', error))
@@ -405,6 +447,7 @@ export class PlanManager {
           : []
         plan.contractsSha = typeof plan.contractsSha === 'string' && plan.contractsSha ? plan.contractsSha : null
         plan.mergeSummary = plan.mergeSummary ?? null
+        plan.leadRunId = typeof plan.leadRunId === 'string' && plan.leadRunId ? plan.leadRunId : null
         plan.steps = plan.steps.map((step, index) => normalizeStep(step, index))
         if (plan.status === 'running') {
           plan.status = 'interrupted'
@@ -671,6 +714,51 @@ export class PlanManager {
     }
     await this.persist(plan)
     this.emit(plan)
+    if (
+      plan.status === 'done' &&
+      !plan.merged &&
+      !plan.leadRunId &&
+      this.leadEnabled?.()
+    ) {
+      void this.spawnLead(plan).catch((error) => logError('plans', error))
+    }
+  }
+
+  private async spawnLead(plan: PlanInfo): Promise<void> {
+    if (this.leadSpawning.has(plan.id)) return
+    if (plan.merged || plan.leadRunId || plan.status !== 'done') return
+    const branches = plan.steps
+      .filter((step) => step.status === 'done' && step.branch)
+      .map((step) => step.branch as string)
+      .slice(0, 8)
+    if (!branches.length) return
+    this.leadSpawning.add(plan.id)
+    try {
+      const steps = plan.steps.map((step) => `${step.label || step.id} — ${step.title}`)
+      const run = await this.runs.create({
+        task: buildLeadReviewTask({ title: plan.title, goal: plan.goal, steps }),
+        root: plan.root,
+        title: leadRunTitle(plan.title),
+        merge: branches,
+        leadReview: true,
+        autoApprove: plan.autoApprove,
+        maxIterations: 24,
+        directive: LEAD_REVIEW_DIRECTIVE,
+        verify: false
+      })
+      if (plan.status !== 'done' || plan.merged) {
+        this.runs.cancel(run.id)
+        return
+      }
+      plan.leadRunId = run.id
+      logLine('plans', `team lead review queued ${plan.id} run=${run.id}`)
+      await this.persist(plan)
+      this.emit(plan)
+    } catch (error) {
+      logError('plans', error)
+    } finally {
+      this.leadSpawning.delete(plan.id)
+    }
   }
 
   private async persist(plan: PlanInfo): Promise<void> {
@@ -771,6 +859,7 @@ function clonePlan(plan: PlanInfo): PlanInfo {
   return {
     ...plan,
     autoApprove: plan.autoApprove !== false,
+    leadRunId: plan.leadRunId ?? null,
     contracts: (plan.contracts ?? []).map((contract) => ({ ...contract })),
     mergeSummary: plan.mergeSummary
       ? {

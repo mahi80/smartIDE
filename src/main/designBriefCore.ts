@@ -136,3 +136,76 @@ export function buildBuildSummary(
   const text = lines.join('\n')
   return text.length <= maxLength ? text : `${text.slice(0, maxLength).trimEnd()}\n…(truncated)`
 }
+
+function runMemoryLine(run: RunInfo): string {
+  const meta = [`${run.status}`]
+  if (run.leadReview) meta.push('team lead review')
+  if (run.label) meta.push(run.label)
+  if (run.branch) meta.push(`branch ${run.branch}`)
+  const parts = [`- Run "${run.title}" (${meta.join(', ')})`]
+  const files = run.changedFiles.map((change) => change.path)
+  if (files.length) {
+    const head = files.slice(0, 6).join(', ')
+    parts.push(`files: ${head}${files.length > 6 ? ` (+${files.length - 6} more)` : ''}`)
+  }
+  if (run.pendingApproval) parts.push(`waiting for approval: ${run.pendingApproval.command}`)
+  if (run.error) parts.push(`error: ${run.error.replace(/\s+/g, ' ').slice(0, 220)}`)
+  else if (run.summary) parts.push(`summary: ${run.summary.replace(/\s+/g, ' ').slice(0, 240)}`)
+  return parts.join('; ')
+}
+
+export function buildRunMemory(
+  plans: PlanInfo[],
+  runs: RunInfo[],
+  maxLength = 2_600
+): string {
+  const runsById = new Map(runs.map((run) => [run.id, run]))
+  const plannedRunIds = new Set<string>()
+  const lines: string[] = []
+  const relevantPlans = plans
+    .filter(
+      (plan) =>
+        plan.status === 'running' ||
+        plan.status === 'interrupted' ||
+        plan.steps.some((step) => Boolean(step.runId))
+    )
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 3)
+
+  for (const plan of relevantPlans) {
+    const done = plan.steps.filter((step) => step.status === 'done').length
+    lines.push(
+      `- Plan "${plan.title}" (${plan.status}, ${done}/${plan.steps.length} steps done${plan.merged ? ', merged' : ''})`
+    )
+    for (const step of plan.steps.slice(0, 8)) {
+      if (step.runId) plannedRunIds.add(step.runId)
+      const run = step.runId ? runsById.get(step.runId) : undefined
+      let line = `  - ${step.label || step.id} [${step.status}] ${step.title}`
+      if (run) {
+        line += ` — run ${run.status}`
+        const files = run.changedFiles.map((change) => change.path)
+        if (files.length) line += `, files: ${files.slice(0, 4).join(', ')}`
+        if (run.pendingApproval) line += `, waiting for approval: ${run.pendingApproval.command}`
+        if (run.error) line += `, error: ${run.error.replace(/\s+/g, ' ').slice(0, 160)}`
+      }
+      lines.push(line)
+    }
+    if (plan.leadRunId) {
+      const lead = runsById.get(plan.leadRunId)
+      lines.push(`  - Team lead review: ${lead ? lead.status : 'queued'}`)
+    }
+    if (plan.error) lines.push(`  Plan error: ${plan.error.replace(/\s+/g, ' ').slice(0, 200)}`)
+  }
+
+  const standalone = runs.filter(
+    (run) => !plannedRunIds.has(run.id) && (run.worktree || run.status === 'running')
+  )
+  for (const run of standalone.slice(0, 8)) lines.push(runMemoryLine(run))
+
+  if (!lines.length) return ''
+  const text = [
+    'Background agent memory (shared orchestrator state for plans and runs; use it to answer what the agents are doing. It refreshes with each chat request and can lag a few seconds.)',
+    ...lines
+  ].join('\n')
+  return text.length <= maxLength ? text : `${text.slice(0, maxLength).trimEnd()}\n…(truncated)`
+}

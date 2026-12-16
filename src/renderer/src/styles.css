@@ -559,6 +559,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   background: #07090d;
+  overflow: hidden;
 }
 
 .split-grip {
@@ -2416,6 +2417,22 @@ body.resizing-y {
   font-family: var(--mono);
 }
 
+.ide-project-group.run .ide-project-title {
+  color: #9ecbff;
+}
+
+.ide-run-badge {
+  color: #9ecbff;
+  border: 1px solid rgba(110, 168, 254, 0.35);
+  background: rgba(110, 168, 254, 0.14);
+  border-radius: 999px;
+  padding: 0 5px;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-family: var(--mono);
+}
+
 .ide-project-x {
   margin-left: auto;
   opacity: 0;
@@ -3390,6 +3407,7 @@ body.resizing-y {
 .ide-runs {
   flex: none;
   height: 380px;
+  max-height: 55%;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -3409,6 +3427,7 @@ body.resizing-y {
   left: 0;
   z-index: 80;
   height: auto;
+  max-height: none;
   background: #0b0f16;
   box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.5);
 }
@@ -3471,6 +3490,20 @@ body.resizing-y {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.runs-lead-badge {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 196, 112, 0.45);
+  border-radius: 999px;
+  background: rgba(255, 196, 112, 0.14);
+  color: #ffc470;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: 1px;
 }
 
 .runs-tab-empty {

@@ -42,6 +42,7 @@ export interface SettingsStatus {
   runtime: RuntimeKind
   wslDistro: string
   overlayClickThrough: boolean
+  teamLeadReview: boolean
 }
 
 export interface LicenseStatus {
@@ -332,6 +333,7 @@ export interface ChatContext {
   snapshot: EditorSnapshot | null
   mode?: Mode
   directive?: string
+  memory?: string
   attachments?: ChatAttachment[]
 }
 
@@ -541,6 +543,8 @@ export interface RunInfo {
   lastSteer: string | null
   pendingApproval: ChatApprovalRequest | null
   merged: boolean
+  leadReview: boolean
+  reviewOf: string | null
   verify?: boolean
   verification?: VerifyReport | null
   repairAttempts?: number
@@ -561,6 +565,8 @@ export interface RunCreateRequest {
   worktree?: string
   branch?: string
   baseSha?: string
+  leadReview?: boolean
+  reviewOf?: string
   verify?: boolean
 }
 
@@ -657,6 +663,7 @@ export interface PlanInfo {
   autoApprove: boolean
   error: string | null
   merged: boolean
+  leadRunId?: string | null
   contracts?: PlanContract[]
   contractsSha?: string | null
   mergeSummary?: MergeSummary | null
@@ -949,6 +956,7 @@ export interface SmartIdeApi {
     saveGitlabToken(key: string): Promise<SaveResult>
     savePgUrl(url: string): Promise<SaveResult>
     saveRuntime(runtime: RuntimeKind, distro: string): Promise<SaveResult>
+    saveTeamLead(enabled: boolean): Promise<SaveResult>
     listModels(provider: Provider, refresh?: boolean): Promise<ModelListResult>
   }
   transcript: {

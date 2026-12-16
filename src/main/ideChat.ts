@@ -1528,6 +1528,7 @@ function buildUserMessage(
       `${label}: ${item.name}${item.path ? ` (${item.path})` : ''}:\n~~~\n${item.text}\n~~~`
     )
   }
+  if (context.memory?.trim()) parts.push(context.memory.trim())
   parts.push(context.directive ?? MODE_RULES[context.mode ?? 'explain'])
   parts.push(`User request:\n${prompt}`)
   const text = parts.join('\n\n')

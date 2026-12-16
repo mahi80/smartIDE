@@ -85,11 +85,9 @@ export function wslShellArgs(distro: string, script: string): string[] {
 
 export async function ensureWslPython(distro: string): Promise<string> {
   const script = [
-    'if [ -x "$HOME/.smartide/venv/bin/python" ]; then printf "%s" "$HOME/.smartide/venv/bin/python"; exit 0; fi',
-    'mkdir -p "$HOME/.smartide"',
-    'if python3 -m venv "$HOME/.smartide/venv" >/dev/null 2>&1; then printf "%s" "$HOME/.smartide/venv/bin/python"; exit 0; fi',
-    'if command -v python3 >/dev/null 2>&1; then printf "%s" "python3"; exit 0; fi',
-    'echo "python3 is not installed in this distro. Run: sudo apt install python3 python3-venv" >&2',
+    'if command -v uv >/dev/null 2>&1; then p="$(uv python find 2>/dev/null)"; if [ -n "$p" ] && [ -x "$p" ]; then printf "%s" "$p"; exit 0; fi; fi',
+    'if command -v python3 >/dev/null 2>&1; then command -v python3; exit 0; fi',
+    'echo "python3 is not installed in this distro. Install uv (https://docs.astral.sh/uv/) or run: sudo apt install python3" >&2',
     'exit 3'
   ].join('\n')
 

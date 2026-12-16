@@ -613,6 +613,7 @@ export function RunsPanel({
           >
             <span className={`runs-dot ${run.status}`} />
             <span className="runs-tab-title">
+              {run.leadReview && <span className="runs-lead-badge">lead</span>}
               {run.label ? `${run.label} ` : ''}
               {run.title}
             </span>

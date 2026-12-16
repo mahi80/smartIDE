@@ -23,6 +23,7 @@ interface StoredSettings {
   runtime?: RuntimeKind
   wslDistro?: string
   overlayClickThrough?: boolean
+  teamLeadReview?: boolean
 }
 
 function settingsPath(): string {
@@ -212,6 +213,21 @@ export function resolveOverlayClickThrough(): boolean {
   return readSettings().overlayClickThrough === true
 }
 
+export function resolveTeamLeadReview(): boolean {
+  const fromEnv = process.env.SMARTIDE_TEAM_LEAD?.trim().toLowerCase()
+  if (['off', 'false', '0', 'no'].includes(fromEnv ?? '')) return false
+  if (['on', 'true', '1', 'yes'].includes(fromEnv ?? '')) return true
+  return readSettings().teamLeadReview !== false
+}
+
+export function saveTeamLeadReview(value: boolean): SettingsStatus {
+  const settings = readSettings()
+  if (value) delete settings.teamLeadReview
+  else settings.teamLeadReview = false
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
 export function saveOverlayClickThrough(value: boolean): SettingsStatus {
   const settings = readSettings()
   if (value) settings.overlayClickThrough = true
@@ -248,7 +264,8 @@ export function getSettingsStatus(): SettingsStatus {
     pgUrlSource: pgEnv ? 'env' : pgStored ? 'stored' : 'none',
     runtime: resolveRuntime(),
     wslDistro: resolveWslDistro(),
-    overlayClickThrough: resolveOverlayClickThrough()
+    overlayClickThrough: resolveOverlayClickThrough(),
+    teamLeadReview: resolveTeamLeadReview()
   }
 }
 
