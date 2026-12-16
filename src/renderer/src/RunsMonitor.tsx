@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
+import { planProgress } from '../../shared/plan'
 import type { ChatApprovalRequest, PlanEvent, PlanInfo, RunEvent, RunInfo } from '../../shared/types'
 import { DemoPanel } from './DemoPanel'
 
@@ -164,6 +165,10 @@ export function RunsMonitor(): ReactElement {
     [...plans]
       .filter((plan) => plan.status === 'done')
       .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+  const livePlans = [...plans]
+    .filter((plan) => ['running', 'interrupted', 'draft'].includes(plan.status))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 3)
 
   return (
     <div className="monitor">
@@ -178,6 +183,20 @@ export function RunsMonitor(): ReactElement {
       </header>
 
       {error && <div className="monitor-error">{error}</div>}
+
+      {livePlans.map((plan) => {
+        const progress = planProgress(plan.steps)
+        return (
+          <div key={plan.id} className="monitor-plan" title={plan.goal}>
+            <span className={`runs-dot ${plan.status}`} />
+            <span className="monitor-plan-title">{plan.title}</span>
+            <span className="monitor-plan-progress">
+              {progress.done}/{progress.total}
+            </span>
+            <span className="monitor-state">{plan.status}</span>
+          </div>
+        )
+      })}
 
       <div className="monitor-note">
         ponytail mode: least code that works; agents report what they skipped

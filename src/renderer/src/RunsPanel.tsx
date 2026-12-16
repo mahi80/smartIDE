@@ -884,12 +884,14 @@ export function RunsPanel({
               </div>
             ))}
           </div>
-          <DemoPanel
-            root={currentPlan.root}
-            planId={currentPlan.id}
-            planStatus={currentPlan.status}
-            planMerged={currentPlan.merged}
-          />
+          {currentPlan.status === 'done' && (
+            <DemoPanel
+              root={currentPlan.root}
+              planId={currentPlan.id}
+              planStatus={currentPlan.status}
+              planMerged={currentPlan.merged}
+            />
+          )}
         </div>
       )}
 

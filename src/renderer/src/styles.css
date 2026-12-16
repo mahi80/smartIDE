@@ -4474,6 +4474,31 @@ body.resizing-y {
   color: var(--muted);
 }
 
+.monitor-plan {
+  margin: 6px 10px 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82em;
+}
+
+.monitor-plan-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.monitor-plan-progress {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .monitor-demo {
   padding: 8px 10px 0;
 }

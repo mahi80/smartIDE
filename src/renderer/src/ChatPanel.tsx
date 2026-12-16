@@ -51,6 +51,17 @@ type Entry =
 
 let nextEntryId = 1
 
+const CHAT_STORE_KEY = 'smartide.chat.entries'
+const CHAT_STORE_LIMIT = 80
+
+function persistableEntry(entry: Entry): boolean {
+  return (
+    entry.kind === 'user' ||
+    entry.kind === 'note' ||
+    (entry.kind === 'assistant' && !entry.streaming)
+  )
+}
+
 function cleanError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -121,6 +132,44 @@ export function ChatPanel({
   const [attachError, setAttachError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    if (guest) return
+    try {
+      const raw = window.localStorage.getItem(CHAT_STORE_KEY)
+      if (!raw) return
+      const stored = JSON.parse(raw) as Entry[]
+      if (!Array.isArray(stored) || !stored.length) return
+      const valid = stored.filter(
+        (entry) => entry && typeof entry === 'object' && typeof entry.id === 'number'
+      )
+      if (!valid.length) return
+      setEntries(valid)
+      nextEntryId = Math.max(
+        nextEntryId,
+        valid.reduce(
+          (max, entry) => Math.max(max, typeof entry.id === 'number' ? entry.id : 0),
+          0
+        ) + 1
+      )
+    } catch {
+      /* corrupt or unavailable storage: start fresh */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (guest) return
+    try {
+      window.localStorage.setItem(
+        CHAT_STORE_KEY,
+        JSON.stringify(entries.filter(persistableEntry).slice(-CHAT_STORE_LIMIT))
+      )
+    } catch {
+      /* storage full or unavailable */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entries])
 
   useEffect(() => {
     if (!open || guest) return

@@ -36,8 +36,10 @@ import {
   gitCommitWorktree,
   gitCurrentBranch,
   gitDeleteBranch,
+  gitHasCommits,
   gitHasTrackedChanges,
   gitHeadSha,
+  gitIsRepo,
   gitMergeBranchIntoHead,
   gitRebaseOnto,
   gitRemoveWorktree
@@ -159,6 +161,13 @@ export class PlanManager {
     await this.ready
     const plan = this.require(id)
     if (plan.status !== 'draft') throw new Error('This plan has already been started.')
+    try {
+      await this.assertRunnableRoot(plan.root)
+    } catch (error) {
+      plan.error = messageOf(error)
+      await this.refresh(plan)
+      throw new Error(plan.error)
+    }
     plan.status = 'running'
     plan.error = null
     try {
@@ -178,6 +187,13 @@ export class PlanManager {
     const plan = this.require(id)
     if (plan.status !== 'interrupted') {
       throw new Error('Only interrupted plans can be resumed.')
+    }
+    try {
+      await this.assertRunnableRoot(plan.root)
+    } catch (error) {
+      plan.error = messageOf(error)
+      await this.refresh(plan)
+      throw new Error(plan.error)
     }
     try {
       await this.pinContracts(plan)
@@ -572,6 +588,17 @@ export class PlanManager {
       step.status = 'running'
     }
     void this.refresh(plan)
+  }
+
+  private async assertRunnableRoot(root: string): Promise<void> {
+    if (!(await gitIsRepo(root))) {
+      throw new Error(
+        'Plans need a Git repository so each step gets an isolated worktree. Run `git init` in this folder and commit, or pick another project.'
+      )
+    }
+    if (!(await gitHasCommits(root))) {
+      throw new Error('Make an initial commit first; plan steps branch from HEAD.')
+    }
   }
 
   private async pinContracts(plan: PlanInfo): Promise<void> {
