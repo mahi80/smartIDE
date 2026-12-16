@@ -23,6 +23,11 @@ export function resolvePython(): string {
       // directory does not exist
     }
   }
+  // python.org's install manager keeps only a shim in <LocalAppData>\Python\bin.
+  if (localAppData) {
+    const shim = join(localAppData, 'Python', 'bin', 'python.exe')
+    if (existsSync(shim)) candidates.push(shim)
+  }
 
   candidates.sort((a, b) => {
     const uv = Number(b.includes('pythoncore-')) - Number(a.includes('pythoncore-'))
