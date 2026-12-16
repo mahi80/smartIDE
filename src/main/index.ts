@@ -47,6 +47,9 @@ import { CollabHost } from './collab/host'
 import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from './designChat'
 import { buildAcceptanceMatrix, formatAcceptanceSummary } from './acceptanceCore'
 import { exportAcceptancePdf } from './acceptance'
+import { pickChatAttachments } from './chatAttachments'
+import { buildCodeGraphView } from './codeGraph'
+import { normalizeChatAttachments } from '../shared/chatAttachments'
 import { LinuxSystemAudio } from './linuxAudio'
 import { buildBuildSummary } from './designBriefCore'
 import { DemoRunner } from './demoRun'
@@ -687,6 +690,13 @@ function registerIpc(): void {
     void chat?.sendMessage(String(text ?? ''), normalized)
   })
 
+  ipcMain.handle(IPC.chatPickAttachment, async (_event, root: unknown) => {
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    if (collabGuest?.isActive) throw new Error('Guest sessions cannot attach local diagrams.')
+    return pickChatAttachments(dialogParent(), root)
+  })
+
   ipcMain.handle(IPC.chatCancel, () => {
     if (collabGuest?.isActive) {
       collabGuest.sendChatCancel()
@@ -1316,6 +1326,14 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.acceptanceMatrix, () => acceptanceMatrix())
 
+  ipcMain.handle(IPC.codeGraphBuild, async (_event, root: unknown) => {
+    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const plans = planManager ? await planManager.list() : []
+    const runs = runManager ? runManager.list() : []
+    const matrix = buildAcceptanceMatrix(doc.text, plans, runs)
+    return buildCodeGraphView(root, matrix, plans, runs)
+  })
+
   ipcMain.handle(IPC.audioLinuxStart, (event) => linuxAudio.start(event.sender))
   ipcMain.handle(IPC.audioLinuxStop, () => {
     linuxAudio.stop()
@@ -1815,7 +1833,8 @@ function normalizeChatContext(value: unknown): ChatContext | null {
     activeName: typeof raw.activeName === 'string' ? raw.activeName : null,
     dirty: raw.dirty === true,
     snapshot,
-    mode: isMode(raw.mode) ? raw.mode : undefined
+    mode: isMode(raw.mode) ? raw.mode : undefined,
+    attachments: normalizeChatAttachments(raw.attachments)
   }
 }
 

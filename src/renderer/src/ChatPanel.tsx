@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import type {
+  ChatAttachment,
   ChatContext,
   ChatToolEvent,
   EditorSnapshot,
@@ -11,6 +12,7 @@ import type {
   RunInfo,
   SettingsStatus
 } from '../../shared/types'
+import { MAX_CHAT_ATTACHMENTS, formatAttachmentSize } from '../../shared/chatAttachments'
 import { stripHighlightTag } from '../../shared/highlightTag'
 import { MarkdownLite } from './MarkdownLite'
 
@@ -41,7 +43,7 @@ interface ApprovalEntry {
 }
 
 type Entry =
-  | { kind: 'user'; id: number; text: string }
+  | { kind: 'user'; id: number; text: string; attachments?: ChatAttachment[] }
   | { kind: 'assistant'; id: number; text: string; streaming: boolean; error?: boolean }
   | ToolEntry
   | ApprovalEntry
@@ -115,6 +117,8 @@ export function ChatPanel({
   const [modelError, setModelError] = useState<string | null>(null)
   const [plans, setPlans] = useState<PlanInfo[]>([])
   const [agentRuns, setAgentRuns] = useState<RunInfo[]>([])
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([])
+  const [attachError, setAttachError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -306,9 +310,45 @@ export function ChatPanel({
     if (open) inputRef.current?.focus()
   }, [open])
 
+  const attachmentRoot = (): string | null => {
+    if (activePath) {
+      const match = projects.find(
+        (tree) =>
+          activePath === tree.root ||
+          activePath.startsWith(`${tree.root}\\`) ||
+          activePath.startsWith(`${tree.root}/`)
+      )
+      if (match) return match.root
+    }
+    return projects[0]?.root ?? null
+  }
+
+  const pickAttachment = async (): Promise<void> => {
+    if (busy || guest || !projects.length) return
+    if (pendingAttachments.length >= MAX_CHAT_ATTACHMENTS) {
+      setAttachError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} diagrams per message.`)
+      return
+    }
+    setAttachError(null)
+    try {
+      const picked = await window.smartide.chat.pickAttachment(attachmentRoot())
+      if (!picked.length) return
+      setPendingAttachments((previous) =>
+        [...previous, ...picked].slice(0, MAX_CHAT_ATTACHMENTS)
+      )
+    } catch (error) {
+      setAttachError(cleanError(error))
+    }
+  }
+
+  const removeAttachment = (index: number): void => {
+    setPendingAttachments((previous) => previous.filter((_, itemIndex) => itemIndex !== index))
+  }
+
   const send = (): void => {
     const text = input.trim()
-    if (!text || busy) return
+    const attachments = pendingAttachments
+    if ((!text && attachments.length === 0) || busy) return
     if (!projects.length) {
       setEntries((previous) => [
         ...previous,
@@ -322,11 +362,22 @@ export function ChatPanel({
       activeName,
       dirty,
       snapshot: readSnapshot(),
-      mode
+      mode,
+      attachments: attachments.length ? attachments : undefined
     }
     setInput('')
+    setPendingAttachments([])
+    setAttachError(null)
     setBusy(true)
-    setEntries((previous) => [...previous, { kind: 'user', id: nextEntryId++, text }])
+    setEntries((previous) => [
+      ...previous,
+      {
+        kind: 'user',
+        id: nextEntryId++,
+        text,
+        attachments: attachments.length ? attachments : undefined
+      }
+    ])
     void window.smartide.chat.send(text, context).catch((error) => {
       setBusy(false)
       setEntries((previous) => [
@@ -354,6 +405,8 @@ export function ChatPanel({
     await window.smartide.chat.reset()
     setEntries([])
     setInput('')
+    setPendingAttachments([])
+    setAttachError(null)
     inputRef.current?.focus()
   }
 
@@ -540,7 +593,26 @@ export function ChatPanel({
           if (entry.kind === 'user') {
             return (
               <div key={`u-${entry.id}`} className="chat-entry user">
-                <div className="chat-user-bubble">{entry.text}</div>
+                <div className="chat-user-bubble">
+                  {entry.attachments && entry.attachments.length > 0 && (
+                    <div className="chat-user-attachments">
+                      {entry.attachments.map((attachment, index) => (
+                        <span key={index} className="chat-user-attachment" title={attachment.path ?? attachment.name}>
+                          {attachment.data && attachment.mediaType.startsWith('image/') ? (
+                            <img
+                              src={`data:${attachment.mediaType};base64,${attachment.data}`}
+                              alt={attachment.name}
+                            />
+                          ) : (
+                            <span className="chat-attachment-glyph">▤</span>
+                          )}
+                          <span>{attachment.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {entry.text && <span>{entry.text}</span>}
+                </div>
               </div>
             )
           }
@@ -620,6 +692,41 @@ export function ChatPanel({
             </button>
           ))}
         </div>
+        {pendingAttachments.length > 0 && (
+          <div className="chat-attachments" aria-label="Attached diagrams">
+            {pendingAttachments.map((attachment, index) => (
+              <span
+                key={`${attachment.name}-${index}`}
+                className="chat-attachment-chip"
+                title={attachment.path ?? attachment.name}
+              >
+                {attachment.data && attachment.mediaType.startsWith('image/') ? (
+                  <img
+                    src={`data:${attachment.mediaType};base64,${attachment.data}`}
+                    alt={attachment.name}
+                  />
+                ) : (
+                  <span className="chat-attachment-glyph">▤</span>
+                )}
+                <span className="chat-attachment-name">{attachment.name}</span>
+                <span className="chat-attachment-size">
+                  {formatAttachmentSize(attachment.size)}
+                </span>
+                <button
+                  type="button"
+                  className="chat-attachment-x"
+                  onClick={() => removeAttachment(index)}
+                  disabled={busy}
+                  title={`Remove ${attachment.name}`}
+                  aria-label={`Remove ${attachment.name}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        {attachError && <div className="chat-attach-error">{attachError}</div>}
         <textarea
           ref={inputRef}
           value={input}
@@ -634,11 +741,24 @@ export function ChatPanel({
           }
         />
         <div className="chat-compose-row">
-          <span className="chat-hint">
-            {guest
-              ? 'Enter sends · Shift+Enter newline · edits apply on the host'
-              : 'Enter sends · Shift+Enter newline · edits apply immediately'}
-          </span>
+          <div className="chat-compose-left">
+            {!guest && (
+              <button
+                type="button"
+                className="ide-mini chat-attach-btn"
+                onClick={() => void pickAttachment()}
+                disabled={busy || !projects.length || pendingAttachments.length >= MAX_CHAT_ATTACHMENTS}
+                title="Attach an architecture or network diagram image (PNG, JPG, WEBP) or diagram source (MMD, draw.io, SVG, Markdown, YAML)"
+              >
+                Attach diagram
+              </button>
+            )}
+            <span className="chat-hint">
+              {guest
+                ? 'Enter sends · Shift+Enter newline · edits apply on the host'
+                : 'Enter sends · Shift+Enter newline · edits apply immediately'}
+            </span>
+          </div>
           {busy ? (
             <button className="stop" onClick={stop}>
               Stop
@@ -647,7 +767,7 @@ export function ChatPanel({
             <button
               className="primary"
               onClick={send}
-              disabled={!input.trim() || !projects.length}
+              disabled={(!input.trim() && pendingAttachments.length === 0) || !projects.length}
               title="Send"
             >
               Send

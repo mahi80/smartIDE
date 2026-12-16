@@ -293,6 +293,15 @@ export interface DesignReviseResult {
   canceled?: boolean
 }
 
+export interface ChatAttachment {
+  name: string
+  mediaType: string
+  data?: string
+  text?: string
+  path?: string
+  size?: number
+}
+
 export interface ChatContext {
   roots: string[]
   activePath: string | null
@@ -301,6 +310,7 @@ export interface ChatContext {
   snapshot: EditorSnapshot | null
   mode?: Mode
   directive?: string
+  attachments?: ChatAttachment[]
 }
 
 export interface HighlightTarget {
@@ -649,6 +659,65 @@ export interface PlanValidation {
   ok: boolean
 }
 
+export type CodeLanguage = 'typescript' | 'javascript' | 'python' | 'java' | 'other'
+
+export interface CodeGraphNode {
+  id: string
+  label: string
+  language: CodeLanguage
+  dir: string
+  loc: number
+  symbols: string[]
+  imports: string[]
+  importedBy: string[]
+  requirements: string[]
+  steps: string[]
+  status: AcceptanceStatus | 'none'
+  changed: boolean
+}
+
+export interface CodeGraphEdge {
+  from: string
+  to: string
+}
+
+export interface CodeGraphRequirement {
+  id: string
+  kind: RequirementKind
+  text: string
+  status: AcceptanceStatus
+  files: string[]
+  steps: string[]
+  matchedBy: 'run' | 'owns' | 'inferred' | 'none'
+}
+
+export interface CodeGraphStats {
+  files: number
+  edges: number
+  mappedRequirements: number
+  languages: Record<string, number>
+}
+
+export interface CodeGraph {
+  root: string
+  name: string
+  generatedAt: number
+  nodes: CodeGraphNode[]
+  edges: CodeGraphEdge[]
+  requirements: CodeGraphRequirement[]
+  stats: CodeGraphStats
+  truncated: boolean
+  notes: string[]
+}
+
+export interface BlastRadius {
+  nodeId: string
+  direct: string[]
+  transitive: string[]
+  requirements: string[]
+  pendingRequirements: string[]
+}
+
 export interface PlanCreateRequest {
   goal: string
   root: string
@@ -853,6 +922,7 @@ export interface SmartIdeApi {
   }
   chat: {
     send(text: string, context: ChatContext): Promise<unknown>
+    pickAttachment(root: string | null): Promise<ChatAttachment[]>
     cancel(): Promise<unknown>
     reset(): Promise<unknown>
     undo(): Promise<ChatUndoResult>
@@ -882,6 +952,9 @@ export interface SmartIdeApi {
   acceptance: {
     matrix(): Promise<AcceptanceMatrix>
     exportPdf(): Promise<SavedFile | null>
+  }
+  codeGraph: {
+    build(root: string): Promise<CodeGraph>
   }
   eval: {
     runInterview(maxQuestions?: number): Promise<EvalReport>

@@ -14,8 +14,14 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { IPC } from '../shared/ipc'
 import { parseHighlightTag } from '../shared/highlightTag'
 import { isAgentAction, type AgentAction } from '../shared/agentRef'
+import {
+  DIAGRAM_ATTACHMENT_PROMPT,
+  attachmentMessageParts,
+  normalizeChatAttachments
+} from '../shared/chatAttachments'
 import type { AgentControlHandler } from './agentControl'
 import type {
+  ChatAttachment,
   ChatContext,
   ChatToolEvent,
   ChatUndoResult,
@@ -573,7 +579,12 @@ export class IdeChatAgent {
       emit(IPC.chatError, 'The assistant is still working. Stop it or wait for it to finish.')
       return
     }
-    const prompt = text.trim()
+    const attachments = normalizeChatAttachments(context.attachments)
+    const prompt =
+      text.trim() ||
+      (attachments.length
+        ? 'Review the attached diagram(s): list components, connections and what is still pending, and use them for the design document, requirements or plan.'
+        : '')
     if (!prompt) return
 
     // Claim the run before the first await so two callers cannot interleave history.
@@ -617,11 +628,12 @@ export class IdeChatAgent {
     const mark = this.history.length
     this.history.push({
       role: 'user',
-      content: buildUserMessage(prompt, context, roots)
+      content: buildUserMessage(prompt, context, roots, attachments)
     })
 
     const graphAvailable = this.graphRoots.length > 0
     const sections = [SYSTEM_PROMPT, PONYTAIL_RULES, QUALITY_RULES, DESIGN_PROMPT]
+    if (attachments.length) sections.push(DIAGRAM_ATTACHMENT_PROMPT)
     if (graphAvailable) sections.push(GRAPH_PROMPT)
     if (this.planAllowed) sections.push(PLAN_PROMPT)
     const attachedSkills = await resolveSkillsForPrompt(roots, prompt).catch(() => [])
@@ -1478,7 +1490,12 @@ function pickActiveRoot(roots: string[], activePath: string | null): string {
   return roots[0]
 }
 
-function buildUserMessage(prompt: string, context: ChatContext, roots: string[]): string {
+function buildUserMessage(
+  prompt: string,
+  context: ChatContext,
+  roots: string[],
+  attachments: ChatAttachment[] = []
+): string | Anthropic.ContentBlockParam[] {
   const parts: string[] = [
     `Open project folders:\n${roots.map((root) => `- ${root}`).join('\n')}`
   ]
@@ -1498,9 +1515,33 @@ function buildUserMessage(prompt: string, context: ChatContext, roots: string[])
       `Unsaved editor buffer around the cursor (from line ${snapshot.windowStartLine}):\n~~~\n${truncate(snapshot.windowText, 10_000)}\n~~~`
     )
   }
+  const attachmentParts = attachmentMessageParts(attachments)
+  if (attachmentParts.notes.length) {
+    parts.push(
+      `Attached diagrams:\n${attachmentParts.notes.map((note) => `- ${note}`).join('\n')}\nUse the attached images and saved diagram sources for the design, requirements, BRD or plan.`
+    )
+  }
+  for (const item of attachmentParts.inlineTexts) {
+    parts.push(
+      `Diagram source: ${item.name}${item.path ? ` (${item.path})` : ''}:\n~~~\n${item.text}\n~~~`
+    )
+  }
   parts.push(context.directive ?? MODE_RULES[context.mode ?? 'explain'])
   parts.push(`User request:\n${prompt}`)
-  return parts.join('\n\n')
+  const text = parts.join('\n\n')
+  if (!attachmentParts.images.length) return text
+  const blocks: Anthropic.ContentBlockParam[] = [{ type: 'text', text }]
+  for (const image of attachmentParts.images) {
+    blocks.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: image.mediaType as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp',
+        data: image.data
+      }
+    })
+  }
+  return blocks
 }
 
 function describeTool(name: string, input: Record<string, unknown>): string {

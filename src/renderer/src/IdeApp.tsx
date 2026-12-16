@@ -12,6 +12,7 @@ import type {
 } from '../../shared/types'
 import { ChatPanel } from './ChatPanel'
 import { CloneDialog } from './CloneDialog'
+import { CodeGraphDialog } from './CodeGraphDialog'
 import { CollabDialog } from './CollabDialog'
 import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
@@ -41,6 +42,7 @@ export function IdeApp(): ReactElement {
   const [sideOpen, setSideOpen] = useState(true)
   const [cloneOpen, setCloneOpen] = useState(false)
   const [gitOpen, setGitOpen] = useState<string | null>(null)
+  const [graphOpen, setGraphOpen] = useState<string | null>(null)
   const [chatOpen, setChatOpen] = useState(true)
   const [runsOpen, setRunsOpen] = useState(false)
   const [runsExpanded, setRunsExpanded] = useState(false)
@@ -465,6 +467,15 @@ export function IdeApp(): ReactElement {
               Git
             </button>
           )}
+          {!isGuest && (
+            <button
+              onClick={() => setGraphOpen(gitRootForEditor() ?? projects[0]?.root ?? null)}
+              disabled={busy || projects.length === 0}
+              title="Code dependency graph with blast radius and FR/NFR requirement coverage"
+            >
+              Graph
+            </button>
+          )}
           <button
             className={collab.role !== 'none' ? 'on' : undefined}
             onClick={() => void openCollab()}
@@ -738,6 +749,13 @@ export function IdeApp(): ReactElement {
           projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
           initialRoot={gitOpen}
           onClose={() => setGitOpen(null)}
+        />
+      )}
+      {graphOpen && (
+        <CodeGraphDialog
+          projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
+          initialRoot={graphOpen}
+          onClose={() => setGraphOpen(null)}
         />
       )}
       {collabOpen && (

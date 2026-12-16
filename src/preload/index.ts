@@ -3,10 +3,12 @@ import { IPC } from '../shared/ipc'
 import type {
   AcceptanceMatrix,
   ChatApprovalRequest,
+  ChatAttachment,
   ChatContext,
   ChatToolEvent,
   ChatUndoResult,
   CloudCloneResult,
+  CodeGraph,
   CloudProvider,
   CloudRepo,
   DemoEvent,
@@ -215,6 +217,8 @@ contextBridge.exposeInMainWorld('smartide', {
   },
   chat: {
     send: (text: string, context: ChatContext) => ipcRenderer.invoke(IPC.chatSend, text, context),
+    pickAttachment: (root: string | null) =>
+      ipcRenderer.invoke(IPC.chatPickAttachment, root) as Promise<ChatAttachment[]>,
     cancel: () => ipcRenderer.invoke(IPC.chatCancel),
     reset: () => ipcRenderer.invoke(IPC.chatReset),
     undo: () => ipcRenderer.invoke(IPC.chatUndo) as Promise<ChatUndoResult>,
@@ -249,6 +253,9 @@ contextBridge.exposeInMainWorld('smartide', {
   acceptance: {
     matrix: () => ipcRenderer.invoke(IPC.acceptanceMatrix) as Promise<AcceptanceMatrix>,
     exportPdf: () => ipcRenderer.invoke(IPC.acceptanceExportPdf) as Promise<SavedFile | null>
+  },
+  codeGraph: {
+    build: (root: string) => ipcRenderer.invoke(IPC.codeGraphBuild, root) as Promise<CodeGraph>
   },
   eval: {
     runInterview: (maxQuestions?: number) =>
