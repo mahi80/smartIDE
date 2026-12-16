@@ -4,6 +4,8 @@ import { net } from 'electron'
 import {
   looksLikeTemplateDesignDoc,
   parsePlanText,
+  planDependencyOrphans,
+  repairPlanDependencies,
   trimDesignDoc,
   type PlanDraft
 } from '../shared/plan'
@@ -55,7 +57,7 @@ Rules:
 - designRef: the exact design-document section heading this step implements, or "" when there is no design document.
 - requirements: IDs of the numbered design requirements this step satisfies (for example ["FR-1","NFR-3","SEC-2","EVAL-1"]). Use only IDs from the requirement catalog supplied with the design document. Every catalog requirement must appear in at least one step; a step with no matching requirement uses [].
 - task: a self-contained instruction naming the files, expected behavior, interfaces and contracts from the design document, and the acceptance checks (tests, lint, typecheck or build to run). Never ask questions.
-- dependsOn: ids of earlier steps only. Steps that touch disjoint files should leave dependsOn empty so they run in parallel.
+- dependsOn: ids of earlier steps only. Steps that touch disjoint files should leave dependsOn empty so they run in parallel, except that when the plan has a foundation or scaffold step (the one owning shared contracts, root manifests, tooling or Docker/CI files), every other step must include that step's id in dependsOn; only the foundation step has an empty dependsOn.
 - The final step must verify the integrated work (lint, tests, typecheck, build) and depend on the implementation steps.
 - Keep the plan minimal; do not invent unrelated work.
 
@@ -202,6 +204,7 @@ export async function requestPlan(
   const context = `Goal:\n${goal}\n\nProject root: ${root}\nTop-level entries: ${await projectSnapshot(root)}${designBlock}${catalogBlock}`
   let directError: unknown = null
   let previousError = ''
+  let repairedFallback: PlanDraft | null = null
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const userPrompt = attempt
       ? `${context}\n\nYour previous answer was rejected: ${previousError}\nReturn corrected JSON only. Keep it compact so it fits in one response: at most 8 steps, each task under 600 characters, and at most 3 contracts with content under 1,200 characters each. No prose or markdown fences.`
@@ -231,10 +234,22 @@ export async function requestPlan(
       if (result.truncated) {
         throw new Error('The planner response hit the model output limit.')
       }
-      return parsePlanText(result.text, runTitle(goal, 60))
+      const draft = parsePlanText(result.text, runTitle(goal, 60))
+      const orphans = planDependencyOrphans(draft.steps)
+      if (orphans.length) {
+        repairedFallback = repairPlanDependencies(draft)
+        if (attempt === 0) {
+          throw new Error(
+            `Steps ${orphans.map((step) => step.label).join(', ')} have no dependencies; every step other than the foundation step must depend on the foundation step.`
+          )
+        }
+        return repairedFallback
+      }
+      return draft
     } catch (error) {
       previousError = errorText(error)
     }
   }
+  if (repairedFallback) return repairedFallback
   throw new Error(`The planner could not produce a valid plan: ${previousError}`)
 }

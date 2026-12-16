@@ -5,11 +5,14 @@ import {
   contractsExcerpt,
   derivePlanStatus,
   designSectionExcerpt,
+  foundationStepIndex,
   looksLikeTemplateDesignDoc,
   parsePlanText,
+  planDependencyOrphans,
   planLayers,
   planOrder,
   planProgress,
+  repairPlanDependencies,
   trimDesignDoc
 } from '../src/shared/plan.ts'
 
@@ -236,6 +239,39 @@ test('planProgress counts completed steps', () => {
     planProgress([step('a', 'done'), step('b', 'failed'), step('c', 'done')]),
     { done: 2, total: 3 }
   )
+})
+
+test('foundation detection and dependency repair are domain agnostic', () => {
+  const draft = parsePlanText(
+    JSON.stringify({
+      title: 'Warehouse tracker',
+      steps: [
+        { id: 'base', label: '#1', title: 'Scaffold workspace', task: 'Create tooling and shared contracts', owns: ['package.json', '.smartide/contracts/api.yaml', 'Dockerfile'] },
+        { id: 'inventory', label: '#2', title: 'Inventory API', task: 'Build inventory module', owns: ['api/inventory.ts'], dependsOn: ['base'] },
+        { id: 'dashboard', label: '#3', title: 'React dashboard', task: 'Build dashboard UI', owns: ['ui/src'] }
+      ]
+    }),
+    'fallback'
+  )
+  assert.equal(foundationStepIndex(draft.steps), 0)
+  assert.deepEqual(planDependencyOrphans(draft.steps).map((step) => step.label), ['#3'])
+  const repaired = repairPlanDependencies(draft)
+  assert.deepEqual(repaired.steps[2].dependsOn, ['base'])
+  assert.deepEqual(repaired.steps[1].dependsOn, ['base'])
+
+  const noFoundation = parsePlanText(
+    JSON.stringify({
+      title: 'Docs and scripts',
+      steps: [
+        { id: 'guides', label: '#1', title: 'Write guides', task: 'Write docs', owns: ['docs/'] },
+        { id: 'lint', label: '#2', title: 'Add lint rules', task: 'Configure lint', owns: ['eslint.config.js'] }
+      ]
+    }),
+    'fallback'
+  )
+  assert.equal(foundationStepIndex(noFoundation.steps), -1)
+  assert.deepEqual(planDependencyOrphans(noFoundation.steps), [])
+  assert.deepEqual(repairPlanDependencies(noFoundation), noFoundation)
 })
 
 test('parsePlanText normalizes shared contracts and dedupes paths', () => {

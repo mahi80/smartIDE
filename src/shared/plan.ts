@@ -276,6 +276,58 @@ export function planOrder(steps: Pick<PlanDraftStep, 'id' | 'dependsOn'>[]): str
   return planLayers(steps).flat()
 }
 
+const FOUNDATION_OWN_PATTERNS: RegExp[] = [
+  /(^|\/)(package\.json|pyproject\.toml|requirements[^/]*\.txt|cargo\.toml|go\.mod|pom\.xml|build\.gradle(?:\.kts)?|gemfile|composer\.json)$/i,
+  /(^|\/)(openapi|swagger)\.ya?ml$/i,
+  /(^|\/)[^/]*schema\.(?:prisma|sql|json)$/i,
+  /(^|\/)(\.smartide\/contracts|contracts)(\/|$)/i,
+  /(^|\/)docker-compose\.ya?ml$/i,
+  /(^|\/)dockerfile$/i
+]
+const FOUNDATION_TEXT =
+  /\b(scaffold(?:ing)?|tooling|bootstrap|monorepo|project setup|shared contracts?|foundation|initiali[sz]e)\b/i
+
+function normalizedOwnPath(value: string): string {
+  return value.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '').toLowerCase()
+}
+
+export function foundationStepIndex(steps: PlanDraftStep[]): number {
+  let best = -1
+  let bestScore = 0
+  steps.forEach((step, index) => {
+    const owns = step.owns.map(normalizedOwnPath).filter(Boolean)
+    let score = FOUNDATION_OWN_PATTERNS.filter((pattern) => owns.some((item) => pattern.test(item))).length
+    if (score > 0 && FOUNDATION_TEXT.test(`${step.title} ${step.task.slice(0, 300)}`)) score += 2
+    if (score > bestScore) {
+      best = index
+      bestScore = score
+    }
+  })
+  if (best >= 0) return best
+  return steps.findIndex(
+    (step) => step.owns.length > 0 && FOUNDATION_TEXT.test(`${step.title} ${step.task.slice(0, 300)}`)
+  )
+}
+
+export function planDependencyOrphans(steps: PlanDraftStep[]): PlanDraftStep[] {
+  const foundation = foundationStepIndex(steps)
+  if (foundation < 0) return []
+  return steps.filter((step, index) => index > foundation && step.dependsOn.length === 0)
+}
+
+export function repairPlanDependencies(plan: PlanDraft): PlanDraft {
+  const foundation = foundationStepIndex(plan.steps)
+  if (foundation < 0) return plan
+  const root = plan.steps[foundation]
+  let changed = false
+  const steps = plan.steps.map((step, index) => {
+    if (index <= foundation || step.dependsOn.length > 0) return step
+    changed = true
+    return { ...step, dependsOn: [root.id] }
+  })
+  return changed ? { ...plan, steps } : plan
+}
+
 export function planLayers(steps: Pick<PlanDraftStep, 'id' | 'dependsOn'>[]): string[][] {
   const remaining = new Map(steps.map((step) => [step.id, new Set(step.dependsOn)]))
   const done = new Set<string>()
