@@ -10,6 +10,8 @@ import type {
   AcceptanceStatus,
   DesignDoc,
   EditorSnapshot,
+  EvalProgress,
+  EvalReport,
   Mode,
   SettingsStatus,
   StartedInfo,
@@ -19,6 +21,7 @@ import type {
 import { stripHighlightTag } from '../../shared/highlightTag'
 import { isCodeQuestion, isCodingTask } from '../../shared/interviewIntent'
 import { SystemAudioListener } from './audio'
+import { EvalPanel } from './EvalPanel'
 import { highlightToHtml } from './highlight'
 import { InterviewerPanel } from './InterviewerPanel'
 import { MarkdownLite } from './MarkdownLite'
@@ -152,12 +155,17 @@ export default function App(): ReactElement {
   const [designChat, setDesignChat] = useState<DesignChatItem[]>([])
   const [designAsk, setDesignAsk] = useState('')
   const [designBusy, setDesignBusy] = useState(false)
-  const [designTab, setDesignTab] = useState<'design' | 'plan' | 'acceptance'>('design')
+  const [designTab, setDesignTab] = useState<'design' | 'plan' | 'acceptance' | 'eval'>('design')
   const [matrix, setMatrix] = useState<AcceptanceMatrix | null>(null)
   const [matrixLoading, setMatrixLoading] = useState(false)
   const [matrixError, setMatrixError] = useState<string | null>(null)
   const [matrixExporting, setMatrixExporting] = useState(false)
   const [matrixNotice, setMatrixNotice] = useState<string | null>(null)
+  const [evalReport, setEvalReport] = useState<EvalReport | null>(null)
+  const [evalRunning, setEvalRunning] = useState(false)
+  const [evalProgress, setEvalProgress] = useState<EvalProgress | null>(null)
+  const [evalError, setEvalError] = useState<string | null>(null)
+  const [evalNotice, setEvalNotice] = useState<string | null>(null)
   const [planPrompt, setPlanPrompt] = useState('')
   const [designProgress, setDesignProgress] = useState(0)
   const designDeltaRef = useRef(0)
@@ -298,6 +306,9 @@ export default function App(): ReactElement {
           designProgressAtRef.current = now
           setDesignProgress(designDeltaRef.current)
         }
+      }),
+      window.smartide.eval.onInterviewProgress((progress: EvalProgress) => {
+        setEvalProgress(progress)
       })
     ]
 
@@ -395,9 +406,31 @@ export default function App(): ReactElement {
     }
   }
 
-  const selectDesignTab = (tab: 'design' | 'plan' | 'acceptance'): void => {
+  const selectDesignTab = (tab: 'design' | 'plan' | 'acceptance' | 'eval'): void => {
     setDesignTab(tab)
     if (tab === 'acceptance') void loadMatrix()
+  }
+
+  const runEval = async (): Promise<void> => {
+    if (evalRunning) return
+    setEvalRunning(true)
+    setEvalError(null)
+    setEvalNotice(null)
+    setEvalProgress(null)
+    try {
+      const report = await window.smartide.eval.runInterview()
+      setEvalReport(report)
+      if (report.reportPath) setEvalNotice(`Report saved to ${report.reportPath}`)
+    } catch (error) {
+      setEvalError(cleanError(error))
+    } finally {
+      setEvalRunning(false)
+      setEvalProgress(null)
+    }
+  }
+
+  const stopEval = (): void => {
+    void window.smartide.eval.cancelInterview()
   }
 
   const exportMatrixPdf = async (): Promise<void> => {
@@ -425,6 +458,10 @@ export default function App(): ReactElement {
     setMatrix(null)
     setMatrixError(null)
     setMatrixNotice(null)
+    setEvalReport(null)
+    setEvalError(null)
+    setEvalNotice(null)
+    setEvalProgress(null)
     void window.smartide
       .designDoc()
       .then((doc) => {
@@ -592,7 +629,9 @@ export default function App(): ReactElement {
     }
     if (busyRef.current) {
       pendingCallRef.current = item
-      setListenNotice('Queued — answering when the current response finishes.')
+      pendingSolveRef.current = null
+      setListenNotice('Interrupted — answering the new question.')
+      void window.smartide.cancel()
       return
     }
     setListenNotice(null)
@@ -608,7 +647,9 @@ export default function App(): ReactElement {
   const answerCodingTask = (text: string): void => {
     if (busyRef.current) {
       pendingSolveRef.current = text
-      setListenNotice('Queued — answering the coding task when the current response finishes.')
+      pendingCallRef.current = null
+      setListenNotice('Interrupted — answering the new coding task.')
+      void window.smartide.cancel()
       return
     }
     setListenNotice('Coding task detected — answering with code and tests.')
@@ -1088,6 +1129,15 @@ export default function App(): ReactElement {
               >
                 Acceptance
               </button>
+              <button
+                type="button"
+                className={designTab === 'eval' ? 'seg on' : 'seg'}
+                aria-pressed={designTab === 'eval'}
+                onClick={() => selectDesignTab('eval')}
+                disabled={designBusy}
+              >
+                Eval
+              </button>
             </div>
             {designTab === 'plan' ? (
               <div className="design-plan">
@@ -1152,8 +1202,7 @@ export default function App(): ReactElement {
                 </div>
               </div>
             ) : designTab === 'acceptance' ? (
-              <div className="acceptance-panel">
-                <div className="acceptance-head">
+              <div className="acceptance-panel">                <div className="acceptance-head">
                   <div className="acceptance-summary">
                     <strong>Acceptance matrix</strong>
                     <span className="hint">
@@ -1259,6 +1308,16 @@ export default function App(): ReactElement {
                   </div>
                 ) : null}
               </div>
+            ) : designTab === 'eval' ? (
+              <EvalPanel
+                report={evalReport}
+                running={evalRunning}
+                progress={evalProgress}
+                error={evalError}
+                notice={evalNotice}
+                onRun={() => void runEval()}
+                onStop={stopEval}
+              />
             ) : (
               <>
                 {designDoc ? (

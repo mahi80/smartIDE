@@ -46,6 +46,16 @@ export async function ensureDesignDoc(): Promise<void> {
   await seedFromBundled(designDocPath(), 'design.md')
 }
 
+export async function readPrepDoc(): Promise<{ path: string; text: string }> {
+  const file = prepPath()
+  try {
+    const text = await readFile(file, 'utf8')
+    return { path: file, text: text.slice(0, 400_000) }
+  } catch {
+    return { path: file, text: '' }
+  }
+}
+
 export async function readDesignDoc(): Promise<{ path: string; text: string }> {
   const file = designDocPath()
   try {

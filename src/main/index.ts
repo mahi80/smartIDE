@@ -77,17 +77,23 @@ import {
   ensureDesignDoc,
   ensurePrep,
   readDesignDoc,
+  readPrepDoc,
   saveDesignDoc
 } from './prep'
+import { runInterviewEval } from './interviewEval'
 import { scanProject } from './project'
 import { PythonKernel } from './python'
 import { listQoderModels } from './qoder'
 import {
   getSettingsStatus,
   resolveApiKey,
+  resolveClaudeCliModel,
   resolveModel,
+  resolveOpenRouterKey,
+  resolveOpenRouterModel,
   resolveOverlayClickThrough,
   resolveProvider,
+  resolveQoderModel,
   resolveRuntime,
   saveApiKey,
   saveGithubToken,
@@ -1312,6 +1318,48 @@ function registerIpc(): void {
   ipcMain.handle(IPC.acceptanceExportPdf, async () => {
     const matrix = await acceptanceMatrix()
     return exportAcceptancePdf(matrix, dialogParent())
+  })
+
+  let evalActive = false
+  ipcMain.handle(IPC.evalInterviewRun, async (_event, maxQuestions: unknown) => {
+    if (!runner) throw new Error('The assistant is not ready yet.')
+    if (evalActive) throw new Error('An interview evaluation is already running.')
+    const requested = Number(maxQuestions)
+    const limit =
+      Number.isFinite(requested) && requested > 0 ? Math.min(30, Math.floor(requested)) : undefined
+    const provider = resolveProvider()
+    const model =
+      provider === 'anthropic'
+        ? !resolveApiKey() && resolveOpenRouterKey()
+          ? resolveOpenRouterModel()
+          : resolveModel()
+        : provider === 'qoder'
+          ? resolveQoderModel()
+          : resolveClaudeCliModel()
+    const prep = await readPrepDoc().catch(() => ({ path: '', text: '' }))
+    const design = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const plans = planManager ? await planManager.list() : []
+    const runs = runManager ? runManager.list() : []
+    const build = buildBuildSummary(plans, runs)
+    const matrix = await acceptanceMatrix()
+    const acceptance = formatAcceptanceSummary(matrix, 8_000)
+    const target = runner
+    evalActive = true
+    try {
+      return await runInterviewEval({
+        evidence: { prep: prep.text, design: design.text, build, acceptance },
+        provider,
+        model,
+        maxQuestions: limit,
+        generate: (questions, onProgress) => target.evaluateInterview(questions, onProgress),
+        onProgress: (progress) => sendOverlay(IPC.evalInterviewProgress, progress)
+      })
+    } finally {
+      evalActive = false
+    }
+  })
+  ipcMain.handle(IPC.evalInterviewCancel, () => {
+    runner?.cancelInterviewEval()
   })
 
   ipcMain.handle(IPC.transcriptLoad, () => loadTranscript())

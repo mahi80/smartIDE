@@ -23,6 +23,8 @@ import type {
   DesignReviseResult,
   EditorFileChanged,
   EditorSnapshot,
+  EvalProgress,
+  EvalReport,
   GitActionResult,
   GitStatusInfo,
   HighlightTarget,
@@ -246,6 +248,13 @@ contextBridge.exposeInMainWorld('smartide', {
   acceptance: {
     matrix: () => ipcRenderer.invoke(IPC.acceptanceMatrix) as Promise<AcceptanceMatrix>,
     exportPdf: () => ipcRenderer.invoke(IPC.acceptanceExportPdf) as Promise<SavedFile | null>
+  },
+  eval: {
+    runInterview: (maxQuestions?: number) =>
+      ipcRenderer.invoke(IPC.evalInterviewRun, maxQuestions) as Promise<EvalReport>,
+    cancelInterview: () => ipcRenderer.invoke(IPC.evalInterviewCancel) as Promise<void>,
+    onInterviewProgress: (callback: (progress: EvalProgress) => void) =>
+      subscribe(IPC.evalInterviewProgress, callback)
   },
   audio: {
     linuxStart: () => ipcRenderer.invoke(IPC.audioLinuxStart) as Promise<void>,

@@ -417,6 +417,75 @@ export interface AcceptanceMatrix {
   summary: string
 }
 
+export type EvalQuestionKind = 'design' | 'prep' | 'build'
+
+export interface EvalQuestion {
+  id: string
+  kind: EvalQuestionKind
+  question: string
+  section: string
+  expectedTerms: string[]
+  source: string
+}
+
+export interface EvalCitation {
+  text: string
+  valid: boolean
+}
+
+export type EvalGradeLabel = 'grounded' | 'partial' | 'weak' | 'error'
+
+export interface EvalGrade {
+  grounding: number
+  factRecall: number
+  fromDesignState: boolean
+  citations: EvalCitation[]
+  inventedCitations: number
+  label: EvalGradeLabel
+}
+
+export interface EvalQuestionResult {
+  question: EvalQuestion
+  answer: string
+  error?: string
+  firstTokenMs: number
+  totalMs: number
+  grade: EvalGrade
+}
+
+export interface EvalSummary {
+  total: number
+  answered: number
+  fromDesignStateRate: number
+  avgGrounding: number
+  avgFactRecall: number
+  firstTokenP50Ms: number
+  firstTokenP90Ms: number
+  totalP50Ms: number
+  inventedCitations: number
+  groundedCount: number
+}
+
+export interface EvalReport {
+  createdAt: string
+  provider: string
+  model: string
+  summary: EvalSummary
+  results: EvalQuestionResult[]
+  reportPath?: string
+}
+
+export interface EvalProgress {
+  index: number
+  total: number
+  phase: 'start' | 'done'
+  question: EvalQuestion
+  answer?: string
+  error?: string
+  firstTokenMs?: number
+  totalMs?: number
+}
+
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled'
 
 export interface RunInfo {
@@ -794,6 +863,11 @@ export interface SmartIdeApi {
   acceptance: {
     matrix(): Promise<AcceptanceMatrix>
     exportPdf(): Promise<SavedFile | null>
+  }
+  eval: {
+    runInterview(maxQuestions?: number): Promise<EvalReport>
+    cancelInterview(): Promise<void>
+    onInterviewProgress(cb: (progress: EvalProgress) => void): () => void
   }
   audio: {
     linuxStart(): Promise<void>

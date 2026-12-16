@@ -1555,6 +1555,246 @@ body.resizing-y {
   user-select: text;
 }
 
+.eval-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.eval-panel::-webkit-scrollbar {
+  width: 8px;
+}
+
+.eval-panel::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+}
+
+.eval-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.eval-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.eval-actions {
+  flex: none;
+  display: flex;
+  gap: 5px;
+}
+
+.eval-actions button {
+  padding: 5px 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.eval-progress,
+.eval-notice {
+  margin: 0;
+  user-select: text;
+  word-break: break-word;
+}
+
+.eval-error {
+  margin: 0;
+}
+
+.eval-metrics {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.eval-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  background: rgba(7, 9, 13, 0.5);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.eval-metric span {
+  font-size: 9.5px;
+  color: #7e8698;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.eval-metric strong {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: #e6ebff;
+}
+
+.eval-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.eval-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  background: rgba(7, 9, 13, 0.5);
+  border: 1px solid var(--line);
+  border-left: 3px solid #7a8496;
+  border-radius: 8px;
+}
+
+.eval-row.grounded {
+  border-left-color: #45c486;
+}
+
+.eval-row.partial {
+  border-left-color: #e8b04a;
+}
+
+.eval-row.weak,
+.eval-row.error {
+  border-left-color: #ff7a7a;
+}
+
+.eval-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.eval-id {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #e6ebff;
+}
+
+.eval-kind {
+  font-size: 10px;
+  color: #7e8698;
+}
+
+.eval-label {
+  flex: none;
+  padding: 1px 7px;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border-radius: 999px;
+  color: #b7bfce;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+}
+
+.eval-label.grounded {
+  color: #7fe0ab;
+  background: rgba(69, 196, 134, 0.14);
+  border-color: rgba(69, 196, 134, 0.4);
+}
+
+.eval-label.partial {
+  color: #f0c674;
+  background: rgba(232, 176, 74, 0.12);
+  border-color: rgba(232, 176, 74, 0.35);
+}
+
+.eval-label.weak,
+.eval-label.error {
+  color: #ff9b9b;
+  background: rgba(255, 122, 122, 0.12);
+  border-color: rgba(255, 122, 122, 0.4);
+}
+
+.eval-latency {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: #7e8698;
+  white-space: nowrap;
+}
+
+.eval-question {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #dfe4ef;
+  user-select: text;
+}
+
+.eval-scores {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 10px;
+  color: #8c96aa;
+}
+
+.eval-citations {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.eval-citation {
+  padding: 1px 5px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+
+.eval-citation.valid {
+  color: #a9bcff;
+  background: rgba(111, 141, 255, 0.12);
+  border-color: rgba(111, 141, 255, 0.35);
+}
+
+.eval-citation.invalid {
+  color: #ff9b9b;
+  background: rgba(255, 122, 122, 0.12);
+  border-color: rgba(255, 122, 122, 0.4);
+  text-decoration: line-through;
+}
+
+.eval-answer {
+  padding: 6px 7px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #cdd3df;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.eval-row-error {
+  font-size: 10.5px;
+  color: #ff9b9b;
+  user-select: text;
+}
+
 .design-actions {
   display: flex;
   align-items: center;
