@@ -199,7 +199,7 @@ test.describe('background runs', () => {
     const pdfPath = join(smart.home, 'acceptance-matrix.pdf')
     await smart.pickSave(pdfPath)
     await smart.overlay.getByRole('button', { name: 'Export PDF' }).click()
-    await expect(smart.overlay.locator('.acceptance-panel')).toContainText('Saved SmartIDE-Acceptance-Matrix', {
+    await expect(smart.overlay.locator('.acceptance-panel')).toContainText('Saved acceptance-matrix.pdf', {
       timeout: 30_000
     })
     expect(existsSync(pdfPath)).toBe(true)
