@@ -393,7 +393,7 @@ export class PlanManager {
       for (const plan of plans) {
         plan.checkpoint = this.store.kind
         plan.merged = plan.merged === true
-        plan.autoApprove = plan.autoApprove === true
+        plan.autoApprove = plan.autoApprove !== false
         plan.contracts = Array.isArray(plan.contracts)
           ? plan.contracts
               .filter((contract) => contract && typeof contract.content === 'string')
@@ -705,7 +705,7 @@ export class PlanManager {
     const lines = [
       RUN_DIRECTIVE,
       plan.autoApprove
-        ? 'Auto-approve is on for this step: scaffold/dependency installs (npm/pnpm/yarn install/ci/add, pip, python -m venv, uv/poetry/pipenv), mkdir/touch/chmod, read-only git, tests, lint, typecheck, format/build scripts and docker build run without asking. Use those forms directly instead of pausing for approval, and never chain commands with shell operators.'
+        ? 'Auto-approve is on for this step: scaffold/dependency installs (npm/pnpm/yarn install/ci/add, pip, python -m venv, uv/poetry/pipenv/pdm), mkdir/touch/chmod, read-only git, tests, lint, typecheck, format/build tools (pytest, ruff, pylint, mypy, flake8, black, eslint, prettier, tsc, vitest, jest, also through python -m, uv/poetry/pipenv/pdm run or npx), npm/pnpm/yarn test/lint/build/typecheck/format scripts (including test:* and lint:*), safe cd ... && ... chains, output pipes and docker build run without asking. Use those forms directly instead of pausing for approval.'
         : 'Auto-approve is off for this plan: every command needs my approval.',
       '',
       `You are agent ${label} (#agent${number}) of ${plan.steps.length}.`,
@@ -770,7 +770,7 @@ function normalizeStep(step: PlanStepInfo, index: number): PlanStepInfo {
 function clonePlan(plan: PlanInfo): PlanInfo {
   return {
     ...plan,
-    autoApprove: plan.autoApprove === true,
+    autoApprove: plan.autoApprove !== false,
     contracts: (plan.contracts ?? []).map((contract) => ({ ...contract })),
     mergeSummary: plan.mergeSummary
       ? {

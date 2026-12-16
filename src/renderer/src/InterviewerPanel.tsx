@@ -12,8 +12,10 @@ interface Props {
   notice: string | null
   path: string | null
   open: boolean
+  popout?: boolean
   onToggle: () => void
   onToggleOpen: () => void
+  onPopOut?: () => void
   onAutoAnswer: (value: boolean) => void
   onAnswer: (item: TranscriptEntry) => void
   onOpenFile: () => void
@@ -29,8 +31,10 @@ export function InterviewerPanel({
   notice,
   path,
   open,
+  popout = false,
   onToggle,
   onToggleOpen,
+  onPopOut,
   onAutoAnswer,
   onAnswer,
   onOpenFile
@@ -66,8 +70,9 @@ export function InterviewerPanel({
   }, [items, hidden])
 
   return (
-    <section className="interview">
+    <section className={popout ? 'interview interview-popout' : 'interview'}>
       <div className="interview-bar">
+        {popout && <span className="interview-popout-title">Interviewer</span>}
         <span className={`interview-mic ${listening ? 'live' : ''}`} />
         <div className="interview-level">
           <span style={{ width: `${Math.round(Math.min(1, level) * 100)}%` }} />
@@ -87,13 +92,25 @@ export function InterviewerPanel({
         >
           {listening ? '❚❚' : '▸'}
         </button>
-        <button
-          className={open ? 'mode on' : 'mode'}
-          onClick={onToggleOpen}
-          aria-label="Transcript"
-        >
-          ☰
-        </button>
+        {onPopOut && (
+          <button
+            className="ghost"
+            onClick={onPopOut}
+            aria-label="Open interviewer in a popup window"
+            title="Open interviewer in a popup window"
+          >
+            ⤢
+          </button>
+        )}
+        {!popout && (
+          <button
+            className={open ? 'mode on' : 'mode'}
+            onClick={onToggleOpen}
+            aria-label="Transcript"
+          >
+            ☰
+          </button>
+        )}
       </div>
 
       {notice && <div className="interview-notice">{notice}</div>}
@@ -183,14 +200,16 @@ export function InterviewerPanel({
               </div>
             ))}
           </div>
-          <div
-            className="split-handle"
-            title="Drag to resize the transcript"
-            onPointerDown={startDrag}
-            onPointerMove={moveDrag}
-            onPointerUp={endDrag}
-            onPointerCancel={endDrag}
-          />
+          {!popout && (
+            <div
+              className="split-handle"
+              title="Drag to resize the transcript"
+              onPointerDown={startDrag}
+              onPointerMove={moveDrag}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+            />
+          )}
         </div>
       )}
     </section>

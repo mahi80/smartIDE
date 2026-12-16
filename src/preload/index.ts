@@ -10,6 +10,7 @@ import type {
   CloudCloneResult,
   CodeGraph,
   CloudProvider,
+  CloudPublishResult,
   CloudRepo,
   DemoEvent,
   DemoRecipe,
@@ -31,6 +32,8 @@ import type {
   GitStatusInfo,
   HighlightTarget,
   IdeInjectInfo,
+  InterviewerCommand,
+  InterviewerUiState,
   LicenseActivation,
   LicenseStatus,
   Mode,
@@ -89,6 +92,16 @@ contextBridge.exposeInMainWorld('smartide', {
   showIde: () => ipcRenderer.invoke(IPC.windowShowIde),
   showOverlay: () => ipcRenderer.invoke(IPC.windowShowOverlay),
   showRunsMonitor: () => ipcRenderer.invoke(IPC.windowShowRuns),
+  showInterviewer: () => ipcRenderer.invoke(IPC.windowShowInterviewer),
+  interviewer: {
+    state: () => ipcRenderer.invoke(IPC.interviewerStateGet) as Promise<InterviewerUiState | null>,
+    publish: (state: InterviewerUiState) => ipcRenderer.send(IPC.interviewerState, state),
+    onState: (callback: (state: InterviewerUiState) => void) =>
+      subscribe(IPC.interviewerState, callback),
+    command: (command: InterviewerCommand) => ipcRenderer.send(IPC.interviewerCommand, command),
+    onCommand: (callback: (command: InterviewerCommand) => void) =>
+      subscribe(IPC.interviewerCommand, callback)
+  },
   designDoc: () => ipcRenderer.invoke(IPC.designRead) as Promise<DesignDoc>,
   designSave: (text: string) => ipcRenderer.invoke(IPC.designSave, text) as Promise<DesignDoc>,
   designRevise: (request: DesignReviseRequest) =>
@@ -158,8 +171,21 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.cloudRepos, provider, search) as Promise<CloudRepo[]>,
     cloneRepo: (provider: CloudProvider, repoUrl: string, parentDir: string) =>
       ipcRenderer.invoke(IPC.cloudClone, provider, repoUrl, parentDir) as Promise<CloudCloneResult>,
-    createRepo: (name: string, isPrivate: boolean) =>
-      ipcRenderer.invoke(IPC.cloudCreateRepo, name, isPrivate) as Promise<CloudRepo>,
+    createRepo: (provider: CloudProvider, name: string, isPrivate: boolean) =>
+      ipcRenderer.invoke(IPC.cloudCreateRepo, provider, name, isPrivate) as Promise<CloudRepo>,
+    createRepoFromFolder: (
+      root: string,
+      provider: CloudProvider,
+      name: string,
+      isPrivate: boolean
+    ) =>
+      ipcRenderer.invoke(
+        IPC.cloudCreateRepoFromFolder,
+        root,
+        provider,
+        name,
+        isPrivate
+      ) as Promise<CloudPublishResult>,
     pickDirectory: () => ipcRenderer.invoke(IPC.cloudPickDir) as Promise<string | null>,
     defaultDirectory: () => ipcRenderer.invoke(IPC.cloudDefaultDir) as Promise<string>,
     openUrl: (url: string) => ipcRenderer.invoke(IPC.cloudOpenUrl, url)
@@ -213,7 +239,11 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.transcriptAppend, input) as Promise<TranscriptEntry>,
     markAnswered: (id: number) =>
       ipcRenderer.invoke(IPC.transcriptMarkAnswered, id) as Promise<TranscriptEntry | null>,
-    openFile: () => ipcRenderer.invoke(IPC.transcriptOpen)
+    openFile: () => ipcRenderer.invoke(IPC.transcriptOpen),
+    onEntry: (callback: (entry: TranscriptEntry) => void) =>
+      subscribe(IPC.transcriptEntry, callback),
+    onUpdated: (callback: (entry: TranscriptEntry) => void) =>
+      subscribe(IPC.transcriptUpdated, callback)
   },
   chat: {
     send: (text: string, context: ChatContext) => ipcRenderer.invoke(IPC.chatSend, text, context),

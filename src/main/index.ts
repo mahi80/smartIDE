@@ -21,12 +21,15 @@ import type {
   ChatContext,
   CloudCloneResult,
   CloudProvider,
+  CloudPublishResult,
   CollabActionResult,
   CollabState,
   CollabUpdate,
   DockerStatus,
   EditorSnapshot,
   GitStatusInfo,
+  InterviewerCommand,
+  InterviewerUiState,
   Mode,
   ModelListResult,
   OpenedFile,
@@ -37,11 +40,12 @@ import type {
   RunEvent,
   SaveResult,
   SavedFile,
+  TranscriptEntry,
   WslStatus
 } from '../shared/types'
 import { AgentRunner } from './agent'
 import { controlAgents } from './agentControl'
-import { cloneCloudRepo, createGithubRepo, listCloudRepos } from './cloud'
+import { cloneCloudRepo, createCloudRepo, listCloudRepos } from './cloud'
 import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
 import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from './designChat'
@@ -65,6 +69,7 @@ import {
   gitCommit,
   gitCreateBranch,
   gitCreatePullRequest,
+  gitCreateRepoFromFolder,
   gitMerge,
   gitPull,
   gitPush,
@@ -128,6 +133,8 @@ import { getWslStatus, wslExecArgs, WSL_EXE } from './wsl'
 let mainWindow: BrowserWindow | null = null
 let overlayWindow: BrowserWindow | null = null
 let runsWindow: BrowserWindow | null = null
+let interviewerWindow: BrowserWindow | null = null
+let interviewerUiState: InterviewerUiState | null = null
 let runner: AgentRunner | null = null
 let chat: IdeChatAgent | null = null
 let runManager: RunManager | null = null
@@ -300,6 +307,35 @@ function sendRuns(channel: string, ...args: unknown[]): void {
   }
 }
 
+function sendInterviewer(channel: string, ...args: unknown[]): void {
+  if (interviewerWindow && !interviewerWindow.isDestroyed()) {
+    interviewerWindow.webContents.send(channel, ...args)
+  }
+}
+
+function sendTranscript(channel: string, ...args: unknown[]): void {
+  sendOverlay(channel, ...args)
+  sendInterviewer(channel, ...args)
+}
+
+function isInterviewerCommand(value: unknown): value is InterviewerCommand {
+  if (!value || typeof value !== 'object') return false
+  const command = value as { type?: unknown; value?: unknown; item?: unknown }
+  if (command.type === 'toggle-listening') return true
+  if (command.type === 'set-auto-answer') return typeof command.value === 'boolean'
+  if (command.type !== 'answer') return false
+  const item = command.item as Partial<TranscriptEntry> | null
+  return Boolean(
+    item &&
+      typeof item === 'object' &&
+      typeof item.id === 'number' &&
+      typeof item.at === 'string' &&
+      typeof item.text === 'string' &&
+      typeof item.question === 'boolean' &&
+      typeof item.answered === 'boolean'
+  )
+}
+
 function collabState(): CollabState {
   if (collabHost?.active) return collabHost.state
   if (collabGuest?.isActive) return collabGuest.state
@@ -369,7 +405,7 @@ function watchEditorFile(path: string | null): void {
   })
 }
 
-function loadRenderer(target: BrowserWindow, page: 'ide' | 'overlay' | 'runs'): void {
+function loadRenderer(target: BrowserWindow, page: 'ide' | 'overlay' | 'runs' | 'interviewer'): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
     void target.loadURL(`${devUrl}#${page}`)
@@ -543,6 +579,58 @@ function toggleRunsMonitor(): void {
   }
   if (runsWindow.isVisible()) runsWindow.hide()
   else showRunsMonitor()
+}
+
+function createInterviewerWindow(): void {
+  if (interviewerWindow) return
+  const display = screen.getPrimaryDisplay()
+  const { x, y, width, height } = display.workArea
+  const panelWidth = Math.min(560, width - 48)
+  const panelHeight = Math.min(760, height - 96)
+
+  interviewerWindow = new BrowserWindow({
+    x: x + Math.round((width - panelWidth) / 2),
+    y: y + 40,
+    width: panelWidth,
+    height: panelHeight,
+    minWidth: 360,
+    minHeight: 360,
+    show: false,
+    backgroundColor: '#0e1116',
+    title: 'SmartIDE Interviewer',
+    alwaysOnTop: true,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  })
+
+  interviewerWindow.setAlwaysOnTop(true, 'screen-saver')
+  interviewerWindow.setContentProtection(true)
+  interviewerWindow.on('closed', () => {
+    interviewerWindow = null
+  })
+
+  lockNavigation(interviewerWindow, 'Interviewer')
+  loadRenderer(interviewerWindow, 'interviewer')
+}
+
+function showInterviewerWindow(): void {
+  if (!interviewerWindow) createInterviewerWindow()
+  const win = interviewerWindow
+  if (!win) return
+  const reveal = (): void => {
+    if (win.isDestroyed()) return
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
+  if (win.webContents.isLoadingMainFrame()) win.once('ready-to-show', reveal)
+  else reveal()
 }
 
 function showIde(): void {
@@ -735,6 +823,7 @@ function registerIpc(): void {
     return runManager.create({
       task: String(record.task ?? ''),
       root: String(record.root ?? ''),
+      autoApprove: record.autoApprove !== false,
       verify: record.verify === true
     })
   })
@@ -1089,6 +1178,22 @@ function registerIpc(): void {
     showRunsMonitor()
   })
 
+  ipcMain.handle(IPC.windowShowInterviewer, () => {
+    showInterviewerWindow()
+  })
+
+  ipcMain.handle(IPC.interviewerStateGet, () => interviewerUiState)
+
+  ipcMain.on(IPC.interviewerState, (_event, state: unknown) => {
+    if (!state || typeof state !== 'object') return
+    interviewerUiState = state as InterviewerUiState
+    sendInterviewer(IPC.interviewerState, interviewerUiState)
+  })
+
+  ipcMain.on(IPC.interviewerCommand, (_event, command: unknown) => {
+    if (isInterviewerCommand(command)) sendOverlay(IPC.interviewerCommand, command)
+  })
+
   ipcMain.handle(IPC.appVersion, () => app.getVersion())
 
   ipcMain.handle(IPC.licenseStatus, () => licenseStatus())
@@ -1387,16 +1492,20 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.transcriptLoad, () => loadTranscript())
 
-  ipcMain.handle(IPC.transcriptAppend, (_event, input: unknown) => {
+  ipcMain.handle(IPC.transcriptAppend, async (_event, input: unknown) => {
     if (!input || typeof input !== 'object') throw new Error('Invalid transcript entry.')
     const { text, question } = input as { text?: unknown; question?: unknown }
-    return appendTranscript({ text: String(text ?? ''), question: Boolean(question) })
+    const entry = await appendTranscript({ text: String(text ?? ''), question: Boolean(question) })
+    sendTranscript(IPC.transcriptEntry, entry)
+    return entry
   })
 
-  ipcMain.handle(IPC.transcriptMarkAnswered, (_event, id: unknown) => {
+  ipcMain.handle(IPC.transcriptMarkAnswered, async (_event, id: unknown) => {
     const numeric = Number(id)
     if (!Number.isFinite(numeric)) return null
-    return markTranscriptAnswered(numeric)
+    const entry = await markTranscriptAnswered(numeric)
+    if (entry) sendTranscript(IPC.transcriptUpdated, entry)
+    return entry
   })
 
   ipcMain.handle(IPC.transcriptOpen, async () => {
@@ -1638,8 +1747,35 @@ function registerIpc(): void {
     }
   )
 
-  ipcMain.handle(IPC.cloudCreateRepo, (_event, name: unknown, isPrivate: unknown) =>
-    createGithubRepo(String(name ?? ''), Boolean(isPrivate))
+  ipcMain.handle(
+    IPC.cloudCreateRepo,
+    (_event, provider: unknown, name: unknown, isPrivate: unknown) => {
+      if (provider !== 'github' && provider !== 'gitlab') {
+        throw new Error('Unknown repository host.')
+      }
+      return createCloudRepo(provider as CloudProvider, String(name ?? ''), Boolean(isPrivate))
+    }
+  )
+
+  ipcMain.handle(
+    IPC.cloudCreateRepoFromFolder,
+    (
+      _event,
+      root: unknown,
+      provider: unknown,
+      name: unknown,
+      isPrivate: unknown
+    ): Promise<CloudPublishResult> => {
+      if (provider !== 'github' && provider !== 'gitlab') {
+        throw new Error('Unknown repository host.')
+      }
+      return gitCreateRepoFromFolder(
+        String(root ?? ''),
+        provider as CloudProvider,
+        String(name ?? ''),
+        Boolean(isPrivate)
+      )
+    }
   )
 
   ipcMain.handle(IPC.cloudPickDir, async (): Promise<string | null> => {

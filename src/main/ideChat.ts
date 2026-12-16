@@ -345,11 +345,11 @@ const TOOLS: Anthropic.Tool[] = [
   {
     name: 'run_command',
     description:
-      'Run a shell command in a project folder. In chat the user must approve it; in an auto-approved plan run, scaffold, dependency-install, test, lint, typecheck, build and read-only git commands run automatically while other commands still need approval. Use for tests, builds, type checks, dependency installs and similar.',
+      'Run a shell command in a project folder. In chat the user must approve it; in a run with auto-approve on, scaffold, dependency-install, test, lint, typecheck, build, format and read-only git commands run automatically while other commands still need approval. Use for tests, ruff/lint, builds, type checks, dependency installs and similar.',
     input_schema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'Single shell command to run (no chaining with ; && | or redirects).' },
+        command: { type: 'string', description: 'Shell command to run.' },
         cwd: {
           type: 'string',
           description: 'Folder to run in, relative to a project root. Defaults to the active project root.'

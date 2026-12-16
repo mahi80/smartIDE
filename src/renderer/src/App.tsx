@@ -12,6 +12,7 @@ import type {
   EditorSnapshot,
   EvalProgress,
   EvalReport,
+  InterviewerCommand,
   Mode,
   SettingsStatus,
   StartedInfo,
@@ -136,6 +137,12 @@ function mergeEntries(first: TranscriptEntry[], second: TranscriptEntry[]): Tran
   return [...byId.values()].sort((a, b) => a.id - b.id)
 }
 
+function mergeEntry(entries: TranscriptEntry[], entry: TranscriptEntry): TranscriptEntry[] {
+  return [...entries.filter((candidate) => candidate.id !== entry.id), entry].sort(
+    (a, b) => a.id - b.id
+  )
+}
+
 export default function App(): ReactElement {
   const [items, setItems] = useState<ChatItem[]>([])
   const [input, setInput] = useState('')
@@ -197,6 +204,7 @@ export default function App(): ReactElement {
   const lastLineRef = useRef<{ text: string; at: number } | null>(null)
   const pendingCallRef = useRef<TranscriptEntry | null>(null)
   const pendingSolveRef = useRef<string | null>(null)
+  const interviewerCommandRef = useRef<(command: InterviewerCommand) => void>(() => undefined)
 
   autoAnswerRef.current = autoAnswer
   modeRef.current = mode
@@ -309,6 +317,15 @@ export default function App(): ReactElement {
       }),
       window.smartide.eval.onInterviewProgress((progress: EvalProgress) => {
         setEvalProgress(progress)
+      }),
+      window.smartide.transcript.onEntry((entry: TranscriptEntry) => {
+        setCallItems((previous) => mergeEntry(previous, entry))
+      }),
+      window.smartide.transcript.onUpdated((entry: TranscriptEntry) => {
+        setCallItems((previous) => mergeEntry(previous, entry))
+      }),
+      window.smartide.interviewer.onCommand((command: InterviewerCommand) => {
+        interviewerCommandRef.current(command)
       })
     ]
 
@@ -782,6 +799,25 @@ export default function App(): ReactElement {
     else void startListening()
   }
 
+  interviewerCommandRef.current = (command: InterviewerCommand): void => {
+    if (command.type === 'toggle-listening') toggleListening()
+    else if (command.type === 'set-auto-answer') setAutoAnswer(command.value)
+    else if (command.type === 'answer') answerFromCall(command.item)
+  }
+
+  useEffect(() => {
+    window.smartide.interviewer.publish({
+      mode,
+      active: mode === 'explain',
+      listening: mode !== 'plan' && listening,
+      level: mode !== 'plan' ? level : 0,
+      autoAnswer,
+      notice: mode === 'plan' ? null : listenNotice,
+      path: transcriptPath,
+      open: transcriptOpen
+    })
+  }, [mode, listening, level, autoAnswer, listenNotice, transcriptPath, transcriptOpen])
+
   const openTranscriptFile = async (): Promise<void> => {
     try {
       const result = await window.smartide.transcript.openFile()
@@ -921,6 +957,7 @@ export default function App(): ReactElement {
           open={transcriptOpen}
           onToggle={toggleListening}
           onToggleOpen={() => setTranscriptOpen((value) => !value)}
+          onPopOut={() => void window.smartide.showInterviewer()}
           onAutoAnswer={setAutoAnswer}
           onAnswer={answerFromCall}
           onOpenFile={() => void openTranscriptFile()}

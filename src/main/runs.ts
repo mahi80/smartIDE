@@ -47,7 +47,7 @@ const DIFF_CAP = 200_000
 export const RUN_DIRECTIVE = `Mode for this request: autonomous coding run inside an isolated Git worktree.
 - Work only inside this worktree. Inspect the code before editing. After editing, run the relevant lint, tests, build or typecheck with run_command and fix failures until they pass.
 - Keep dependency and cache folders out of Git: make sure .gitignore excludes .venv, venv, node_modules, __pycache__, test/lint caches and build outputs before installing dependencies; never commit virtualenvs, dependency folders or secrets such as .env.
-- Keep commands single (no ; && | or redirects). When auto-approve is on, scaffold and dependency commands (npm/pnpm/yarn install, ci or add, pip install, python -m pip install, python -m venv, uv/poetry/pipenv installs, mkdir, touch, chmod), read-only git commands, tests, lint, typecheck, format/build scripts and docker build run without asking: run those directly and do not pause for approval. Any other command still needs my approval; keep it focused and say briefly what it verifies.
+- Keep commands single and focused. When auto-approve is on, scaffold and dependency commands (npm/pnpm/yarn install, ci or add, pip install, python -m pip install, python -m venv, uv/poetry/pipenv/pdm installs), mkdir, touch, chmod, read-only git commands, tests, lint, typecheck, format/build tools (pytest, ruff, pylint, mypy, flake8, black, eslint, prettier, tsc, vitest, jest, also through python -m, uv/poetry/pipenv/pdm run or npx), npm/pnpm/yarn test/lint/build/typecheck/format scripts (including test:* and lint:* variants), safe cd ... && ... chains, output pipes and docker build run without asking: run those directly and do not pause for approval. Any other command still needs my approval; keep it focused and say briefly what it verifies.
 - Do not ask questions or wait for clarification. Make reasonable assumptions and state them at the end.
 - Finish with a short summary: files changed, commands or tests run and their results, and anything still open.`
 
@@ -192,7 +192,7 @@ export class RunManager {
       finished: false,
       output: '',
       directive: typeof request?.directive === 'string' ? request.directive.slice(0, 20_000) : null,
-      autoApprove: request?.autoApprove === true,
+      autoApprove: request?.autoApprove !== false,
       maxIterations:
         typeof request?.maxIterations === 'number' && Number.isFinite(request.maxIterations)
           ? Math.floor(request.maxIterations)

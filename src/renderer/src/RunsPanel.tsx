@@ -763,10 +763,11 @@ export function RunsPanel({
           {currentPlan.error && <div className="runs-plan-warn">{currentPlan.error}</div>}
           {currentPlan.autoApprove && (
             <div className="runs-plan-auto">
-              Auto-approve on: scaffold and dependency installs (npm/pnpm/yarn install/ci/add, pip,
-              python -m venv, uv/poetry/pipenv), mkdir/touch/chmod, read-only git,
-              pytest/ruff/pylint/mypy, npm/pnpm/yarn test/build/lint/typecheck/format and docker
-              build run without asking; every other command still asks.
+              Auto-approve on: scaffold and dependency installs, mkdir/touch/chmod, read-only git,
+              tests, ruff/lint/typecheck/format/build tools (pytest, ruff, mypy, flake8, eslint,
+              prettier, tsc, vitest, jest — including uv/poetry run and npx), npm/pnpm/yarn
+              test/lint/build scripts, read-only pipes and docker build run without asking; every
+              other command still asks.
             </div>
           )}
           {planStore?.error && (
@@ -1123,8 +1124,9 @@ export function RunsPanel({
               untouched. Ten runs run at once; the rest queue.
             </p>
             <p className="hint">
-              Runs need a project that is a Git repository with at least one commit. Commands
-              still require your approval inside the tab.
+              Runs need a project that is a Git repository with at least one commit. Runs
+              auto-approve tests, lint, typecheck, builds and installs; every other command still
+              asks for approval.
             </p>
           </div>
         )}

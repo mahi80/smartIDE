@@ -994,6 +994,61 @@ body.resizing-y {
   background: rgba(0, 0, 0, 0.12);
 }
 
+.interview-popout-shell {
+  height: 100%;
+  background: linear-gradient(180deg, #12151d, #0e1116);
+  color: var(--text);
+}
+
+.interview-popout {
+  height: 100%;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.interview-popout-title {
+  flex: none;
+  margin-right: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #dfe3ea;
+}
+
+.interview-popout .interview-bar {
+  padding: 10px 12px;
+}
+
+.interview-popout .interview-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.interview-popout .interview-tools {
+  flex: none;
+  padding: 7px 12px;
+}
+
+.interview-popout .interview-lines {
+  flex: 1;
+  max-height: none;
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.interview-popout .interview-line {
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.interview-popout .interview-line-text {
+  font-size: 13px;
+}
+
 .interview-bar {
   flex: none;
   display: flex;
@@ -2618,6 +2673,16 @@ body.resizing-y {
 
 .repo-create button {
   flex: none;
+}
+
+.git-publish {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.git-publish button {
+  margin-left: auto;
 }
 
 .git-branch-line {

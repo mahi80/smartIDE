@@ -227,6 +227,12 @@ export interface CloudCloneResult {
   error?: string
 }
 
+export interface CloudPublishResult {
+  ok: boolean
+  repo: CloudRepo
+  message: string
+}
+
 export interface GitChange {
   path: string
   status: string
@@ -274,6 +280,22 @@ export interface TranscriptState {
   entries: TranscriptEntry[]
   path: string
 }
+
+export interface InterviewerUiState {
+  mode: Mode
+  active: boolean
+  listening: boolean
+  level: number
+  autoAnswer: boolean
+  notice: string | null
+  path: string | null
+  open: boolean
+}
+
+export type InterviewerCommand =
+  | { type: 'toggle-listening' }
+  | { type: 'set-auto-answer'; value: boolean }
+  | { type: 'answer'; item: TranscriptEntry }
 
 export interface DesignDoc {
   path: string
@@ -825,6 +847,14 @@ export interface SmartIdeApi {
   showIde(): Promise<unknown>
   showOverlay(): Promise<unknown>
   showRunsMonitor(): Promise<unknown>
+  showInterviewer(): Promise<unknown>
+  interviewer: {
+    state(): Promise<InterviewerUiState | null>
+    publish(state: InterviewerUiState): void
+    onState(cb: (state: InterviewerUiState) => void): () => void
+    command(command: InterviewerCommand): void
+    onCommand(cb: (command: InterviewerCommand) => void): () => void
+  }
   designDoc(): Promise<DesignDoc>
   designSave(text: string): Promise<DesignDoc>
   designRevise(request: DesignReviseRequest): Promise<DesignReviseResult>
@@ -877,7 +907,13 @@ export interface SmartIdeApi {
   cloud: {
     listRepos(provider: CloudProvider, search: string): Promise<CloudRepo[]>
     cloneRepo(provider: CloudProvider, repoUrl: string, parentDir: string): Promise<CloudCloneResult>
-    createRepo(name: string, isPrivate: boolean): Promise<CloudRepo>
+    createRepo(provider: CloudProvider, name: string, isPrivate: boolean): Promise<CloudRepo>
+    createRepoFromFolder(
+      root: string,
+      provider: CloudProvider,
+      name: string,
+      isPrivate: boolean
+    ): Promise<CloudPublishResult>
     pickDirectory(): Promise<string | null>
     defaultDirectory(): Promise<string>
     openUrl(url: string): Promise<unknown>
@@ -919,6 +955,8 @@ export interface SmartIdeApi {
     append(input: TranscriptAppendInput): Promise<TranscriptEntry>
     markAnswered(id: number): Promise<TranscriptEntry | null>
     openFile(): Promise<unknown>
+    onEntry(cb: (entry: TranscriptEntry) => void): () => void
+    onUpdated(cb: (entry: TranscriptEntry) => void): () => void
   }
   chat: {
     send(text: string, context: ChatContext): Promise<unknown>

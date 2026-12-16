@@ -42,6 +42,73 @@ test.describe('Git panel', () => {
   test('a plain folder is reported as not a repository', async ({ smart }) => {
     const sheet = await openGit(smart, makeProject({ 'a.txt': 'a' }))
     await expect(sheet).toContainText('This folder is not a Git repository.')
+    await expect(sheet).toContainText('Add a GitHub or GitLab token in Settings to create a new repository')
+  })
+
+  test('creates a new GitHub repository from a plain folder and pushes it', async ({ fake }) => {
+    const name = 'demo-published'
+    const mirror = mkdtempSync(join(tmpdir(), 'smartide-e2e-push-mirror-'))
+    const bare = join(mirror, `${name}.git`)
+    git('init', '-q', '--bare', '-b', 'main', bare)
+    const smart = await launchSmartIde(fake, { env: { GITHUB_TOKEN: 'ghp_e2e_fake_token' } })
+    try {
+    writeFileSync(
+      join(smart.home, '.gitconfig'),
+      [
+        '[user]',
+        '\tname = E2E Tester',
+        '\temail = e2e@example.invalid',
+        '[init]',
+        '\tdefaultBranch = main',
+        `[url "file://${mirror.replace(/\\/g, '/')}/"]`,
+        '\tinsteadOf = https://github.com/e2e/',
+        ''
+      ].join('\n')
+    )
+    await smart.app.evaluate((_electron, repoName) => {
+      ;(globalThis as any).fetch = async (url: any, init: any) => {
+        const body = JSON.parse(String(init?.body ?? '{}'))
+        ;(globalThis as any).__createdRepoRequest = {
+          url: String(url),
+          method: init?.method,
+          body
+        }
+        return new Response(
+          JSON.stringify({
+            id: 1,
+            name: repoName,
+            full_name: `e2e/${repoName}`,
+            clone_url: `https://github.com/e2e/${repoName}.git`,
+            private: Boolean(body.private),
+            description: null,
+            default_branch: 'main'
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+    }, name)
+
+    const root = makeProject({ 'hello.py': 'print("published")\n' })
+    const sheet = await openGit(smart, root)
+    const nameInput = sheet.getByLabel('New repository name')
+    await expect(nameInput).toBeVisible()
+    await nameInput.fill(name)
+    await sheet.getByRole('button', { name: 'Create repo & push' }).click()
+    await expect(sheet).toContainText(`Created e2e/${name} on GitHub and pushed main.`)
+    await expect(sheet.locator('.git-branch')).toHaveText('main')
+    await expect(sheet.locator('.git-remote')).toContainText(`${name}.git`)
+    expect(gitOut(root, 'config', '--get', 'remote.origin.url')).toBe(
+      `https://github.com/e2e/${name}.git`
+    )
+
+    const request = await smart.app.evaluate(() => (globalThis as any).__createdRepoRequest)
+    expect(request.url).toBe('https://api.github.com/user/repos')
+    expect(request.body).toEqual({ name, private: true, auto_init: false })
+    expect(gitOut(mirror, '--git-dir', bare, 'log', '-1', '--pretty=%s')).toBe('Initial commit')
+    expect(gitOut(mirror, '--git-dir', bare, 'ls-tree', '-r', '--name-only', 'HEAD')).toContain('hello.py')
+    } finally {
+      await smart.close()
+    }
   })
 
   test('shows the branch, a clean tree and no remote', async ({ smart }) => {

@@ -81,6 +81,45 @@ test.describe('assistant overlay', () => {
     await titlebar.getByRole('button', { name: 'Restore' }).click()
     await expect(titlebar.getByRole('button', { name: 'Max' })).toBeVisible()
   })
+
+  test('the interviewer transcript pops out into its own synced window', async ({ smart }) => {
+    const first = await smart.overlay.evaluate(async () =>
+      (window as any).smartide.transcript.append({
+        text: 'Explain the CAP theorem.',
+        question: true
+      })
+    )
+    await smart.overlay
+      .getByRole('button', { name: 'Open interviewer in a popup window' })
+      .click()
+    await expect
+      .poll(() => smart.app.windows().some((page) => page.url().includes('#interviewer')))
+      .toBe(true)
+    const popup = smart.app.windows().find((page) => page.url().includes('#interviewer'))!
+    await popup.waitForLoadState('domcontentloaded')
+    await expect(popup.locator('.interview-popout-title')).toHaveText('Interviewer')
+    await expect(popup.locator('.interview-line')).toHaveCount(1)
+    await expect(popup.locator('.interview-line')).toContainText('Explain the CAP theorem.')
+
+    await smart.overlay.evaluate(async () =>
+      (window as any).smartide.transcript.append({
+        text: 'What is a load balancer?',
+        question: true
+      })
+    )
+    await expect(popup.locator('.interview-line')).toHaveCount(2)
+    await expect(popup.locator('.interview-line').last()).toContainText('What is a load balancer?')
+
+    const popupAuto = popup.locator('.interview-auto input')
+    await expect(popupAuto).toBeChecked()
+    await popupAuto.uncheck()
+    await expect(smart.overlay.locator('.interview-auto input')).not.toBeChecked()
+
+    await smart.overlay.evaluate(async (id: number) => {
+      await (window as any).smartide.transcript.markAnswered(id)
+    }, first.id)
+    await expect(popup.locator('.interview-line').first()).toContainText('ANSWERED')
+  })
 })
 
 test.describe('settings', () => {

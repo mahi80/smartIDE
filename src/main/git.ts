@@ -1,13 +1,16 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type {
+  CloudProvider,
+  CloudPublishResult,
   GitActionResult,
   GitChange,
   GitStatusInfo,
   PullRequestResult
 } from '../shared/types'
 import { gitBinary } from './binaries'
-import { createPullRequest, gitAuthEnv } from './cloud'
+import { createCloudRepo, createPullRequest, gitAuthEnv, tokenFor } from './cloud'
+import { normalizeNewRepoName } from './cloudCore'
 import { parseRemote } from './gitRemote'
 import { logError } from './log'
 import { parseNameStatus } from './runCore'
@@ -243,8 +246,8 @@ export async function gitCommit(root: string, message: string): Promise<GitActio
   const text = message.trim()
   if (!text) throw new Error('Write a commit message first.')
   try {
-    await git(root, ['add', '-A'], READ_TIMEOUT_MS)
-    await git(root, [...(await identityArgs(root)), 'commit', '-m', text], READ_TIMEOUT_MS)
+    await stageWorktree(root)
+    await git(root, [...(await identityArgs(root)), 'commit', '-m', text], 120_000)
   } catch (error) {
     throw new Error(describe(error))
   }
@@ -259,6 +262,69 @@ export async function gitPush(root: string): Promise<GitActionResult> {
     throw new Error(describe(error))
   }
   return { ok: true, message: 'Pushed the current branch to origin.' }
+}
+
+export async function gitCreateRepoFromFolder(
+  root: string,
+  provider: CloudProvider,
+  rawName: string,
+  isPrivate: boolean,
+  commitMessage = 'Initial commit'
+): Promise<CloudPublishResult> {
+  const name = normalizeNewRepoName(rawName)
+  if (!tokenFor(provider)) {
+    throw new Error(
+      `Add a ${provider === 'github' ? 'GitHub' : 'GitLab'} token in Settings to create a repository.`
+    )
+  }
+  const existingOrigin = (await git(root, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
+  if (existingOrigin) throw new Error('This folder already has an origin remote.')
+
+  if (!(await gitIsRepo(root))) {
+    await git(root, ['init', '-b', 'main'], 120_000)
+  }
+  let branch = ''
+  try {
+    branch = await gitCurrentBranch(root)
+  } catch {
+    throw new Error('Check out a branch before creating a repository from this folder.')
+  }
+
+  await stageWorktree(root)
+  const staged = await git(root, ['status', '--porcelain', '--untracked-files=no'], 120_000)
+  const hasCommits = await gitHasCommits(root)
+  if (staged.trim() || !hasCommits) {
+    const message = commitMessage.trim() || 'Initial commit'
+    await git(
+      root,
+      [
+        ...(await identityArgs(root)),
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        ...(staged.trim() ? [] : ['--allow-empty']),
+        '-m',
+        message
+      ],
+      120_000
+    )
+  }
+
+  const repo = await createCloudRepo(provider, name, isPrivate, false)
+  await git(root, ['remote', 'add', 'origin', repo.url], READ_TIMEOUT_MS)
+  try {
+    await gitPush(root)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      `Created ${repo.fullName}, but the first push failed: ${detail} The origin remote is set; use Push to retry.`
+    )
+  }
+  return {
+    ok: true,
+    repo,
+    message: `Created ${repo.fullName} on ${provider === 'github' ? 'GitHub' : 'GitLab'} and pushed ${branch}.`
+  }
 }
 
 export async function gitPull(root: string): Promise<GitActionResult> {

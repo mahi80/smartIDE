@@ -127,7 +127,7 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
     setError(null)
     let repo: CloudRepo
     try {
-      repo = await window.smartide.cloud.createRepo(newName.trim(), newPrivate)
+      repo = await window.smartide.cloud.createRepo(provider, newName.trim(), newPrivate)
     } catch (createError) {
       setCreating(false)
       setError(cleanError(createError))
@@ -231,21 +231,19 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
               >
                 {loadingRepos ? 'Loading…' : 'Refresh list'}
               </button>
-              {provider === 'github' && (
-                <button
-                  className="ghost"
-                  onClick={() => {
-                    setNewOpen((value) => !value)
-                    setError(null)
-                  }}
-                  disabled={locked}
-                >
-                  {newOpen ? 'Close new repo' : 'New repository'}
-                </button>
-              )}
+              <button
+                className="ghost"
+                onClick={() => {
+                  setNewOpen((value) => !value)
+                  setError(null)
+                }}
+                disabled={locked}
+              >
+                {newOpen ? 'Close new repo' : 'New repository'}
+              </button>
               <span className="hint">{repos.length} repositories</span>
             </div>
-            {newOpen && provider === 'github' && (
+            {newOpen && (
               <div className="repo-create">
                 <label className="field">
                   <span>New repository name</span>

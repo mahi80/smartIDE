@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { GitActionResult, GitStatusInfo } from '../../shared/types'
+import type {
+  CloudProvider,
+  GitActionResult,
+  GitStatusInfo,
+  SettingsStatus
+} from '../../shared/types'
 import { cleanError } from './errors'
 
 interface Props {
@@ -23,6 +28,15 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
   const [prTitle, setPrTitle] = useState('')
   const [prBase, setPrBase] = useState('main')
   const [prUrl, setPrUrl] = useState<string | null>(null)
+  const [cloud, setCloud] = useState<SettingsStatus | null>(null)
+  const [repoProvider, setRepoProvider] = useState<CloudProvider>('github')
+  const [repoName, setRepoName] = useState('')
+  const [repoPrivate, setRepoPrivate] = useState(true)
+
+  const githubReady = Boolean(cloud && cloud.githubTokenSource !== 'none')
+  const gitlabReady = Boolean(cloud && cloud.gitlabTokenSource !== 'none')
+  const anyCloudReady = githubReady || gitlabReady
+  const providerReady = repoProvider === 'github' ? githubReady : gitlabReady
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
@@ -39,6 +53,35 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
     setLoading(true)
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    let alive = true
+    void window.smartide.settings
+      .status()
+      .then((next) => {
+        if (alive) setCloud(next)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!cloud) return
+    const github = cloud.githubTokenSource !== 'none'
+    const gitlab = cloud.gitlabTokenSource !== 'none'
+    setRepoProvider((current) => {
+      const ready = current === 'github' ? github : gitlab
+      if (ready) return current
+      return gitlab ? 'gitlab' : 'github'
+    })
+  }, [cloud])
+
+  useEffect(() => {
+    const folder = root.split(/[\\/]/).filter(Boolean).pop()
+    setRepoName(folder || 'new-repository')
+  }, [root])
 
   useEffect(() => {
     if (!status?.isRepo) return
@@ -137,6 +180,117 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
     }
   }
 
+  const doCreateRepo = async (): Promise<void> => {
+    if (busy) return
+    if (!repoName.trim()) {
+      setError('Enter a name for the new repository.')
+      return
+    }
+    setBusy('create-repo')
+    setError(null)
+    setMessage(null)
+    setPrUrl(null)
+    try {
+      const result = await window.smartide.cloud.createRepoFromFolder(
+        root,
+        repoProvider,
+        repoName.trim(),
+        repoPrivate
+      )
+      setMessage(result.message)
+    } catch (createError) {
+      setError(cleanError(createError))
+    } finally {
+      setBusy(null)
+      void refresh()
+    }
+  }
+
+  const createRepoSection = (): ReactElement => {
+    if (!anyCloudReady) {
+      return (
+        <p className="hint">
+          Add a GitHub or GitLab token in Settings to create a new repository directly from this
+          folder.
+        </p>
+      )
+    }
+    return (
+      <div className="git-section">
+        <span className="field-label">Create a new repository</span>
+        {githubReady && gitlabReady && (
+          <div className="segmented" role="group" aria-label="Repository host">
+            <button
+              type="button"
+              className={repoProvider === 'github' ? 'seg on' : 'seg'}
+              aria-pressed={repoProvider === 'github'}
+              onClick={() => setRepoProvider('github')}
+              disabled={Boolean(busy)}
+            >
+              GitHub
+            </button>
+            <button
+              type="button"
+              className={repoProvider === 'gitlab' ? 'seg on' : 'seg'}
+              aria-pressed={repoProvider === 'gitlab'}
+              onClick={() => setRepoProvider('gitlab')}
+              disabled={Boolean(busy)}
+            >
+              GitLab
+            </button>
+          </div>
+        )}
+        <label className="field">
+          <span>Repository name</span>
+          <input
+            value={repoName}
+            onChange={(event) => setRepoName(event.target.value)}
+            placeholder="new-repo-name"
+            autoComplete="off"
+            spellCheck={false}
+            aria-label="New repository name"
+            disabled={Boolean(busy)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !busy && repoName.trim() && providerReady) {
+                event.preventDefault()
+                void doCreateRepo()
+              }
+            }}
+          />
+        </label>
+        <div className="git-publish">
+          <label className="repo-create-private">
+            <input
+              type="checkbox"
+              checked={repoPrivate}
+              onChange={(event) => setRepoPrivate(event.target.checked)}
+              disabled={Boolean(busy)}
+            />
+            <span>Private</span>
+          </label>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => void doCreateRepo()}
+            disabled={Boolean(busy) || !providerReady || !repoName.trim()}
+          >
+            {busy === 'create-repo' ? 'Creating…' : 'Create repo & push'}
+          </button>
+        </div>
+        {!providerReady && cloud && (
+          <p className="hint warn">
+            Add a {repoProvider === 'github' ? 'GitHub' : 'GitLab'} token in Settings to create on{' '}
+            {repoProvider === 'github' ? 'GitHub' : 'GitLab'}.
+          </p>
+        )}
+        <p className="hint">
+          Creates it on {repoProvider === 'github' ? 'GitHub' : 'GitLab'}, initializes Git if
+          needed, commits all files, sets origin and pushes. Uses your saved token.
+        </p>
+      </div>
+    )
+  }
+
   const requestLabel = status?.host === 'gitlab' ? 'merge request' : 'pull request'
   const copyPrUrl = prUrl ? (): void => void window.smartide.copy(prUrl) : undefined
 
@@ -170,10 +324,13 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
         {loading && !status ? (
           <p className="hint">Reading repository…</p>
         ) : !status?.isRepo ? (
-          <p className="hint warn">
-            This folder is not a Git repository. Clone one from GitHub or GitLab, or run{' '}
-            <code>git init</code> in it.
-          </p>
+          <>
+            <p className="hint warn">
+              This folder is not a Git repository. Clone one from GitHub or GitLab, or run{' '}
+              <code>git init</code> in it.
+            </p>
+            {createRepoSection()}
+          </>
         ) : (
           <>
             <div className="git-branch-line">
@@ -187,6 +344,7 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
                 Refresh
               </button>
             </div>
+            {!status.remote && createRepoSection()}
 
             <label className="field">
               <span>Commit message</span>

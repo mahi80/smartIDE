@@ -1,7 +1,14 @@
 export interface GithubCreateRepoPayload {
   name: string
   private: boolean
-  auto_init: true
+  auto_init: boolean
+}
+
+export interface GitlabCreateProjectPayload {
+  name: string
+  path: string
+  visibility: 'private' | 'public'
+  initialize_with_readme: boolean
 }
 
 export function normalizeNewRepoName(raw: string): string {
@@ -18,11 +25,26 @@ export function normalizeNewRepoName(raw: string): string {
 
 export function githubCreateRepoPayload(
   rawName: string,
-  isPrivate: boolean
+  isPrivate: boolean,
+  autoInit = true
 ): GithubCreateRepoPayload {
   return {
     name: normalizeNewRepoName(rawName),
     private: Boolean(isPrivate),
-    auto_init: true
+    auto_init: Boolean(autoInit)
+  }
+}
+
+export function gitlabCreateProjectPayload(
+  rawName: string,
+  isPrivate: boolean,
+  initReadme = false
+): GitlabCreateProjectPayload {
+  const name = normalizeNewRepoName(rawName)
+  return {
+    name,
+    path: name,
+    visibility: isPrivate ? 'private' : 'public',
+    initialize_with_readme: Boolean(initReadme)
   }
 }
