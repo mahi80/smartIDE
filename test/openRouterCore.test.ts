@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   FallbackError,
   OpenRouterStreamAccumulator,
+  openRouterCompletionResult,
   openRouterCompletionText,
   openRouterDataPayload,
   readOpenRouterStream,
@@ -245,6 +246,21 @@ test('openRouterCompletionText reads string and part-array content and maps fail
   assert.throws(
     () => openRouterCompletionText({ choices: [{ message: { content: null }, finish_reason: 'length' }] }),
     /output limit/
+  )
+})
+
+test('openRouterCompletionResult flags truncated output when finish_reason is length', () => {
+  assert.deepEqual(
+    openRouterCompletionResult({
+      choices: [{ message: { content: '{"steps":[{"id":"a"' }, finish_reason: 'length' }]
+    }),
+    { text: '{"steps":[{"id":"a"', truncated: true }
+  )
+  assert.deepEqual(
+    openRouterCompletionResult({
+      choices: [{ message: { content: '{"steps":[]}' }, finish_reason: 'stop' }]
+    }),
+    { text: '{"steps":[]}', truncated: false }
   )
 })
 

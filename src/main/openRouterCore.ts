@@ -343,7 +343,10 @@ export async function readOpenRouterStream(
   return accumulator
 }
 
-export function openRouterCompletionText(body: unknown): string {
+export function openRouterCompletionResult(body: unknown): {
+  text: string
+  truncated: boolean
+} {
   const data = asRecord(body)
   const topError =
     data.error && typeof data.error === 'object'
@@ -387,5 +390,9 @@ export function openRouterCompletionText(body: unknown): string {
     }
     throw new Error('OpenRouter returned an empty plan.')
   }
-  return text
+  return { text, truncated: choice.finish_reason === 'length' }
+}
+
+export function openRouterCompletionText(body: unknown): string {
+  return openRouterCompletionResult(body).text
 }

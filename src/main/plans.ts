@@ -7,7 +7,6 @@ import {
   contractsExcerpt,
   derivePlanStatus,
   designSectionExcerpt,
-  looksLikeTemplateDesignDoc,
   normalizeContractPath,
   normalizeRequirementIds,
   planOrder,
@@ -99,9 +98,7 @@ export class PlanManager {
       throw new Error('Too many plans. Dismiss an old plan first.')
     }
     const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
-    const savedDesign = looksLikeTemplateDesignDoc(doc.text)
-      ? trimDesignDoc(doc.text, DESIGN_DOC_CAP)
-      : ''
+    const savedDesign = doc.text.trim() ? trimDesignDoc(doc.text, DESIGN_DOC_CAP) : ''
     const draft = await requestPlan(text, project, savedDesign, doc.text)
     const plan: PlanInfo = {
       id: `p${Date.now().toString(36)}${randomBytes(2).toString('hex')}`,

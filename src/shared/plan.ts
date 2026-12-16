@@ -79,18 +79,76 @@ export function normalizeRequirementIds(value: unknown): string[] {
   return ids
 }
 
+function findJsonObjectEnd(body: string, start: number): number {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = start; i < body.length; i += 1) {
+    const ch = body[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === '{') depth += 1
+    else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function stripTrailingCommas(text: string): string {
+  let out = ''
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (inString) {
+      out += ch
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+      continue
+    }
+    if (ch === ',') {
+      let next = i + 1
+      while (next < text.length && /\s/.test(text[next])) next += 1
+      if (text[next] === '}' || text[next] === ']') continue
+    }
+    out += ch
+  }
+  return out
+}
+
 function extractJson(text: string): unknown {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
   const body = fenced ? fenced[1] : text
   const start = body.indexOf('{')
-  const end = body.lastIndexOf('}')
-  if (start < 0 || end <= start) {
+  if (start < 0) {
     throw new Error('The planner did not return a JSON object.')
   }
+  const end = findJsonObjectEnd(body, start)
+  if (end < 0) {
+    throw new Error('The planner response ended before the JSON object was complete.')
+  }
+  const raw = body.slice(start, end + 1)
   try {
-    return JSON.parse(body.slice(start, end + 1))
+    return JSON.parse(raw)
   } catch {
-    throw new Error('The planner returned invalid JSON.')
+    try {
+      return JSON.parse(stripTrailingCommas(raw))
+    } catch {
+      throw new Error('The planner returned invalid JSON.')
+    }
   }
 }
 

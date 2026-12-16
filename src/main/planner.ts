@@ -18,10 +18,12 @@ import {
 } from './settings'
 import {
   OPENROUTER_URL,
-  openRouterCompletionText,
+  openRouterCompletionResult,
   openRouterHeaders,
   openRouterHttpError
 } from './openRouterCore'
+
+const PLANNER_MAX_TOKENS = 16000
 
 const SKIP_ENTRIES = new Set([
   '.git',
@@ -45,6 +47,7 @@ Return ONLY a JSON object, no prose:
 {"title":"<=80 chars","contracts":[{"path":"api/openapi.yaml","summary":"<=120 chars","content":"full shared contract text"}],"steps":[{"id":"s1","label":"#1","title":"<=80 chars","task":"complete instruction","owns":["path/or/area"],"designRef":"design section heading","requirements":["FR-1","NFR-3"],"dependsOn":[]}]}
 
 Rules:
+- Keep the JSON compact enough to finish in one response: each task at most 1,200 characters and each contract content at most 2,000 characters. No markdown fences, comments or text outside the JSON.
 - 2 to 10 steps; for a full end-to-end build from a template design document use 8 to 10 steps.
 - contracts: 1 to 5 shared contracts that every agent must conform to — API schema/OpenAPI, shared TypeScript or Python types, database schema/migrations, module boundaries. Write each one as an object with path (relative/file.ext), summary (one line) and content (the complete contract text) fields. Keep them concise and deterministic (exact names, routes, fields, status codes); include no secrets. The app pins each contract under .smartide/contracts/<path> before any agent starts, so paths must be relative and unique. Return an empty array only when the work has no shared interfaces. Reference the contract paths in step tasks and never contradict them.
 - label: "#1" through "#10", unique and in order. Keep labels when merging or splitting work.
@@ -98,29 +101,34 @@ function combinedFailure(direct: unknown, fallback: unknown): Error {
   )
 }
 
+interface PlannerResponse {
+  text: string
+  truncated: boolean
+}
+
 async function requestAnthropicPlan(
   apiKey: string,
   system: string,
   userPrompt: string
-): Promise<string> {
+): Promise<PlannerResponse> {
   const client = new Anthropic({ apiKey })
   const response = await client.messages.create(
     {
       model: resolveModel(),
-      max_tokens: 6000,
+      max_tokens: PLANNER_MAX_TOKENS,
       system,
       messages: [{ role: 'user', content: userPrompt }]
     },
     { timeout: 120_000 }
   )
-  return textOf(response)
+  return { text: textOf(response), truncated: response.stop_reason === 'max_tokens' }
 }
 
 async function requestOpenRouterPlan(
   key: string,
   system: string,
   userPrompt: string
-): Promise<string> {
+): Promise<PlannerResponse> {
   let response: Awaited<ReturnType<typeof net.fetch>>
   try {
     response = await net.fetch(OPENROUTER_URL, {
@@ -128,7 +136,7 @@ async function requestOpenRouterPlan(
       headers: openRouterHeaders(key),
       body: JSON.stringify({
         model: resolveOpenRouterModel(),
-        max_tokens: 6000,
+        max_tokens: PLANNER_MAX_TOKENS,
         stream: false,
         messages: [
           { role: 'system', content: system },
@@ -153,7 +161,7 @@ async function requestOpenRouterPlan(
   } catch {
     throw new Error('OpenRouter returned a response that was not valid JSON.')
   }
-  return openRouterCompletionText(body)
+  return openRouterCompletionResult(body)
 }
 
 function requirementCatalog(fullDesignDoc: string): string {
@@ -196,17 +204,17 @@ export async function requestPlan(
   let previousError = ''
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const userPrompt = attempt
-      ? `${context}\n\nYour previous answer was rejected: ${previousError}\nReturn corrected JSON only.`
+      ? `${context}\n\nYour previous answer was rejected: ${previousError}\nReturn corrected JSON only. Keep it compact so it fits in one response: at most 8 steps, each task under 600 characters, and at most 3 contracts with content under 1,200 characters each. No prose or markdown fences.`
       : context
-    let text: string
+    let result: PlannerResponse
     if (apiKey && !directError) {
       try {
-        text = await requestAnthropicPlan(apiKey, system, userPrompt)
+        result = await requestAnthropicPlan(apiKey, system, userPrompt)
       } catch (error) {
         if (!fallbackKey) throw error
         directError = error
         try {
-          text = await requestOpenRouterPlan(fallbackKey, system, userPrompt)
+          result = await requestOpenRouterPlan(fallbackKey, system, userPrompt)
         } catch (fallbackError) {
           throw combinedFailure(directError, fallbackError)
         }
@@ -214,13 +222,16 @@ export async function requestPlan(
     } else {
       if (!fallbackKey) throw directError ?? new Error('No planner provider is available.')
       try {
-        text = await requestOpenRouterPlan(fallbackKey, system, userPrompt)
+        result = await requestOpenRouterPlan(fallbackKey, system, userPrompt)
       } catch (fallbackError) {
         throw directError ? combinedFailure(directError, fallbackError) : fallbackError
       }
     }
     try {
-      return parsePlanText(text, runTitle(goal, 60))
+      if (result.truncated) {
+        throw new Error('The planner response hit the model output limit.')
+      }
+      return parsePlanText(result.text, runTitle(goal, 60))
     } catch (error) {
       previousError = errorText(error)
     }

@@ -73,6 +73,38 @@ test('parsePlanText drops forward deps, dedupes ids and keeps every step', () =>
   assert.equal(new Set(plan.steps.map((item) => item.id)).size, plan.steps.length)
 })
 
+test('parsePlanText extracts the balanced JSON object despite braces in strings and trailing prose', () => {
+  const text = [
+    'Plan follows.',
+    '{"title":"Use {braces}","steps":[{"id":"a","title":"A","task":"handle } and { in text"},{"id":"b","title":"B","task":"do b"}]}',
+    'Done. Trailing note {not json}'
+  ].join('\n')
+  const plan = parsePlanText(text, 'fallback')
+  assert.equal(plan.title, 'Use {braces}')
+  assert.equal(plan.steps[0].task, 'handle } and { in text')
+  assert.equal(plan.steps.length, 2)
+})
+
+test('parsePlanText tolerates trailing commas in model JSON', () => {
+  const plan = parsePlanText(
+    '{"title":"Commas","steps":[{"id":"a","title":"A","task":"do a",},{"id":"b","title":"B","task":"do b",},],}',
+    'fallback'
+  )
+  assert.equal(plan.title, 'Commas')
+  assert.equal(plan.steps.length, 2)
+})
+
+test('parsePlanText reports a truncated response clearly', () => {
+  assert.throws(
+    () =>
+      parsePlanText(
+        '{"title":"Cut off","steps":[{"id":"a","title":"A","task":"do a"},{"id":"b","title":"B","task":"do',
+        'fallback'
+      ),
+    /ended before the JSON object was complete/
+  )
+})
+
 test('parsePlanText rejects responses with fewer than two usable steps', () => {
   assert.throws(() => parsePlanText('{"steps":[{"id":"a","title":"A","task":"do a"}]}', 'x'))
   assert.throws(() => parsePlanText('no json here', 'x'))
