@@ -7,6 +7,7 @@ The user sends a new requirement or change request. Update the design document s
 Rules:
 - Keep the existing structure, heading style and section numbering unless the request requires a change; leave unrelated sections unchanged.
 - Carry the change through every section it affects: scope and goals, components and data flow, APIs and data model, non-functional requirements, risks and tests. Keep terminology consistent.
+- Preserve the default cloud architecture checks in every revision, mapping names to the target cloud: security guardrails, MCP server requirement, agent tool-call authorization via Key Vault/managed identity, LangGraph supervisor/agent router, observability and tool-call audit, evaluation, SonarQube/coverage/security scanning, networking, IaC and CI/CD.
 - Do not add a changelog, commentary or placeholders.
 - Begin with one short sentence (at most 160 characters) summarizing what changed, followed by the complete updated Markdown document wrapped exactly like this:
 ${DESIGN_DOC_START}

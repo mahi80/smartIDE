@@ -56,17 +56,17 @@ Rules:
 - The final step must verify the integrated work (lint, tests, typecheck, build) and depend on the implementation steps.
 - Keep the plan minimal; do not invent unrelated work.
 
-When the saved design document follows the bundled template (RAG, LangGraph orchestration, guardrails, evaluation, observability, Azure Container Apps, CI/CD, performance testing, SonarQube/coverage/ruff/pylint, functional and non-functional requirements), default to this skeleton and keep its labels; merge or split only if the document clearly requires it:
-- #1: scaffold + tooling (ruff, pylint, mypy, pytest, coverage and SonarQube config, Dockerfile, dependency manifests). Owns pyproject.toml, requirements*.txt, .ruff.toml, pytest.ini, Dockerfile, .dockerignore, sonar-project.properties.
-- #2: RAG (ingestion, chunking, embeddings, retrieval, reranking, citations). Owns the rag package and knowledge/data fixtures.
-- #3: LangGraph graph and router (nodes, shared state, checkpoints, failure handling). Owns the graph package.
-- #4: MCP server and tools (tool registry, permissions, host config). Owns the mcp package and tool config.
-- #5: authentication, authorization and guardrails (input/output guardrails, PII, prompt-injection defenses, secrets policy). Owns the security package.
+When the saved design document follows the bundled template (RAG, LangGraph orchestration, guardrails, evaluation, observability, Azure Container Apps, CI/CD, performance testing, SonarQube/coverage/ruff/pylint, functional and non-functional requirements), default to this skeleton and keep its labels; merge or split only if the document clearly requires it. Apply the default architecture checks for any cloud and assign them to steps: security guardrails, MCP server requirement, agent tool-call authorization backed by Key Vault/managed identity, LangGraph supervisor/agent router, observability and tool-call audit, evaluation, SonarQube/coverage/SAST, private networking, IaC and CI/CD (map vendor names to the target cloud):
+- #1: scaffold + tooling (ruff, pylint, mypy, pytest, coverage and SonarQube config, security scanning, Dockerfile, dependency manifests). Owns pyproject.toml, requirements*.txt, .ruff.toml, pytest.ini, Dockerfile, .dockerignore, sonar-project.properties.
+- #2: RAG (ingestion, chunking, embeddings, retrieval, reranking, citations, index ACLs). Owns the rag package and knowledge/data fixtures.
+- #3: LangGraph graph, supervisor/agent router and model router (nodes, specialist agents, routing, shared state, checkpoints, budgets, failure handling). Owns the graph package.
+- #4: MCP server and tools (tool registry, transport, per-tool scopes, schema validation, permission policy, Key Vault-backed tool-call authorization). Owns the mcp package and tool config.
+- #5: authentication, authorization and guardrails (input/output guardrails, PII, prompt-injection defenses, default-deny policy, secrets from Key Vault/managed identity). Owns the security package.
 - #6: API and data model (endpoints, schemas, persistence, migrations). Owns the api and models/db packages.
 - #7: frontend (chat/workspace UI, API client, streaming, citations and review views). Owns the frontend directory.
-- #8: observability (structured logs, traces, metrics, dashboards, alerts). Owns the observability package and telemetry config.
-- #9: evaluation suite (DeepEval metrics, custom evaluations, golden set, CI gate). Owns evals/ and eval tests.
-- #10: tests, performance testing, Azure Container Apps deployment and CI/CD (integration tests, load tests, Docker Compose, infra, GitHub Actions, RUN.md, .env.example). Owns tests/, tests/perf/, infra/, .github/workflows/, docker-compose.yml, scripts/, scripts/dev.sh, RUN.md, .env.example and dependsOn all implementation steps. It must write docker-compose.yml, .env.example, scripts/dev.sh and a short RUN.md (clone, copy .env.example, docker compose up, or run locally/in WSL).`
+- #8: observability (structured logs, OpenTelemetry traces per run/node/tool call, per-tool-call audit, token cost metrics, dashboards and alerts). Owns the observability package and telemetry config.
+- #9: evaluation suite (DeepEval metrics, custom evaluations, golden set, LLM-as-judge, red-team tests, CI gate). Owns evals/ and eval tests.
+- #10: tests, performance testing, target-cloud deployment and CI/CD (integration tests, load tests, Docker Compose, infra/IaC, GitHub Actions, RUN.md, .env.example). Owns tests/, tests/perf/, infra/, .github/workflows/, docker-compose.yml, scripts/, scripts/dev.sh, RUN.md, .env.example and dependsOn all implementation steps. It must write docker-compose.yml, .env.example, scripts/dev.sh and a short RUN.md (clone, copy .env.example, docker compose up, or run locally/in WSL).`
 
 async function projectSnapshot(root: string): Promise<string> {
   try {

@@ -1161,10 +1161,12 @@ export default function App(): ReactElement {
                   />
                 </label>
                 <p className="hint">
-                  Fills the full design template — RAG, LangGraph, security guardrails, DeepEval and
-                  custom evaluation, observability, Azure Container Apps, CI/CD, performance testing,
-                  SonarQube, coverage, ruff/pylint, functional and non-functional requirements,
-                  decisions and milestones. You can edit the result afterwards.
+                  Fills the full design template — RAG, LangGraph router, security guardrails, MCP
+                  server policy, agent tool-call authorization via Key Vault, DeepEval and custom
+                  evaluation, observability, cloud hosting (Azure Container Apps by default), CI/CD,
+                  performance testing, SonarQube, coverage, ruff/pylint, requirements, decisions and
+                  milestones. Default architecture checks are filled for every cloud. You can edit
+                  the result afterwards.
                 </p>
                 {designChat.length > 0 && (
                   <div className="design-chat-log design-plan-log" ref={designChatRef}>
