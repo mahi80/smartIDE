@@ -40,7 +40,11 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: npx electron-builder --mac dmg --arm64 --x64 -c.npmRebuild=false --publish never
+        run: |
+          if [ -z "${CSC_LINK:-}" ] && [ -z "${CSC_NAME:-}" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD
+          fi
+          npx electron-builder --mac dmg --arm64 --x64 -c.npmRebuild=false --publish never
 
       - name: Verify app signature
         env:
