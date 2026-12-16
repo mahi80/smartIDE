@@ -77,7 +77,7 @@ export function contentTerms(text: string): string[] {
 
 export const EXPECTED_TERM_LIMIT = 5
 
-function extractExpectedTerms(text: string, limit = EXPECTED_TERM_LIMIT): string[] {
+function termCounts(text: string): { counts: Map<string, number>; order: Map<string, number> } {
   const counts = new Map<string, number>()
   const order = new Map<string, number>()
   let index = 0
@@ -86,8 +86,22 @@ function extractExpectedTerms(text: string, limit = EXPECTED_TERM_LIMIT): string
     if (!counts.has(term)) order.set(term, index++)
     counts.set(term, (counts.get(term) ?? 0) + 1)
   }
+  return { counts, order }
+}
+
+function extractExpectedTerms(
+  text: string,
+  limit = EXPECTED_TERM_LIMIT,
+  background?: Map<string, number>
+): string[] {
+  const { counts, order } = termCounts(text)
   return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || (order.get(a[0]) ?? 0) - (order.get(b[0]) ?? 0))
+    .sort(
+      (a, b) =>
+        b[1] - a[1] ||
+        (background ? (background.get(b[0]) ?? 0) - (background.get(a[0]) ?? 0) : 0) ||
+        (order.get(a[0]) ?? 0) - (order.get(b[0]) ?? 0)
+    )
     .slice(0, limit)
     .map(([term]) => term)
 }
@@ -240,6 +254,7 @@ export function buildGoldenQuestions(
     )
   }
 
+  const prepBackground = termCounts(evidence.prep).counts
   for (const section of parseSections(evidence.prep)) {
     const body = cleanSectionBody(section.body)
     if (/ready one-liners/i.test(section.title)) {
@@ -257,7 +272,7 @@ export function buildGoldenQuestions(
     if (body.length < 40) continue
     const topic = PREP_TOPICS.find((candidate) => candidate.match.test(section.title))
     if (!topic) continue
-    const expectedTerms = extractExpectedTerms(body)
+    const expectedTerms = extractExpectedTerms(body, EXPECTED_TERM_LIMIT, prepBackground)
     if (!expectedTerms.length) continue
     prepTopicPool.push(makeQuestion('prep', topic.ask, `prep · ${section.title}`, expectedTerms, body))
   }

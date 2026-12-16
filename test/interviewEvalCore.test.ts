@@ -127,6 +127,27 @@ test('golden design questions rank expected terms by real frequency, not first m
   assert.deepEqual(question.expectedTerms.slice(0, 3), ['alpha', 'beta', 'gamma'])
 })
 
+test('prep topic questions break frequency ties with document-wide anchors', () => {
+  const prep = [
+    '# PREP',
+    '## 60-second pitch',
+    'Azure-hosted multi-agent assistant: Entra ID SSO with FastAPI, a LangGraph agent, tools behind MCP servers and policy guardrails.',
+    '## Request path',
+    'LangGraph agent calls MCP servers; tools run behind policy and guardrails with MCP scopes and MCP allow-lists.',
+    '## LangGraph runtime',
+    'LangGraph state routes tools to MCP servers under guardrails and policy checks for every agent.'
+  ].join('\n')
+  const [question] = buildGoldenQuestions({ prep, design: '', build: '', acceptance: '' })
+  assert.ok(question)
+  assert.equal(question.kind, 'prep')
+  for (const term of ['tool', 'mcp', 'agent']) {
+    assert.ok(question.expectedTerms.includes(term), `expected ${term} in ${question.expectedTerms}`)
+  }
+  assert.ok(!question.expectedTerms.includes('hosted'))
+  assert.ok(!question.expectedTerms.includes('multi'))
+  assert.equal(question.expectedTerms.length, 5)
+})
+
 test('golden design questions skip pure numbers and keep plurals folded', () => {
   const doc = [
     '# Doc',
