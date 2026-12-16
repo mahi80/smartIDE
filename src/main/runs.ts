@@ -45,8 +45,9 @@ const MAX_OUTPUT = 200_000
 const DIFF_CAP = 200_000
 
 export const RUN_DIRECTIVE = `Mode for this request: autonomous coding run inside an isolated Git worktree.
-- Work only inside this worktree. Inspect the code before editing. After editing, run the relevant lint, tests, build or typecheck with run_command and fix failures until they pass or you need my approval.
-- Commands need my approval; keep them focused and say briefly what each one verifies.
+- Work only inside this worktree. Inspect the code before editing. After editing, run the relevant lint, tests, build or typecheck with run_command and fix failures until they pass.
+- Keep dependency and cache folders out of Git: make sure .gitignore excludes .venv, venv, node_modules, __pycache__, test/lint caches and build outputs before installing dependencies; never commit virtualenvs, dependency folders or secrets such as .env.
+- Keep commands single (no ; && | or redirects). When auto-approve is on, scaffold and dependency commands (npm/pnpm/yarn install, ci or add, pip install, python -m pip install, python -m venv, uv/poetry/pipenv installs, mkdir, touch, chmod), read-only git commands, tests, lint, typecheck, format/build scripts and docker build run without asking: run those directly and do not pause for approval. Any other command still needs my approval; keep it focused and say briefly what it verifies.
 - Do not ask questions or wait for clarification. Make reasonable assumptions and state them at the end.
 - Finish with a short summary: files changed, commands or tests run and their results, and anything still open.`
 

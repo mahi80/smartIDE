@@ -16,17 +16,55 @@ const execFileAsync = promisify(execFile)
 const READ_TIMEOUT_MS = 20_000
 const NETWORK_TIMEOUT_MS = 300_000
 
+const CRLF_WARNING = /^(?:warning: .*(?:LF will be replaced by CRLF|CRLF will be replaced by LF)|warning: in the working copy of |hint:)/i
+
 function describe(error: unknown): string {
   const stderr = (error as { stderr?: unknown })?.stderr
   const stdout = (error as { stdout?: unknown })?.stdout
-  const text =
-    [stderr, stdout].filter((part): part is string => typeof part === 'string' && part.trim().length > 0).join('\n') ||
-    (error instanceof Error ? error.message : '')
-  const lines = text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
+  const message = error instanceof Error ? error.message : ''
+  const text = [stderr, stdout]
+    .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+    .join('\n')
+  const cleanLines = (raw: string): string[] =>
+    raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .filter((line) => !CRLF_WARNING.test(line))
+      .filter((line) => !/^Command failed:/i.test(line))
+  let lines = cleanLines(text)
+  if (!lines.length) lines = cleanLines(message)
+  const code = (error as { code?: unknown })?.code
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return 'git produced too much output (buffer limit exceeded).'
+  }
+  if ((error as { killed?: unknown })?.killed) {
+    return 'git command timed out.'
+  }
   return (lines.slice(-4).join(' ') || 'git failed.').slice(0, 400)
+}
+
+const WORKTREE_EXCLUDES = [
+  ':(exclude,glob)**/.venv/**',
+  ':(exclude,glob)**/venv/**',
+  ':(exclude,glob)**/node_modules/**',
+  ':(exclude,glob)**/__pycache__/**',
+  ':(exclude,glob)**/.pytest_cache/**',
+  ':(exclude,glob)**/.mypy_cache/**',
+  ':(exclude,glob)**/.ruff_cache/**',
+  ':(exclude,glob)**/.tox/**',
+  ':(exclude,glob)**/.nox/**',
+  ':(exclude,glob)**/.next/**',
+  ':(exclude,glob)**/.nuxt/**',
+  ':(exclude,glob)**/.turbo/**'
+]
+
+async function stageWorktree(dir: string, extraArgs: string[] = []): Promise<void> {
+  await git(
+    dir,
+    ['add', '-A', ...extraArgs, '--', '.', ...WORKTREE_EXCLUDES],
+    120_000
+  )
 }
 
 const FALLBACK_IDENTITY = [
@@ -54,17 +92,22 @@ async function git(
   env?: NodeJS.ProcessEnv
 ): Promise<string> {
   try {
-    const { stdout } = await execFileAsync(gitBinary(), args, {
-      cwd: root,
-      env: env ?? { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-      windowsHide: true,
-      timeout,
-      maxBuffer: 16 * 1024 * 1024
-    })
+    const { stdout } = await execFileAsync(
+      gitBinary(),
+      ['-c', 'core.safecrlf=false', ...args],
+      {
+        cwd: root,
+        env: env ?? { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        windowsHide: true,
+        timeout,
+        maxBuffer: 16 * 1024 * 1024
+      }
+    )
     return stdout
   } catch (error) {
-    logError('git', new Error(`${args.join(' ')} (cwd ${root}): ${describe(error)}`))
-    throw error
+    const detail = describe(error)
+    logError('git', new Error(`${args.join(' ')} (cwd ${root}): ${detail}`))
+    throw new Error(detail)
   }
 }
 
@@ -405,18 +448,18 @@ export async function gitWorktreeChanges(
   dir: string,
   baseSha?: string | null
 ): Promise<{ files: GitChange[]; diff: string }> {
-  await git(dir, ['add', '-A', '-N'], READ_TIMEOUT_MS)
+  await stageWorktree(dir, ['-N'])
   const base = baseSha || 'HEAD'
   const [statusOut, diffOut] = await Promise.all([
-    git(dir, ['-c', 'core.quotepath=false', 'diff', '--name-status', base], READ_TIMEOUT_MS),
-    git(dir, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', base], READ_TIMEOUT_MS)
+    git(dir, ['-c', 'core.quotepath=false', 'diff', '--name-status', base], 120_000),
+    git(dir, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', base], 120_000)
   ])
   return { files: parseNameStatus(statusOut), diff: diffOut }
 }
 
 export async function gitCommitWorktree(dir: string, message: string): Promise<boolean> {
-  await git(dir, ['add', '-A'], READ_TIMEOUT_MS)
-  const status = await git(dir, ['status', '--porcelain'], READ_TIMEOUT_MS)
+  await stageWorktree(dir)
+  const status = await git(dir, ['status', '--porcelain', '--untracked-files=no'], 120_000)
   if (!status.trim()) return false
   // Runs are unattended: skip hooks and signing so a global user config cannot block the checkpoint.
   await git(

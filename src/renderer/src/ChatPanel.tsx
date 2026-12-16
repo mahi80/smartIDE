@@ -326,7 +326,7 @@ export function ChatPanel({
   const pickAttachment = async (): Promise<void> => {
     if (busy || guest || !projects.length) return
     if (pendingAttachments.length >= MAX_CHAT_ATTACHMENTS) {
-      setAttachError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} diagrams per message.`)
+      setAttachError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} files per message.`)
       return
     }
     setAttachError(null)
@@ -693,7 +693,7 @@ export function ChatPanel({
           ))}
         </div>
         {pendingAttachments.length > 0 && (
-          <div className="chat-attachments" aria-label="Attached diagrams">
+          <div className="chat-attachments" aria-label="Attached files">
             {pendingAttachments.map((attachment, index) => (
               <span
                 key={`${attachment.name}-${index}`}
@@ -748,9 +748,9 @@ export function ChatPanel({
                 className="ide-mini chat-attach-btn"
                 onClick={() => void pickAttachment()}
                 disabled={busy || !projects.length || pendingAttachments.length >= MAX_CHAT_ATTACHMENTS}
-                title="Attach an architecture or network diagram image (PNG, JPG, WEBP) or diagram source (MMD, draw.io, SVG, Markdown, YAML)"
+                title="Attach a diagram image (PNG, JPG, WEBP, GIF), diagram source (MMD, draw.io, SVG, Markdown, YAML, JSON, TXT) or document (PDF, DOC, DOCX)"
               >
-                Attach diagram
+                Attach
               </button>
             )}
             <span className="chat-hint">

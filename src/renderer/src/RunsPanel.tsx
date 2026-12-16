@@ -763,9 +763,10 @@ export function RunsPanel({
           {currentPlan.error && <div className="runs-plan-warn">{currentPlan.error}</div>}
           {currentPlan.autoApprove && (
             <div className="runs-plan-auto">
-              Auto-approve on: only pytest, ruff, pylint, mypy, npm/pnpm/yarn
-              test/build/lint/typecheck, venv pip install and docker build run without asking;
-              every other command still asks.
+              Auto-approve on: scaffold and dependency installs (npm/pnpm/yarn install/ci/add, pip,
+              python -m venv, uv/poetry/pipenv), mkdir/touch/chmod, read-only git,
+              pytest/ruff/pylint/mypy, npm/pnpm/yarn test/build/lint/typecheck/format and docker
+              build run without asking; every other command still asks.
             </div>
           )}
           {planStore?.error && (

@@ -704,6 +704,9 @@ export class PlanManager {
       : ''
     const lines = [
       RUN_DIRECTIVE,
+      plan.autoApprove
+        ? 'Auto-approve is on for this step: scaffold/dependency installs (npm/pnpm/yarn install/ci/add, pip, python -m venv, uv/poetry/pipenv), mkdir/touch/chmod, read-only git, tests, lint, typecheck, format/build scripts and docker build run without asking. Use those forms directly instead of pausing for approval, and never chain commands with shell operators.'
+        : 'Auto-approve is off for this plan: every command needs my approval.',
       '',
       `You are agent ${label} (#agent${number}) of ${plan.steps.length}.`,
       `You own: ${owns}.`,

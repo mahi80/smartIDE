@@ -47,7 +47,11 @@ test('bundled design template includes the default cloud architecture checks', (
     'Target cloud mapping',
     'Infrastructure as code',
     'Security hotspots',
-    'Architecture defaults verified'
+    'Architecture defaults verified',
+    'knowledge/',
+    'Hybrid search',
+    'MCP `search_docs` tool',
+    'Citations and grounding'
   ]) {
     assert.ok(template.includes(needle), `template should mention ${needle}`)
   }
@@ -60,11 +64,18 @@ test('design plan prompt treats default architecture checks as mandatory for any
   }
   assert.match(DESIGN_PLAN_SYSTEM, /mandatory architecture check for any cloud/)
   assert.match(DESIGN_PLAN_SYSTEM, /never drop a check because the vendor differs/)
+  assert.match(DESIGN_PLAN_SYSTEM, /knowledge\//)
+  assert.match(DESIGN_PLAN_SYSTEM, /hybrid.*BM25/i)
+  assert.match(DESIGN_PLAN_SYSTEM, /search_docs/)
+  assert.match(DESIGN_PLAN_SYSTEM, /PDF, DOCX, DOC, Markdown and TXT/)
+  assert.ok(DEFAULT_ARCHITECTURE_CHECKS.some((check) => check.includes('search_docs')))
+  assert.ok(DEFAULT_ARCHITECTURE_CHECKS.some((check) => check.includes('knowledge/')))
   const prompt = buildDesignPlanPrompt(template, 'Build an AWS claims assistant.')
   assert.match(prompt, /Default architecture checks to verify in the target cloud/)
   assert.match(prompt, /required for every cloud/)
   assert.ok(prompt.includes('MCP server requirement'))
   assert.ok(prompt.includes('Key Vault'))
+  assert.ok(prompt.includes('search_docs'))
 })
 
 test('builds a plan prompt with the template filled and the raw plan prompt verbatim', () => {

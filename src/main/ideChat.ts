@@ -143,7 +143,7 @@ const BINARY_EXT = new Set([
 
 const SYSTEM_PROMPT = `You are the repository agent inside SmartIDE, an IDE running on the user's computer.
 You can inspect and modify the user's open project folders with tools: list files, search text, read files, write files, apply exact replacements, and run shell commands.
-Commands need the user's approval in the chat panel; file edits apply immediately and the user can undo the last edit.
+In chat, commands need the user's approval in the chat panel; in a plan run with auto-approve on, scaffold, dependency-install, test, lint, typecheck, build and read-only git commands run without asking. File edits apply immediately and the user can undo the last edit.
 
 Rules:
 - Explore before editing. Use list_files and search_files to understand the repo, and read the files you will change.
@@ -177,20 +177,21 @@ Answer in two to four one-line bullets: what the relevant code does and any bug 
 const PLAN_PROMPT = `This chat is the build orchestrator and can turn a large goal into an execution plan for up to 10 numbered agents (#1 .. #10, also called #agent1 .. #agent10) that work in parallel git worktrees: create_plan and orchestrate_build.
 - Use orchestrate_build when the user gives a short 3-4 line project plan prompt (or asks for the full build from one sentence): it generates and saves the overlay design document from the bundled template, then drafts the numbered plan from that document.
 - Use create_plan when a design document already exists or the request spans several files or subsystems and benefits from several isolated agents. The planner reads the saved overlay design document.
+- RAG and document-search defaults for every design and plan: source documents live under knowledge/ (the project RAG data directory; chat uploads are also saved under .smartide/attachments), ingestion covers PDF, DOCX, DOC, Markdown and TXT, retrieval is hybrid (vector + keyword/BM25) with reranking and citations, and agents call an MCP tool named search_docs. Keep these defaults for a RAG bot or any document-grounded build unless the user names another directory or tool.
 - When the user wants both the design document and the numbered execution plan from a 3-4 line prompt, use orchestrate_build instead of calling these tools one by one.
 - Do not use either tool for small fixes, questions, or single-file edits; do those directly.
-- After either tool returns, list the agents in one short bullet each starting with their label (#1, #2, ...) and note dependencies briefly. Mention that auto-approve covers only ${AUTO_APPROVE_COVERS}, that every other command still asks, and tell the user to review the plan in the Runs dock and press Run plan. Never run the plan yourself.
+- After either tool returns, list the agents in one short bullet each starting with their label (#1, #2, ...) and note dependencies briefly. Mention that auto-approve covers ${AUTO_APPROVE_COVERS}, that every other command still asks, and tell the user to review the plan in the Runs dock and press Run plan. Never run the plan yourself.
 - Use control_agents when the user addresses agents by number, for example "#3 use FastAPI instead of Flask", "pause #agent2", "#2-4 status", "resume all" or "cancel #5": choose the action (steer, pause, resume, cancel or status), pass the agent reference (#3, #agent3, agent 3, #2-4 or all) and, for steer, the new instruction as message. Then confirm in one line from the tool result. A steer note reaches the running agent at its next step and never grants new command permissions.`
 
 const DESIGN_PROMPT = `This chat can also fill the overlay Design document: save_design_doc and generate_design_doc.
 - Use save_design_doc when the user asks to generate, rewrite or update the design document shown in the overlay, or to put a design into the overlay: pass the complete Markdown document in content; it replaces the whole overlay design document.
-- Use generate_design_doc when the user gives a short 3-4 line project plan prompt (or asks for the full design document from the plan) and wants the bundled design template filled in: RAG, LangGraph router, guardrails, MCP server policy, agent tool-call authorization via Key Vault, evaluation, observability, Azure Container Apps (or the target cloud equivalent), CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements. Pass the user's prompt as prompt. Do not rewrite the template yourself first.
+- Use generate_design_doc when the user gives a short 3-4 line project plan prompt (or asks for the full design document from the plan) and wants the bundled design template filled in: RAG (source documents stored under knowledge/, PDF/DOCX/DOC/MD/TXT ingestion, hybrid vector + keyword/BM25 search with citations, MCP search_docs tool), LangGraph router, guardrails, MCP server policy, agent tool-call authorization via Key Vault, evaluation, observability, Azure Container Apps (or the target cloud equivalent), CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements. Pass the user's prompt as prompt. Do not rewrite the template yourself first.
 - Both tools write outside the project folders, only to that document. Do not call them for ordinary project files; use write_file for those. Do not paste the whole document into the chat afterwards: confirm it was saved and give a short outline of the section headings.
 - The overlay Design sheet re-reads the document every time it is opened, and the user can undo these saves from the chat.`
 
 const AUTO_APPROVE_NOTE = (enabled: boolean): string =>
   enabled
-    ? `Auto-approve is on for this plan and covers only: ${AUTO_APPROVE_COVERS}. Every other command still needs the user's approval.`
+    ? `Auto-approve is on for this plan and covers: ${AUTO_APPROVE_COVERS}. Every other command still needs the user's approval.`
     : 'Auto-approve is off for this plan; every command needs the user\'s approval.'
 
 const PLAN_TOOL: Anthropic.Tool = {
@@ -344,11 +345,11 @@ const TOOLS: Anthropic.Tool[] = [
   {
     name: 'run_command',
     description:
-      'Run a shell command in a project folder. The user must approve it in the chat panel. Use for tests, builds, type checks, git status, and similar.',
+      'Run a shell command in a project folder. In chat the user must approve it; in an auto-approved plan run, scaffold, dependency-install, test, lint, typecheck, build and read-only git commands run automatically while other commands still need approval. Use for tests, builds, type checks, dependency installs and similar.',
     input_schema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'Shell command to run.' },
+        command: { type: 'string', description: 'Single shell command to run (no chaining with ; && | or redirects).' },
         cwd: {
           type: 'string',
           description: 'Folder to run in, relative to a project root. Defaults to the active project root.'
@@ -379,7 +380,7 @@ const DESIGN_TOOL: Anthropic.Tool = {
 const DESIGN_PLAN_TOOL: Anthropic.Tool = {
   name: 'generate_design_doc',
   description:
-    'Generate the complete overlay design document from the user\'s short 3-4 line project plan prompt by filling the bundled design template (RAG, LangGraph supervisor/agent/model router, security guardrails, MCP server requirement, agent tool-call authorization via Key Vault/managed identity, DeepEval/custom evaluation, observability and tool-call audit, Azure Container Apps or target-cloud equivalent, CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements, decisions and milestones). The default cloud architecture checks are mandatory for any cloud. Saves the result to the overlay design document. Use this instead of save_design_doc when the user gives a short plan prompt and wants the templated document.',
+    'Generate the complete overlay design document from the user\'s short 3-4 line project plan prompt by filling the bundled design template (RAG with knowledge/ document storage, PDF/DOCX/DOC/MD/TXT ingestion, hybrid vector + keyword/BM25 search with citations and MCP search_docs tool; LangGraph supervisor/agent/model router, security guardrails, MCP server requirement, agent tool-call authorization via Key Vault/managed identity, DeepEval/custom evaluation, observability and tool-call audit, Azure Container Apps or target-cloud equivalent, CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements, decisions and milestones). The default cloud architecture and RAG checks are mandatory for any cloud. Saves the result to the overlay design document. Use this instead of save_design_doc when the user gives a short plan prompt and wants the templated document.',
   input_schema: {
     type: 'object',
     properties: {
@@ -583,7 +584,7 @@ export class IdeChatAgent {
     const prompt =
       text.trim() ||
       (attachments.length
-        ? 'Review the attached diagram(s): list components, connections and what is still pending, and use them for the design document, requirements or plan.'
+        ? 'Review the attached diagram(s) or document(s): summarize components, requirements, constraints and what is still pending, and use them for the design document, requirements or plan.'
         : '')
     if (!prompt) return
 
@@ -1518,12 +1519,13 @@ function buildUserMessage(
   const attachmentParts = attachmentMessageParts(attachments)
   if (attachmentParts.notes.length) {
     parts.push(
-      `Attached diagrams:\n${attachmentParts.notes.map((note) => `- ${note}`).join('\n')}\nUse the attached images and saved diagram sources for the design, requirements, BRD or plan.`
+      `Attached diagrams and documents:\n${attachmentParts.notes.map((note) => `- ${note}`).join('\n')}\nUse the attached images, extracted document text and saved attachment files (under .smartide/attachments) for the design, requirements, BRD or plan. For a RAG bot or document-grounded build, default to knowledge/ as the project document directory (PDF, DOCX, DOC, Markdown, TXT ingest, hybrid vector + keyword/BM25 search with citations, and an MCP search_docs tool) and reference or ingest the saved uploads.`
     )
   }
   for (const item of attachmentParts.inlineTexts) {
+    const label = item.document ? 'Attached document text' : 'Diagram source'
     parts.push(
-      `Diagram source: ${item.name}${item.path ? ` (${item.path})` : ''}:\n~~~\n${item.text}\n~~~`
+      `${label}: ${item.name}${item.path ? ` (${item.path})` : ''}:\n~~~\n${item.text}\n~~~`
     )
   }
   parts.push(context.directive ?? MODE_RULES[context.mode ?? 'explain'])

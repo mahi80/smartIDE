@@ -6,9 +6,10 @@
 {{PLAN_PROMPT}}
 
 ## 2. RAG (retrieval-augmented generation)
-- Knowledge sources and ingestion:
+- Knowledge directory and ingestion (knowledge/; PDF, DOCX, DOC, Markdown, TXT):
 - Chunking and embeddings:
-- Retrieval, filtering and reranking:
+- Hybrid search (vector + keyword/BM25) and reranking:
+- MCP `search_docs` tool (query, top_k, metadata filters, citations):
 - Citations and grounding in answers:
 - Index ACL and tenant isolation:
 

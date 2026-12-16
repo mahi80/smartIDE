@@ -2,7 +2,9 @@ import type { ChatAttachment } from './types.ts'
 
 export const MAX_CHAT_ATTACHMENTS = 4
 export const MAX_ATTACHMENT_IMAGE_BYTES = 4 * 1024 * 1024
+export const MAX_ATTACHMENT_DOC_BYTES = 20 * 1024 * 1024
 export const MAX_ATTACHMENT_TEXT_CHARS = 24_000
+export const MAX_ATTACHMENT_DOC_CHARS = 48_000
 
 export const IMAGE_ATTACHMENT_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -11,6 +13,14 @@ export const IMAGE_ATTACHMENT_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.gif': 'image/gif'
 }
+
+export const DOCUMENT_ATTACHMENT_TYPES: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+}
+
+export const DOCUMENT_EXTENSIONS = Object.keys(DOCUMENT_ATTACHMENT_TYPES)
 
 export const DIAGRAM_TEXT_EXTENSIONS = [
   '.mmd',
@@ -26,13 +36,16 @@ export const DIAGRAM_TEXT_EXTENSIONS = [
 ]
 
 const ALLOWED_IMAGE_TYPES = new Set(Object.values(IMAGE_ATTACHMENT_TYPES))
+const DOCUMENT_MEDIA_TYPES = new Set(Object.values(DOCUMENT_ATTACHMENT_TYPES))
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
 
-export const DIAGRAM_ATTACHMENT_PROMPT = `When the user attaches an architecture or network diagram (image or diagram source):
-- Read it carefully: list components, connections and data flows, external systems, trust boundaries and anything visibly unfinished or still pending.
-- If asked for a BRD, design document, new requirement or plan, write the diagram's components, flows and pending items into the saved overlay design document with explicit requirement IDs (FR-*, NFR-*, SEC-*) before calling save_design_doc, generate_design_doc, create_plan or orchestrate_build.
-- Saved diagram files live under the project so text diagram sources can be re-read with read_file.
-- Never claim diagram details you cannot see; state clearly what is unreadable or missing.`
+export const DIAGRAM_ATTACHMENT_PROMPT = `When the user attaches an architecture or network diagram (image or source) or a document (PDF, DOC, DOCX, Markdown, TXT):
+- For diagrams, read them carefully: list components, connections and data flows, external systems, trust boundaries and anything visibly unfinished or still pending.
+- For documents, read the extracted text carefully: cite section headings or page numbers, pull out requirements, scope, constraints, integrations and open questions, and say when the text was truncated or a section could not be extracted.
+- If asked for a BRD, design document, new requirement or plan, write the diagram and document details into the saved overlay design document with explicit requirement IDs (FR-*, NFR-*, SEC-*, EVAL-*) before calling save_design_doc, generate_design_doc, create_plan or orchestrate_build.
+- Saved attachment files live under .smartide/attachments (extracted document text is saved as readable .txt files) so they can be re-read with read_file.
+- For a RAG bot or document-grounded build, use knowledge/ as the project document directory for ingest (PDF, DOCX, DOC, Markdown, TXT), plan hybrid vector + keyword/BM25 search with citations and an MCP search_docs tool, and reference or ingest the saved uploads from .smartide/attachments.
+- Never claim diagram or document details you cannot see; state clearly what is unreadable, truncated or missing.`
 
 export function attachmentExtension(name: string): string {
   const clean = name.trim().toLowerCase()
@@ -49,9 +62,22 @@ export function safeAttachmentName(name: string): string {
   return cleaned || 'diagram'
 }
 
-export function truncateAttachmentText(text: string): string {
-  if (text.length <= MAX_ATTACHMENT_TEXT_CHARS) return text
-  return `${text.slice(0, MAX_ATTACHMENT_TEXT_CHARS)}\n…(diagram text truncated)`
+export function isDocumentAttachment(
+  attachment: Pick<ChatAttachment, 'name' | 'mediaType'>
+): boolean {
+  return (
+    DOCUMENT_EXTENSIONS.includes(attachmentExtension(attachment.name)) ||
+    DOCUMENT_MEDIA_TYPES.has(attachment.mediaType.toLowerCase())
+  )
+}
+
+export function truncateAttachmentText(
+  text: string,
+  maxChars = MAX_ATTACHMENT_TEXT_CHARS,
+  label = 'diagram text'
+): string {
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, maxChars)}\n…(${label} truncated)`
 }
 
 export function formatAttachmentSize(bytes?: number): string {
@@ -90,7 +116,12 @@ export function normalizeChatAttachments(raw: unknown): ChatAttachment[] {
       continue
     }
     if (typeof record.text === 'string' && record.text.trim()) {
-      const text = truncateAttachmentText(record.text)
+      const document = isDocumentAttachment({ name, mediaType })
+      const text = truncateAttachmentText(
+        record.text,
+        document ? MAX_ATTACHMENT_DOC_CHARS : MAX_ATTACHMENT_TEXT_CHARS,
+        document ? 'document text' : 'diagram text'
+      )
       out.push({
         name,
         mediaType: mediaType || 'text/plain',
@@ -105,7 +136,7 @@ export function normalizeChatAttachments(raw: unknown): ChatAttachment[] {
 
 export interface AttachmentMessageParts {
   notes: string[]
-  inlineTexts: Array<{ name: string; path?: string; text: string }>
+  inlineTexts: Array<{ name: string; path?: string; text: string; document?: boolean }>
   images: Array<{ name: string; mediaType: string; data: string }>
 }
 
@@ -121,8 +152,18 @@ export function attachmentMessageParts(
       images.push({ name: attachment.name, mediaType: attachment.mediaType, data: attachment.data })
       notes.push(`Attached diagram image: ${attachment.name}${where}`)
     } else if (typeof attachment.text === 'string' && attachment.text.trim()) {
-      inlineTexts.push({ name: attachment.name, path: attachment.path, text: attachment.text })
-      notes.push(`Attached diagram source: ${attachment.name}${where}`)
+      if (isDocumentAttachment(attachment)) {
+        inlineTexts.push({
+          name: attachment.name,
+          path: attachment.path,
+          text: attachment.text,
+          document: true
+        })
+        notes.push(`Attached document: ${attachment.name}${where}`)
+      } else {
+        inlineTexts.push({ name: attachment.name, path: attachment.path, text: attachment.text })
+        notes.push(`Attached diagram source: ${attachment.name}${where}`)
+      }
     }
   }
   return { notes, inlineTexts, images }

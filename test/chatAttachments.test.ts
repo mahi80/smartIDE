@@ -1,14 +1,74 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  DIAGRAM_ATTACHMENT_PROMPT,
+  MAX_ATTACHMENT_DOC_CHARS,
   MAX_ATTACHMENT_TEXT_CHARS,
   MAX_CHAT_ATTACHMENTS,
   attachmentMessageParts,
   formatAttachmentSize,
+  isDocumentAttachment,
   normalizeChatAttachments,
   safeAttachmentName,
   truncateAttachmentText
 } from '../src/shared/chatAttachments.ts'
+
+test('normalizeChatAttachments keeps extracted PDF and Word document text', () => {
+  const normalized = normalizeChatAttachments([
+    {
+      name: 'BRD.pdf',
+      mediaType: 'application/pdf',
+      text: 'Functional requirement FR-1: capture loan applications.',
+      path: '.smartide/attachments/20261216-BRD.pdf.txt',
+      size: 120000
+    },
+    {
+      name: 'notes.docx',
+      mediaType: 'text/plain',
+      text: 'Non-functional requirement NFR-1: p95 under two seconds.'
+    },
+    { name: 'binary.docx', mediaType: 'application/pdf' }
+  ])
+  assert.equal(normalized.length, 2)
+  assert.equal(normalized[0].mediaType, 'application/pdf')
+  assert.equal(normalized[0].size, 120000)
+  assert.equal(normalized[1].mediaType, 'text/plain')
+  assert.equal(isDocumentAttachment({ name: 'BRD.pdf', mediaType: 'text/plain' }), true)
+  assert.equal(isDocumentAttachment({ name: 'flow.mmd', mediaType: 'text/plain' }), false)
+
+  const long = 'p'.repeat(MAX_ATTACHMENT_DOC_CHARS + 20)
+  const [truncated] = normalizeChatAttachments([
+    { name: 'large.pdf', mediaType: 'application/pdf', text: long }
+  ])
+  assert.ok(truncated.text?.endsWith('…(document text truncated)'))
+  assert.equal(truncated.text?.length, MAX_ATTACHMENT_DOC_CHARS + '\n…(document text truncated)'.length)
+})
+
+test('attachmentMessageParts labels documents separately from diagram sources', () => {
+  const parts = attachmentMessageParts([
+    {
+      name: 'BRD.pdf',
+      mediaType: 'application/pdf',
+      text: 'Scope and FR-1',
+      path: '.smartide/attachments/20261216-BRD.pdf.txt'
+    },
+    { name: 'flow.mmd', mediaType: 'text/plain', text: 'graph TD' }
+  ])
+  assert.deepEqual(parts.notes, [
+    'Attached document: BRD.pdf (saved at .smartide/attachments/20261216-BRD.pdf.txt)',
+    'Attached diagram source: flow.mmd'
+  ])
+  assert.deepEqual(parts.inlineTexts, [
+    {
+      name: 'BRD.pdf',
+      path: '.smartide/attachments/20261216-BRD.pdf.txt',
+      text: 'Scope and FR-1',
+      document: true
+    },
+    { name: 'flow.mmd', path: undefined, text: 'graph TD' }
+  ])
+  assert.deepEqual(parts.images, [])
+})
 
 test('normalizeChatAttachments keeps valid images and text diagram sources', () => {
   const base64 = 'iVBORw0KGgo='
@@ -110,6 +170,13 @@ test('attachmentMessageParts separates notes, inline sources and vision images',
     { name: 'flow.mmd', path: '.smartide/attachments/flow.mmd', text: 'graph TD\nA-->B' },
     { name: 'no-path.md', path: undefined, text: 'flow' }
   ])
+})
+
+test('document attachment prompt points RAG builds at knowledge/ and search_docs', () => {
+  assert.match(DIAGRAM_ATTACHMENT_PROMPT, /knowledge\//)
+  assert.match(DIAGRAM_ATTACHMENT_PROMPT, /search_docs/)
+  assert.match(DIAGRAM_ATTACHMENT_PROMPT, /hybrid vector \+ keyword\/BM25 search with citations/)
+  assert.match(DIAGRAM_ATTACHMENT_PROMPT, /\.smartide\/attachments/)
 })
 
 test('attachment helpers sanitize names and format sizes', () => {

@@ -3,6 +3,7 @@ import { DESIGN_DOC_END, DESIGN_DOC_START } from './designChatCore.ts'
 export const PLAN_PROMPT_PLACEHOLDER = '{{PLAN_PROMPT}}'
 
 export const DEFAULT_ARCHITECTURE_CHECKS = [
+  'RAG document ingest and search: store source documents under knowledge/ (project data directory), ingest PDF/DOCX/DOC/MD/TXT with chunking and embeddings, hybrid vector + keyword/BM25 retrieval with reranking and citations, and expose it to agents as MCP tool search_docs',
   'Security guardrails: authentication, authorization, input/output rails, PII masking and tenant isolation',
   'MCP server requirement: transport, per-tool scopes, input schema validation, allow-list and audit',
   'Agent tool-call authorization: default-deny policy engine, approval for risky tools, short-lived scoped tokens, secrets from Key Vault via managed identity',
@@ -19,8 +20,9 @@ Rules:
 - Keep every heading, section number and bullet label from the template, in the same order. Replace each empty value with one concise, concrete line for this project: a decision, tool, threshold or component — never a question.
 - Keep the "Plan prompt (verbatim)" section exactly as given in the template.
 - Keep each filled bullet to a single line (aim for at most 120 characters). Prefer specific names and numbers over generic prose.
-- Every template bullet is a mandatory architecture check for any cloud, never an optional menu. Always fill the default checks below — security, MCP server requirement, agent tool-call authorization backed by Key Vault/managed identity, LangGraph supervisor/agent router, observability, evaluation, SonarQube/coverage/security scanning, networking, IaC and CI/CD:
+- Every template bullet is a mandatory architecture check for any cloud, never an optional menu. Always fill the default checks below — RAG document ingestion into knowledge/ with hybrid search, citations and MCP search_docs; security, MCP server requirement, agent tool-call authorization backed by Key Vault/managed identity, LangGraph supervisor/agent router, observability, evaluation, SonarQube/coverage/security scanning, networking, IaC and CI/CD:
 ${DEFAULT_ARCHITECTURE_CHECKS.map((check) => `  - ${check}`).join('\n')}
+- RAG defaults in every design: source documents and fixtures live under knowledge/ (the project RAG data directory) unless the prompt names another directory; ingestion covers PDF, DOCX, DOC, Markdown and TXT; retrieval is hybrid (vector similarity + keyword/BM25) with reranking and section/page citations; agents read the index through an MCP tool named search_docs with query, top_k, metadata filters and citation IDs.
 - Default to Azure services (Container Apps, Entra ID, Key Vault, Azure AI Search, PostgreSQL, OpenTelemetry/Application Insights, GitHub Actions, SonarQube). When the prompt names another cloud (AWS, GCP, on-prem), keep the same checks and name the equivalent managed service on that cloud; never drop a check because the vendor differs.
 - Where the prompt leaves a choice open, choose a sensible default and mark it briefly, for example "(default: ...)"; never leave a bullet blank or keep template placeholders such as <...>.
 - Keep all sections consistent: the same components, names, services and requirements line up across the document.

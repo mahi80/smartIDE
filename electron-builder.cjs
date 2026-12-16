@@ -31,7 +31,12 @@ module.exports = {
   directories: {
     output: 'release'
   },
-  files: ['out/**/*', 'package.json'],
+  files: [
+    'out/**/*',
+    'package.json',
+    '!node_modules/@napi-rs/canvas/**',
+    '!node_modules/@napi-rs/canvas-*/**'
+  ],
   extraResources: [
     {
       from: 'resources/prep.md',

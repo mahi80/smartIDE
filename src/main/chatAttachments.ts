@@ -1,19 +1,25 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { dialog, type BrowserWindow } from 'electron'
+import { app, dialog, type BrowserWindow } from 'electron'
 import type { ChatAttachment } from '../shared/types'
 import {
   DIAGRAM_TEXT_EXTENSIONS,
+  DOCUMENT_ATTACHMENT_TYPES,
+  DOCUMENT_EXTENSIONS,
   IMAGE_ATTACHMENT_TYPES,
+  MAX_ATTACHMENT_DOC_BYTES,
+  MAX_ATTACHMENT_DOC_CHARS,
   MAX_ATTACHMENT_IMAGE_BYTES,
   MAX_CHAT_ATTACHMENTS,
   attachmentExtension,
   safeAttachmentName,
   truncateAttachmentText
 } from '../shared/chatAttachments'
+import { extractDocumentText } from './documentText'
 
 const TEXT_EXTENSIONS = new Set(DIAGRAM_TEXT_EXTENSIONS)
+const DOCUMENT_EXTENSION_SET = new Set(DOCUMENT_EXTENSIONS)
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024
 
 async function storeAttachment(
@@ -45,21 +51,23 @@ export async function pickChatAttachments(
   requestedRoot: unknown
 ): Promise<ChatAttachment[]> {
   const options = {
-    title: 'Attach architecture or network diagram',
+    title: 'Attach diagram or document',
     properties: ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'>,
     filters: [
       {
-        name: 'Images and diagrams',
+        name: 'Images, diagrams and documents',
         extensions: [
           ...Object.keys(IMAGE_ATTACHMENT_TYPES).map((ext) => ext.slice(1)),
-          ...DIAGRAM_TEXT_EXTENSIONS.map((ext) => ext.slice(1))
+          ...DIAGRAM_TEXT_EXTENSIONS.map((ext) => ext.slice(1)),
+          ...DOCUMENT_EXTENSIONS.map((ext) => ext.slice(1))
         ]
       },
       { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] },
       {
         name: 'Diagram sources',
         extensions: DIAGRAM_TEXT_EXTENSIONS.map((ext) => ext.slice(1))
-      }
+      },
+      { name: 'Documents', extensions: DOCUMENT_EXTENSIONS.map((ext) => ext.slice(1)) }
     ]
   }
   const picked = parent
@@ -82,6 +90,7 @@ export async function pickChatAttachments(
     }
   }
 
+  const appPackageJson = join(app.getAppPath(), 'package.json')
   const stamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14)
   const attachments: ChatAttachment[] = []
   for (const file of picked.filePaths.slice(0, MAX_CHAT_ATTACHMENTS)) {
@@ -110,9 +119,40 @@ export async function pickChatAttachments(
       })
       continue
     }
+    if (DOCUMENT_EXTENSION_SET.has(ext)) {
+      if (info.size > MAX_ATTACHMENT_DOC_BYTES) {
+        throw new Error(
+          `${name} is ${(info.size / (1024 * 1024)).toFixed(1)} MB; document attachments must be ${Math.round(
+            MAX_ATTACHMENT_DOC_BYTES / (1024 * 1024)
+          )} MB or smaller.`
+        )
+      }
+      let raw: string
+      try {
+        raw = await extractDocumentText(file, ext, appPackageJson)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new Error(`${name}: could not extract document text (${reason})`)
+      }
+      const buffer = await readFile(file)
+      // Keep the original for RAG ingestion and save readable extracted text for read_file.
+      await storeAttachment(storeDir, storedName, buffer).catch(() => undefined)
+      const text = truncateAttachmentText(raw, MAX_ATTACHMENT_DOC_CHARS, 'document text')
+      const storedText = await storeAttachment(storeDir, `${storedName}.txt`, text).catch(
+        () => undefined
+      )
+      attachments.push({
+        name,
+        mediaType: DOCUMENT_ATTACHMENT_TYPES[ext],
+        text,
+        path: storedText,
+        size: info.size
+      })
+      continue
+    }
     if (TEXT_EXTENSIONS.has(ext)) {
       if (info.size > MAX_TEXT_FILE_BYTES) {
-        throw new Error(`${name} is too large for a diagram source attachment (max 2 MB).`)
+        throw new Error(`${name} is too large for a text diagram attachment (max 2 MB).`)
       }
       const raw = await readFile(file, 'utf8')
       const text = truncateAttachmentText(raw)
@@ -127,7 +167,7 @@ export async function pickChatAttachments(
       continue
     }
     throw new Error(
-      `${name} is not a supported diagram file. Use PNG, JPG, WEBP, GIF, MMD, PUML, draw.io, SVG, Markdown, YAML or JSON.`
+      `${name} is not a supported attachment. Use PNG, JPG, WEBP, GIF, PDF, DOC, DOCX, MMD, PUML, draw.io, SVG, Markdown, YAML or JSON.`
     )
   }
   return attachments
