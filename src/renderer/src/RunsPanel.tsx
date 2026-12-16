@@ -5,6 +5,7 @@ import type {
   ChatToolEvent,
   PlanInfo,
   PlanStoreStatus,
+  PlanValidation,
   ProjectTree,
   RunDiff,
   RunEvent,
@@ -178,6 +179,8 @@ export function RunsPanel({
   const [planId, setPlanId] = useState<string | null>(null)
   const [planStore, setPlanStore] = useState<PlanStoreStatus | null>(null)
   const [planBusy, setPlanBusy] = useState(false)
+  const [validation, setValidation] = useState<PlanValidation | null>(null)
+  const [validationNonce, setValidationNonce] = useState(0)
   const [composeMode, setComposeMode] = useState<'run' | 'plan'>('run')
   const [verifyOn, setVerifyOn] = useState(false)
   const [verifyBusy, setVerifyBusy] = useState<string | null>(null)
@@ -386,6 +389,26 @@ export function RunsPanel({
   const layers = currentPlan ? planLayers(currentPlan.steps) : []
   const planLabel = (id: string): string =>
     currentPlan?.steps.find((step) => step.id === id)?.label || id
+
+  useEffect(() => {
+    if (!currentPlan?.id) {
+      setValidation(null)
+      return
+    }
+    let alive = true
+    void window.smartide.plans
+      .validate(currentPlan.id)
+      .then((result) => {
+        if (alive) setValidation(result)
+      })
+      .catch(() => {
+        if (alive) setValidation(null)
+      })
+    return () => {
+      alive = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPlan?.id, validationNonce])
 
   useEffect(() => {
     const scroll = scrollRef.current
@@ -635,6 +658,21 @@ export function RunsPanel({
                 {currentPlan.contractsSha ? ` @ ${currentPlan.contractsSha.slice(0, 7)}` : ''}
               </span>
             )}
+            {validation && (
+              <span
+                className={`runs-validation-badge ${validation.ok ? 'ok' : 'warn'}`}
+                title={
+                  validation.issues.length
+                    ? validation.issues.map((issue) => issue.message).join('\n')
+                    : `All ${validation.covered.length} design requirements covered; no validation issues.`
+                }
+              >
+                {validation.catalog.length
+                  ? `${validation.covered.length}/${validation.catalog.length} reqs`
+                  : 'no req IDs'}
+                {validation.issues.length ? ` · ${validation.issues.length} warn` : ' · ok'}
+              </span>
+            )}
             {plans.length > 1 && (
               <select
                 className="runs-plan-select"
@@ -735,6 +773,38 @@ export function RunsPanel({
               PostgreSQL unavailable ({planStore.error}). Using file checkpoints.
             </div>
           )}
+          {validation && (
+            <div className={`runs-validation ${validation.ok ? 'ok' : 'warn'}`}>
+              <div className="runs-validation-head">
+                <span className="runs-validation-title">Plan validation</span>
+                <span className="runs-validation-summary">
+                  {validation.catalog.length
+                    ? `${validation.covered.length}/${validation.catalog.length} requirements covered`
+                    : 'No requirement IDs in saved design'}
+                  {' · '}
+                  {validation.issues.length
+                    ? `${validation.issues.length} issue${validation.issues.length === 1 ? '' : 's'}`
+                    : 'no issues'}
+                </span>
+                <button
+                  className="ide-mini"
+                  onClick={() => setValidationNonce((value) => value + 1)}
+                  title="Re-check this draft against the saved design document"
+                >
+                  Recheck
+                </button>
+              </div>
+              {validation.issues.length > 0 && (
+                <ul className="runs-validation-issues">
+                  {validation.issues.map((issue, index) => (
+                    <li key={index} className={issue.severity}>
+                      {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           <div className="plan-layers">
             {layers.map((layer, index) => (
               <div className="plan-layer" key={index}>
@@ -790,6 +860,19 @@ export function RunsPanel({
                       {step.dependsOn.length > 0 && (
                         <span className="plan-card-deps">
                           after {step.dependsOn.map(planLabel).join(', ')}
+                        </span>
+                      )}
+                      {step.requirements && step.requirements.length > 0 && (
+                        <span
+                          className="plan-card-reqs"
+                          title={`Design requirements: ${step.requirements.join(', ')}`}
+                        >
+                          {step.requirements.join(' · ')}
+                        </span>
+                      )}
+                      {step.designRef && (
+                        <span className="plan-card-design" title={`Design section: ${step.designRef}`}>
+                          § {step.designRef}
                         </span>
                       )}
                     </button>

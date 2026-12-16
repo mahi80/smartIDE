@@ -40,6 +40,7 @@ import type {
   PlanEvent,
   PlanInfo,
   PlanStoreStatus,
+  PlanValidation,
   ProjectTree,
   Provider,
   PullRequestResult,
@@ -276,6 +277,7 @@ contextBridge.exposeInMainWorld('smartide', {
     resume: (id: string) => ipcRenderer.invoke(IPC.plansResume, id) as Promise<PlanInfo>,
     cancel: (id: string) => ipcRenderer.invoke(IPC.plansCancel, id) as Promise<PlanInfo>,
     merge: (id: string) => ipcRenderer.invoke(IPC.plansMerge, id) as Promise<PlanInfo>,
+    validate: (id: string) => ipcRenderer.invoke(IPC.plansValidate, id) as Promise<PlanValidation>,
     remove: (id: string) => ipcRenderer.invoke(IPC.plansRemove, id),
     onEvent: (callback: (event: PlanEvent) => void) => subscribe(IPC.plansEvent, callback)
   },

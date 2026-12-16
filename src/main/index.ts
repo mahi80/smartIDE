@@ -846,6 +846,11 @@ function registerIpc(): void {
     return planManager.merge(String(id ?? ''))
   })
 
+  ipcMain.handle(IPC.plansValidate, (_event, id: unknown) => {
+    if (!planManager) throw new Error('Plans are not ready.')
+    return planManager.validate(String(id ?? ''))
+  })
+
   ipcMain.handle(IPC.plansRemove, (_event, id: unknown) => {
     if (collabGuest?.isActive) throw new Error('Planning is host-only.')
     return planManager?.remove(String(id ?? ''))

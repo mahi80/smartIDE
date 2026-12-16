@@ -630,6 +630,25 @@ export interface PlanInfo {
   mergeSummary?: MergeSummary | null
 }
 
+export interface PlanValidationIssue {
+  severity: 'warn' | 'error'
+  stepId?: string
+  message: string
+}
+
+export interface PlanValidation {
+  catalog: string[]
+  covered: string[]
+  uncovered: string[]
+  unknown: Array<{ stepId: string; label: string; id: string }>
+  missingDesignRef: string[]
+  unmatchedDesignRef: Array<{ stepId: string; label: string; ref: string }>
+  orphanSteps: string[]
+  ownershipConflicts: Array<{ steps: string[]; path: string }>
+  issues: PlanValidationIssue[]
+  ok: boolean
+}
+
 export interface PlanCreateRequest {
   goal: string
   root: string
@@ -885,6 +904,7 @@ export interface SmartIdeApi {
     resume(id: string): Promise<PlanInfo>
     cancel(id: string): Promise<PlanInfo>
     merge(id: string): Promise<PlanInfo>
+    validate(id: string): Promise<PlanValidation>
     remove(id: string): Promise<unknown>
     onEvent(cb: (event: PlanEvent) => void): () => void
   }

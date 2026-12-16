@@ -291,7 +291,12 @@ function normalizedOwnPath(value: string): string {
   return value.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '').toLowerCase()
 }
 
-export function foundationStepIndex(steps: PlanDraftStep[]): number {
+type FoundationCandidate = Pick<
+  PlanDraftStep,
+  'id' | 'label' | 'title' | 'task' | 'owns' | 'dependsOn'
+>
+
+export function foundationStepIndex(steps: FoundationCandidate[]): number {
   let best = -1
   let bestScore = 0
   steps.forEach((step, index) => {
@@ -309,7 +314,7 @@ export function foundationStepIndex(steps: PlanDraftStep[]): number {
   )
 }
 
-export function planDependencyOrphans(steps: PlanDraftStep[]): PlanDraftStep[] {
+export function planDependencyOrphans<T extends FoundationCandidate>(steps: T[]): T[] {
   const foundation = foundationStepIndex(steps)
   if (foundation < 0) return []
   return steps.filter((step, index) => index > foundation && step.dependsOn.length === 0)

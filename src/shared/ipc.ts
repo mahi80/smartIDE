@@ -149,6 +149,7 @@ export const IPC = {
   plansResume: 'plans:resume',
   plansCancel: 'plans:cancel',
   plansMerge: 'plans:merge',
+  plansValidate: 'plans:validate',
   plansRemove: 'plans:remove',
   plansEvent: 'plans:event',
   demoDetect: 'demo:detect',

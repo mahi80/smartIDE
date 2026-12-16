@@ -17,9 +17,12 @@ import type {
   PlanInfo,
   PlanStepInfo,
   PlanStoreStatus,
+  PlanValidation,
   PlanEvent,
   RunInfo
 } from '../shared/types'
+import { validatePlanDraft } from '../shared/planValidation'
+import { parseDesignRequirements } from './acceptanceCore'
 import {
   gateFailureSummary,
   formatGateFeedback,
@@ -138,6 +141,14 @@ export class PlanManager {
     logLine('plans', `created ${plan.id} steps=${plan.steps.length} contracts=${plan.contracts?.length ?? 0}`)
     this.emit(plan)
     return clonePlan(plan)
+  }
+
+  async validate(id: string): Promise<PlanValidation> {
+    await this.ready
+    const plan = this.require(id)
+    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const catalog = parseDesignRequirements(doc.text).map((requirement) => requirement.id)
+    return validatePlanDraft(clonePlan(plan), doc.text, catalog)
   }
 
   async approve(id: string): Promise<PlanInfo> {
