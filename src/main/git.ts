@@ -29,6 +29,24 @@ function describe(error: unknown): string {
   return (lines.slice(-4).join(' ') || 'git failed.').slice(0, 400)
 }
 
+const FALLBACK_IDENTITY = [
+  '-c',
+  'user.name=SmartIDE',
+  '-c',
+  'user.email=smartide@localhost'
+]
+
+// App-driven commits must work on a fresh machine where Git has no user.name/user.email.
+async function identityArgs(dir: string): Promise<string[]> {
+  try {
+    await git(dir, ['var', 'GIT_AUTHOR_IDENT'], READ_TIMEOUT_MS)
+    await git(dir, ['var', 'GIT_COMMITTER_IDENT'], READ_TIMEOUT_MS)
+    return []
+  } catch {
+    return [...FALLBACK_IDENTITY]
+  }
+}
+
 async function git(
   root: string,
   args: string[],
@@ -183,7 +201,7 @@ export async function gitCommit(root: string, message: string): Promise<GitActio
   if (!text) throw new Error('Write a commit message first.')
   try {
     await git(root, ['add', '-A'], READ_TIMEOUT_MS)
-    await git(root, ['commit', '-m', text], READ_TIMEOUT_MS)
+    await git(root, [...(await identityArgs(root)), 'commit', '-m', text], READ_TIMEOUT_MS)
   } catch (error) {
     throw new Error(describe(error))
   }
@@ -233,7 +251,7 @@ export async function gitCheckout(root: string, name: string): Promise<GitAction
 export async function gitMerge(root: string, branch: string): Promise<GitActionResult> {
   const target = safeBranch(branch)
   try {
-    await git(root, ['merge', '--no-edit', target], NETWORK_TIMEOUT_MS)
+    await git(root, [...(await identityArgs(root)), 'merge', '--no-edit', target], NETWORK_TIMEOUT_MS)
   } catch (error) {
     const detail = describe(error)
     throw new Error(
@@ -275,7 +293,7 @@ export async function gitMergeBranchIntoHead(
     // --no-ff keeps an attributable merge commit even when the branch is directly ahead.
     await git(
       root,
-      ['-c', 'commit.gpgsign=false', 'merge', '--no-ff', '--no-edit', '-m', message, target],
+      [...(await identityArgs(root)), '-c', 'commit.gpgsign=false', 'merge', '--no-ff', '--no-edit', '-m', message, target],
       NETWORK_TIMEOUT_MS
     )
   } catch (error) {
@@ -296,7 +314,7 @@ export async function gitMergeBranchIntoHead(
 export async function gitRebase(root: string, branch: string): Promise<GitActionResult> {
   const target = safeBranch(branch)
   try {
-    await git(root, ['rebase', target], NETWORK_TIMEOUT_MS)
+    await git(root, [...(await identityArgs(root)), 'rebase', target], NETWORK_TIMEOUT_MS)
   } catch (error) {
     const detail = describe(error)
     throw new Error(
@@ -360,7 +378,7 @@ export async function gitAddWorktree(
 
 export async function gitMergeInto(dir: string, branch: string): Promise<void> {
   try {
-    await git(dir, ['-c', 'commit.gpgsign=false', 'merge', '--no-edit', branch], 120_000)
+    await git(dir, [...(await identityArgs(dir)), '-c', 'commit.gpgsign=false', 'merge', '--no-edit', branch], 120_000)
   } catch (error) {
     throw new Error(`Could not merge ${branch} into the step worktree: ${describe(error)}`)
   }
@@ -401,7 +419,11 @@ export async function gitCommitWorktree(dir: string, message: string): Promise<b
   const status = await git(dir, ['status', '--porcelain'], READ_TIMEOUT_MS)
   if (!status.trim()) return false
   // Runs are unattended: skip hooks and signing so a global user config cannot block the checkpoint.
-  await git(dir, ['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', message], 120_000)
+  await git(
+    dir,
+    [...(await identityArgs(dir)), '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', message],
+    120_000
+  )
   return true
 }
 
@@ -419,7 +441,7 @@ export async function gitCommitPaths(
   if (!staged.trim()) return false
   await git(
     root,
-    ['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', message, '--', ...clean],
+    [...(await identityArgs(root)), '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', message, '--', ...clean],
     120_000
   )
   return true
@@ -432,7 +454,7 @@ export async function gitHeadSha(root: string): Promise<string> {
 export async function gitRebaseOnto(dir: string, target: string): Promise<void> {
   const branch = safeBranch(target)
   try {
-    await git(dir, ['-c', 'commit.gpgsign=false', 'rebase', branch], NETWORK_TIMEOUT_MS)
+    await git(dir, [...(await identityArgs(dir)), '-c', 'commit.gpgsign=false', 'rebase', branch], NETWORK_TIMEOUT_MS)
   } catch (error) {
     const detail = describe(error)
     const conflicted = await git(dir, ['diff', '--name-only', '--diff-filter=U'], READ_TIMEOUT_MS)
