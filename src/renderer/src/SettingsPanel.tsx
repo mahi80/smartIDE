@@ -120,6 +120,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [wsl, setWsl] = useState<WslStatus | null>(null)
   const [wslBusy, setWslBusy] = useState(false)
   const [clickThrough, setClickThrough] = useState(false)
+  const [teamLead, setTeamLead] = useState(true)
   const copiedTimer = useRef<number | null>(null)
 
   useEffect(() => {
@@ -199,6 +200,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     setRuntime(status.runtime)
     setDistro(status.wslDistro)
     setClickThrough(status.overlayClickThrough)
+    setTeamLead(status.teamLeadReview)
   }, [status])
 
   useEffect(() => window.smartide.onIgnoreMouse((ignored) => setClickThrough(ignored)), [])
@@ -209,6 +211,21 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       const applied = await window.smartide.toggleClickThrough()
       setClickThrough(applied)
       if (status) onStatus({ ...status, overlayClickThrough: applied })
+    } catch (error) {
+      setMessage(cleanError(error))
+    }
+  }
+
+  const chooseTeamLead = async (next: boolean): Promise<void> => {
+    if (next === teamLead) return
+    try {
+      const result = await window.smartide.settings.saveTeamLead(next)
+      if (!result.ok) {
+        setMessage(result.error ?? 'Could not save the team lead setting.')
+        return
+      }
+      setTeamLead(result.status.teamLeadReview)
+      onStatus(result.status)
     } catch (error) {
       setMessage(cleanError(error))
     }
@@ -699,6 +716,33 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           {`Click-through lets clicks reach the editor under the floating overlay and is saved across restarts; ${MOD_ALT}+M toggles it anywhere. The overlay is hidden from screen recording on Windows and macOS, and stays visible in Remote Desktop sessions so remote operators can see it.`}
         </p>
 
+        <span className="field-label">Team lead review</span>
+        <div className="segmented" role="group" aria-label="Team lead review">
+          <button
+            type="button"
+            className={teamLead ? 'seg on' : 'seg'}
+            aria-pressed={teamLead}
+            onClick={() => void chooseTeamLead(true)}
+          >
+            On (default)
+          </button>
+          <button
+            type="button"
+            className={teamLead ? 'seg' : 'seg on'}
+            aria-pressed={!teamLead}
+            onClick={() => void chooseTeamLead(false)}
+          >
+            Off
+          </button>
+        </div>
+        <p className="hint">
+          After every finished run and completed plan, a team lead agent reviews the diff by
+          default: it checks the project's ADRs and conventions, blast radius across callers,
+          configs and tests, and impact on other code, fixes what breaks the rules, and re-runs
+          the checks. It appears as a “lead” run in the runs dock; merge the reviewed run and its
+          fixes come along.
+        </p>
+
         <span className="field-label">Backend</span>
         <div className="segmented" role="group" aria-label="Backend">
           <button
@@ -1128,7 +1172,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
             )}
             <p className="hint">
               {runtime === 'wsl'
-                ? 'Terminal, cells and Docker probe run inside the selected distro. !pip install goes into ~/.smartide/venv in that distro — separate from Windows Python. Restart the terminal after switching.'
+                ? 'Terminal, cells and Docker probe run inside the selected distro. Python comes from uv (or the distro python3), with no venv; !pip install targets that interpreter — separate from Windows Python. Restart the terminal after switching.'
                 : 'Terminal and Python cells run on Windows with your user account. Switch to WSL to install Linux packages without touching Windows.'}
             </p>
           </>
@@ -1143,7 +1187,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         </button>
         <p className="hint">
           {runtime === 'wsl'
-            ? `The IDE runs code in a persistent Linux Python inside ${distro || status?.wslDistro || 'WSL'}. Packages install into that distro's SmartIDE venv; if venv creation failed, install python3-venv with sudo apt install python3-venv, then restart the kernel.`
+            ? `The IDE runs code in a persistent Linux Python inside ${distro || status?.wslDistro || 'WSL'}, using uv's managed interpreter when available and the distro python3 otherwise. No venv is created. Restart the kernel after installing uv or python3.`
             : 'The IDE runs code in a persistent local Python process with your user account privileges. Install packages from a cell with !pip install <pkg>; they land in the same interpreter the kernel uses.'}
         </p>
 

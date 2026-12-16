@@ -8,6 +8,7 @@ import type {
   Mode,
   ProjectEntry,
   ProjectTree,
+  RunInfo,
   UpdateStatus
 } from '../../shared/types'
 import { ChatPanel } from './ChatPanel'
@@ -48,6 +49,7 @@ export function IdeApp(): ReactElement {
   const [runsExpanded, setRunsExpanded] = useState(false)
   const [focusRun, setFocusRun] = useState<{ id: string; at: number } | null>(null)
   const [activeRuns, setActiveRuns] = useState(0)
+  const [runTrees, setRunTrees] = useState<Array<{ id: string; title: string; tree: ProjectTree }>>([])
   const [collabOpen, setCollabOpen] = useState(false)
   const [collab, setCollab] = useState<CollabState>({ role: 'none' })
   const collabRoleRef = useRef<CollabState['role']>('none')
@@ -109,6 +111,42 @@ export function IdeApp(): ReactElement {
     return window.smartide.plans.onEvent((event) => {
       if (event.type === 'plan' && event.plan.status === 'draft') setRunsOpen(true)
     })
+  }, [isGuest])
+
+  useEffect(() => {
+    if (isGuest) return
+    let alive = true
+    let debounce = 0
+    const refresh = async (): Promise<void> => {
+      const runs = await window.smartide.runs.list().catch((): RunInfo[] => [])
+      const active = runs.filter((run) => Boolean(run.worktree) && !run.merged)
+      const trees = await Promise.all(
+        active.map(async (run) => {
+          const tree = await window.smartide
+            .scanProject(run.worktree as string)
+            .catch(() => null)
+          return tree ? { id: run.id, title: run.title || run.id, tree } : null
+        })
+      )
+      if (alive) {
+        setRunTrees(trees.filter((item): item is { id: string; title: string; tree: ProjectTree } => item !== null))
+      }
+    }
+    const schedule = (): void => {
+      window.clearTimeout(debounce)
+      debounce = window.setTimeout(() => void refresh(), 700)
+    }
+    void refresh()
+    const off = window.smartide.runs.onEvent((event) => {
+      if (event.type !== 'delta' && event.type !== 'steer' && event.type !== 'note') schedule()
+    })
+    const timer = window.setInterval(() => void refresh(), 5000)
+    return () => {
+      alive = false
+      window.clearTimeout(debounce)
+      window.clearInterval(timer)
+      off()
+    }
   }, [isGuest])
 
   useEffect(() => {
@@ -565,7 +603,7 @@ export function IdeApp(): ReactElement {
               </button>
             </div>
           </div>
-          {sideOpen && (projects.length === 0 ? (
+          {sideOpen && (projects.length === 0 && runTrees.length === 0 ? (
             <div className="ide-side-empty">
               <p>
                 {isGuest
@@ -612,6 +650,52 @@ export function IdeApp(): ReactElement {
                       >
                         ×
                       </button>
+                    </div>
+                    {!projectCollapsed &&
+                      visibleFor(tree).map((entry) => {
+                        const isCollapsed =
+                          entry.isDir && collapsed.has(dirKey(tree.root, entry.relative))
+                        return (
+                          <button
+                            key={entry.path}
+                            className={`ide-row ${entry.isDir ? 'dir' : ''}`}
+                            style={{ paddingLeft: `${24 + entry.depth * 14}px` }}
+                            onClick={() => void openEntry(tree, entry)}
+                            title={entry.path}
+                          >
+                            <span className="ide-twist">
+                              {entry.isDir ? (isCollapsed ? '▸' : '▾') : ''}
+                            </span>
+                            <span className={`ide-file-name ${!entry.isDir ? 'file' : ''}`}>
+                              {entry.name}
+                            </span>
+                          </button>
+                        )
+                      })}
+                  </div>
+                )
+              })}
+              {runTrees.map(({ id, title, tree }) => {
+                const projectCollapsed = collapsedProjects.has(tree.root)
+                return (
+                  <div key={`run:${id}`} className="ide-project-group run">
+                    <div
+                      className={`ide-project-row ${projectCollapsed ? 'closed' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => toggleProject(tree.root)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          toggleProject(tree.root)
+                        }
+                      }}
+                      title={tree.root}
+                    >
+                      <span className="ide-twist">{projectCollapsed ? '▸' : '▾'}</span>
+                      <span className="ide-project-title">{title}</span>
+                      <span className="ide-run-badge">agent</span>
+                      <span className="ide-project-count">{tree.entries.length}</span>
                     </div>
                     {!projectCollapsed &&
                       visibleFor(tree).map((entry) => {

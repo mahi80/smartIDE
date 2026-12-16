@@ -182,6 +182,8 @@ function run(
     lastSteer: null,
     pendingApproval: null,
     merged: false,
+    leadReview: false,
+    reviewOf: null,
     ...patch
   }
 }

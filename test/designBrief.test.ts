@@ -140,7 +140,9 @@ function sampleRun(id: string, title: string, status: RunInfo['status']): RunInf
     label: '#1',
     lastSteer: null,
     pendingApproval: null,
-    merged: false
+    merged: false,
+    leadReview: false,
+    reviewOf: null
   }
 }
 

@@ -55,7 +55,7 @@ import { pickChatAttachments } from './chatAttachments'
 import { buildCodeGraphView } from './codeGraph'
 import { normalizeChatAttachments } from '../shared/chatAttachments'
 import { LinuxSystemAudio } from './linuxAudio'
-import { buildBuildSummary } from './designBriefCore'
+import { buildBuildSummary, buildRunMemory } from './designBriefCore'
 import { DemoRunner } from './demoRun'
 import { GateRunner } from './gate'
 import { IdeChatAgent } from './ideChat'
@@ -103,6 +103,7 @@ import {
   resolveProvider,
   resolveQoderModel,
   resolveRuntime,
+  resolveTeamLeadReview,
   saveApiKey,
   saveGithubToken,
   saveGitlabToken,
@@ -112,7 +113,8 @@ import {
   saveOverlayClickThrough,
   savePgUrl,
   saveProvider,
-  saveRuntime
+  saveRuntime,
+  saveTeamLeadReview
 } from './settings'
 import { SttService } from './stt'
 import {
@@ -247,7 +249,8 @@ if (!gotLock) {
           }
         }
       },
-      verifier
+      verifier,
+      () => resolveTeamLeadReview()
     )
     const gates = new GateRunner((dir, key) => verifier.verify({ id: key, root: dir, dir }))
     planManager = new PlanManager(
@@ -256,7 +259,8 @@ if (!gotLock) {
         sendRuns(channel, ...args)
       },
       runManager,
-      gates
+      gates,
+      () => resolveTeamLeadReview()
     )
     demoManager = new DemoRunner((channel, ...args) => {
       sendIde(channel, ...args)
@@ -760,7 +764,7 @@ function registerIpc(): void {
     runner?.cancel()
   })
 
-  ipcMain.handle(IPC.chatSend, (_event, text: unknown, context: unknown) => {
+  ipcMain.handle(IPC.chatSend, async (_event, text: unknown, context: unknown) => {
     const blocked = blockedMessage()
     if (blocked) {
       sendIde(IPC.chatError, blocked)
@@ -775,7 +779,13 @@ function registerIpc(): void {
       collabGuest.sendChat(String(text ?? ''), normalized)
       return
     }
-    void chat?.sendMessage(String(text ?? ''), normalized)
+    const plans = planManager ? await planManager.list().catch(() => []) : []
+    const runs = runManager ? runManager.list() : []
+    const memory = buildRunMemory(plans, runs)
+    void chat?.sendMessage(
+      String(text ?? ''),
+      memory ? { ...normalized, memory } : normalized
+    )
   })
 
   ipcMain.handle(IPC.chatPickAttachment, async (_event, root: unknown) => {
@@ -1313,6 +1323,18 @@ function registerIpc(): void {
       }
     }
   )
+
+  ipcMain.handle(IPC.settingsSaveTeamLead, (_event, enabled: unknown): SaveResult => {
+    try {
+      return { ok: true, status: saveTeamLeadReview(enabled === true) }
+    } catch (error) {
+      return {
+        ok: false,
+        status: getSettingsStatus(),
+        error: error instanceof Error ? error.message : String(error)
+      }
+    }
+  })
 
   ipcMain.handle(IPC.logsOpen, async () => {
     logLine('app', 'opening logs folder')

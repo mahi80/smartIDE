@@ -231,6 +231,8 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSavePgUrl, url) as Promise<SaveResult>,
     saveRuntime: (runtime: RuntimeKind, distro: string) =>
       ipcRenderer.invoke(IPC.settingsSaveRuntime, runtime, distro) as Promise<SaveResult>,
+    saveTeamLead: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.settingsSaveTeamLead, enabled) as Promise<SaveResult>,
     listModels: (provider: Provider, refresh = false) =>
       ipcRenderer.invoke(IPC.settingsListModels, provider, refresh) as Promise<ModelListResult>
   },

@@ -30,6 +30,12 @@ import {
   gitWorktreeChanges
 } from './git'
 import { IdeChatAgent, type ChatSink } from './ideChat'
+import {
+  buildLeadReviewTask,
+  LEAD_REVIEW_DIRECTIVE,
+  leadRunTitle,
+  shouldAutoLeadReview
+} from './leadCore'
 import { logError, logLine } from './log'
 import { runBranchName, runTitle, truncateText } from './runCore'
 import {
@@ -49,6 +55,7 @@ export const RUN_DIRECTIVE = `Mode for this request: autonomous coding run insid
 - Keep dependency and cache folders out of Git: make sure .gitignore excludes .venv, venv, node_modules, __pycache__, test/lint caches and build outputs before installing dependencies; never commit virtualenvs, dependency folders or secrets such as .env.
 - Keep commands single and focused. When auto-approve is on, scaffold and dependency commands (npm/pnpm/yarn install, ci or add, pip install, python -m pip install, python -m venv, uv/poetry/pipenv/pdm installs), mkdir, touch, chmod, read-only git commands, tests, lint, typecheck, format/build tools (pytest, ruff, pylint, mypy, flake8, black, eslint, prettier, tsc, vitest, jest, also through python -m, uv/poetry/pipenv/pdm run or npx), npm/pnpm/yarn test/lint/build/typecheck/format scripts (including test:* and lint:* variants), safe cd ... && ... chains, output pipes and docker build run without asking: run those directly and do not pause for approval. Any other command still needs my approval; keep it focused and say briefly what it verifies.
 - Do not ask questions or wait for clarification. Make reasonable assumptions and state them at the end.
+Review tail (applies to every run): before finishing, inspect your final diff and confirm every hunk is directly required by the task. Keep the change minimal and relevant: no speculative abstractions, no unrequested comments, docs or scaffolding, no verbose or dead code, and no scratch files. Cut anything bloated or unrelated, then rerun the relevant check.
 - Finish with a short summary: files changed, commands or tests run and their results, and anything still open.`
 
 export type RunSend = (channel: string, ...args: unknown[]) => void
@@ -92,7 +99,8 @@ export class RunManager {
 
   constructor(
     private readonly send: RunSend,
-    private readonly verifier?: RunVerifier
+    private readonly verifier?: RunVerifier,
+    private readonly leadEnabled?: () => boolean
   ) {}
 
   subscribe(listener: (run: RunInfo) => void): () => void {
@@ -182,6 +190,8 @@ export class RunManager {
       lastSteer: null,
       pendingApproval: null,
       merged: false,
+      leadReview: request?.leadReview === true,
+      reviewOf: String(request?.reviewOf ?? '').trim() || null,
       verify: request?.verify === true,
       verification: null,
       repairAttempts: 0
@@ -304,6 +314,15 @@ export class RunManager {
   async merge(id: string): Promise<RunInfo> {
     const record = this.records.get(id)
     if (!record) throw new Error('Run not found.')
+    if (record.info.leadReview && record.info.reviewOf) {
+      throw new Error(
+        'This is the team lead review. Merge the reviewed run — the lead fixes are part of it.'
+      )
+    }
+    const lead = this.leadFor(id)
+    if (lead && !lead.finished) {
+      throw new Error('The team lead review is still running. Wait for it to finish, then merge.')
+    }
     if (!record.finished || record.info.status !== 'done') {
       throw new Error('Only finished runs can be merged.')
     }
@@ -325,6 +344,11 @@ export class RunManager {
     record.info.worktree = null
     await gitDeleteBranch(root, branch)
     record.info.merged = true
+    for (const child of this.leadReviewsOf(id)) {
+      child.info.merged = true
+      child.info.worktree = null
+      this.emit({ type: 'status', run: this.snapshot(child) })
+    }
     logLine('runs', `merged ${id} branch=${branch} into ${target}`)
     this.emit({ type: 'status', run: this.snapshot(record) })
     return this.snapshot(record)
@@ -435,6 +459,13 @@ export class RunManager {
   async discard(id: string): Promise<void> {
     const record = this.records.get(id)
     if (!record) return
+    if (record.info.leadReview && record.info.reviewOf) {
+      throw new Error('This is the team lead review. Dismiss the reviewed run instead.')
+    }
+    const lead = this.leadFor(id)
+    if (lead && !lead.finished) {
+      throw new Error('The team lead review is still running. Stop or wait for it first.')
+    }
     if (!record.finished) throw new Error('Stop the run before discarding it.')
     if (record.info.planId) {
       throw new Error('This run belongs to a plan. Dismiss the plan instead of its steps.')
@@ -446,6 +477,7 @@ export class RunManager {
       })
     }
     if (branch) await gitDeleteBranch(root, branch)
+    this.dropLeadReviews(id)
     this.records.delete(id)
     logLine('runs', `discarded ${id}`)
     this.emit({ type: 'removed', runId: id })
@@ -455,6 +487,7 @@ export class RunManager {
     const record = this.records.get(id)
     if (!record) return
     if (!record.finished) throw new Error('Stop the run before dismissing it.')
+    this.dropLeadReviews(id)
     this.records.delete(id)
     this.emit({ type: 'removed', runId: id })
   }
@@ -646,7 +679,59 @@ export class RunManager {
     this.emit({ type: 'status', run: this.snapshot(record) })
     this.emit({ type: 'done', run: this.snapshot(record) })
     this.queue = this.queue.filter((queued) => queued !== record.info.id)
+    if (status === 'done' && this.leadEnabled?.() && shouldAutoLeadReview(record.info)) {
+      void this.spawnLead(record).catch((error) => logError('runs', error))
+    }
     this.pump()
+  }
+
+  private async spawnLead(parent: RunRecord): Promise<void> {
+    const info = parent.info
+    if (this.leadFor(info.id)) return
+    const { worktree, branch } = info
+    if (!worktree || !branch || !existsSync(worktree)) return
+    logLine('runs', `team lead review queued for ${info.id}`)
+    try {
+      const lead = await this.create({
+        task: buildLeadReviewTask({
+          title: info.title,
+          task: info.task,
+          changedFiles: info.changedFiles.map((change) => change.path)
+        }),
+        root: info.root,
+        title: leadRunTitle(info.title),
+        worktree,
+        branch,
+        baseSha: info.baseSha ?? undefined,
+        leadReview: true,
+        reviewOf: info.id,
+        autoApprove: parent.autoApprove,
+        maxIterations: 24,
+        directive: LEAD_REVIEW_DIRECTIVE,
+        verify: false
+      })
+      if (!this.records.has(info.id)) this.cancel(lead.id)
+    } catch (error) {
+      logError('runs', error)
+    }
+  }
+
+  private leadFor(parentId: string): RunRecord | null {
+    for (const record of this.records.values()) {
+      if (record.info.reviewOf === parentId) return record
+    }
+    return null
+  }
+
+  private leadReviewsOf(parentId: string): RunRecord[] {
+    return [...this.records.values()].filter((record) => record.info.reviewOf === parentId)
+  }
+
+  private dropLeadReviews(parentId: string): void {
+    for (const child of this.leadReviewsOf(parentId)) {
+      this.records.delete(child.info.id)
+      this.emit({ type: 'removed', runId: child.info.id })
+    }
   }
 
   private runningCount(): number {
