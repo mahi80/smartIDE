@@ -63,6 +63,58 @@ export function TerminalPane({
     termRef.current = term
     fitRef.current = fit
 
+    let swallowEnter = false
+    const copySelection = (clear: boolean): boolean => {
+      if (!term.hasSelection()) return false
+      const selection = term.getSelection()
+      if (!selection) return false
+      void window.smartide.copy(selection).catch(() => undefined)
+      if (clear) term.clearSelection()
+      return true
+    }
+    const pasteFromClipboard = (): void => {
+      window.smartide
+        .readClipboard()
+        .then((text) => {
+          if (typeof text === 'string' && text.length > 0) term.paste(text)
+          term.focus()
+        })
+        .catch(() => term.focus())
+    }
+    term.attachCustomKeyEventHandler((event) => {
+      if (swallowEnter && event.key === 'Enter') {
+        event.preventDefault()
+        if (event.type === 'keyup') swallowEnter = false
+        return false
+      }
+      if (event.type !== 'keydown' || event.isComposing) return true
+      const key = event.key.toLowerCase()
+      const primary = event.ctrlKey || event.metaKey
+      if (key === 'enter' && !primary && !event.altKey && !event.shiftKey && term.hasSelection()) {
+        event.preventDefault()
+        copySelection(true)
+        swallowEnter = true
+        return false
+      }
+      if (primary && (key === 'c' || key === 'insert') && term.hasSelection()) {
+        event.preventDefault()
+        copySelection(false)
+        return false
+      }
+      if ((primary && key === 'v') || (!primary && event.shiftKey && key === 'insert')) {
+        event.preventDefault()
+        pasteFromClipboard()
+        return false
+      }
+      return true
+    })
+    const onContextMenu = (event: MouseEvent): void => {
+      event.preventDefault()
+      event.stopPropagation()
+      pasteFromClipboard()
+    }
+    host.addEventListener('contextmenu', onContextMenu)
+
     const safeFit = (): void => {
       try {
         fit.fit()
@@ -118,6 +170,7 @@ export function TerminalPane({
     return () => {
       disposed = true
       observer.disconnect()
+      host.removeEventListener('contextmenu', onContextMenu)
       typed.dispose()
       offData()
       offExit()

@@ -47,6 +47,7 @@ export const IPC = {
   editorFileChanged: 'editor:file-changed',
   editorLive: 'editor:live',
   clipboardWrite: 'clipboard:write',
+  clipboardRead: 'clipboard:read',
   settingsStatus: 'settings:status',
   settingsSaveKey: 'settings:save-key',
   settingsSaveProvider: 'settings:save-provider',

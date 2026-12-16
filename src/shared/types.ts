@@ -878,6 +878,7 @@ export interface SmartIdeApi {
   setMode(mode: Mode): Promise<unknown>
   toggleClickThrough(): Promise<boolean>
   copy(text: string): Promise<unknown>
+  readClipboard(): Promise<string>
   terminal: {
     start(cwd: string | null): Promise<TerminalSessionInfo>
     write(id: string, data: string): void

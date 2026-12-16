@@ -1288,6 +1288,8 @@ function registerIpc(): void {
     clipboard.writeText(String(text ?? ''))
   })
 
+  ipcMain.handle(IPC.clipboardRead, () => clipboard.readText())
+
   ipcMain.handle(IPC.settingsStatus, () => getSettingsStatus())
 
   ipcMain.handle(IPC.wslStatus, (): Promise<WslStatus> => getWslStatus())

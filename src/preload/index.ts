@@ -133,6 +133,7 @@ contextBridge.exposeInMainWorld('smartide', {
   setMode: (mode: Mode) => ipcRenderer.invoke(IPC.uiMode, mode),
   toggleClickThrough: () => ipcRenderer.invoke(IPC.windowToggleIgnoreMouse) as Promise<boolean>,
   copy: (text: string) => ipcRenderer.invoke(IPC.clipboardWrite, text),
+  readClipboard: () => ipcRenderer.invoke(IPC.clipboardRead) as Promise<string>,
   runPython: (code: string) => ipcRenderer.invoke(IPC.pythonRun, code) as Promise<PythonResult>,
   restartPython: () => ipcRenderer.invoke(IPC.pythonRestart),
   openLogs: () => ipcRenderer.invoke(IPC.logsOpen) as Promise<string>,
