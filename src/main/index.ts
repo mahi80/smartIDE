@@ -29,6 +29,7 @@ import type {
   DockerStatus,
   EditorSnapshot,
   GitStatusInfo,
+  GuidePointer,
   InterviewerCommand,
   InterviewerUiState,
   McpServerConfig,
@@ -248,6 +249,7 @@ if (!gotLock) {
     stt = new SttService(sendOverlay)
     createMainWindow()
     createOverlayWindow()
+    startGuidePointerTracking()
     phone = new PhoneBridge({
       certDir: join(app.getPath('userData'), 'phone'),
       version: app.getVersion()
@@ -559,6 +561,32 @@ function createMainWindow(): void {
 
   lockNavigation(mainWindow, 'IDE')
   loadRenderer(mainWindow, 'ide')
+}
+
+let guidePointerTimer: ReturnType<typeof setInterval> | null = null
+let lastGuidePointer = ''
+
+/** Poll the OS cursor while the overlay is visible so the guide avatar can follow it. */
+function startGuidePointerTracking(): void {
+  if (guidePointerTimer) return
+  guidePointerTimer = setInterval(() => {
+    if (!overlayWindow || overlayWindow.isDestroyed() || !overlayWindow.isVisible()) return
+    const point = screen.getCursorScreenPoint()
+    const bounds = overlayWindow.getContentBounds()
+    if (!bounds.width || !bounds.height) return
+    const clamp = (value: number): number => Math.max(-1, Math.min(1, value))
+    const x = Math.round(clamp(((point.x - bounds.x) / bounds.width) * 2 - 1) * 100) / 100
+    const y = Math.round(clamp(((point.y - bounds.y) / bounds.height) * 2 - 1) * 100) / 100
+    const inside =
+      point.x >= bounds.x &&
+      point.x <= bounds.x + bounds.width &&
+      point.y >= bounds.y &&
+      point.y <= bounds.y + bounds.height
+    const key = `${x}:${y}:${inside ? 1 : 0}`
+    if (key === lastGuidePointer) return
+    lastGuidePointer = key
+    sendOverlay(IPC.guidePointer, { x, y, inside } satisfies GuidePointer)
+  }, 80)
 }
 
 function createOverlayWindow(): void {

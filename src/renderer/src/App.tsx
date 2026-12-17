@@ -17,6 +17,7 @@ import { stripHighlightTag } from '../../shared/highlightTag'
 import { isCodeQuestion, isCodingTask } from '../../shared/interviewIntent'
 import { SystemAudioListener } from './audio'
 import { DesignWorkspace } from './DesignWorkspace'
+import { GuideAvatar } from './GuideAvatar'
 import { highlightToHtml } from './highlight'
 import { InterviewerPanel } from './InterviewerPanel'
 import { MarkdownLite } from './MarkdownLite'
@@ -86,6 +87,8 @@ export default function App(): ReactElement {
   const [status, setStatus] = useState<SettingsStatus | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [designOpen, setDesignOpen] = useState(false)
+  const [designVisited, setDesignVisited] = useState(false)
+  const [guideOpen, setGuideOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [callItems, setCallItems] = useState<TranscriptEntry[]>([])
   const [transcriptOpen, setTranscriptOpen] = useState(true)
@@ -246,11 +249,12 @@ export default function App(): ReactElement {
       if (event.key !== 'Escape') return
       if (designOpen) setDesignOpen(false)
       else if (settingsOpen) setSettingsOpen(false)
+      else if (guideOpen) setGuideOpen(false)
       else void window.smartide.hide()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [settingsOpen, designOpen])
+  }, [settingsOpen, designOpen, guideOpen])
 
   const changeMode = (next: Mode): void => {
     setMode(next)
@@ -303,6 +307,7 @@ export default function App(): ReactElement {
   }
 
   const openDesign = (): void => {
+    setDesignVisited(true)
     setDesignOpen(true)
   }
 
@@ -584,6 +589,16 @@ export default function App(): ReactElement {
           SmartIDE
         </div>
         <div className="win-actions">
+          <GuideAvatar
+            open={guideOpen}
+            onToggle={() => setGuideOpen((value) => !value)}
+            status={status}
+            asked={items.some((item) => item.role === 'assistant' && !item.error)}
+            designVisited={designVisited}
+            onOpenIde={() => void window.smartide.showIde()}
+            onOpenSettings={openSettings}
+            onOpenDesign={openDesign}
+          />
           <button
             className="ghost"
             onClick={() => void toggleMaximize()}
@@ -594,14 +609,23 @@ export default function App(): ReactElement {
           <button
             className="ghost"
             onClick={openDesign}
+            data-guide-target="design"
             title="Open the design sheet: plan a new design from a prompt or edit the document (overlay only, excluded from screen capture)"
           >
             Design
           </button>
-          <button className="ghost" onClick={() => void window.smartide.showIde()}>
+          <button
+            className="ghost"
+            onClick={() => void window.smartide.showIde()}
+            data-guide-target="ide"
+          >
             IDE
           </button>
-          <button className="ghost" onClick={openSettings}>
+          <button
+            className="ghost"
+            onClick={openSettings}
+            data-guide-target="settings"
+          >
             Settings
           </button>
           <button className="ghost" onClick={() => void window.smartide.hide()} title="Hide">
@@ -726,6 +750,7 @@ export default function App(): ReactElement {
           <div className="input-row">
             <textarea
               ref={inputRef}
+              data-guide-target="ask"
               value={input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={onComposerKey}
@@ -755,6 +780,7 @@ export default function App(): ReactElement {
               ) : (
                 <button
                   className="primary"
+                  data-guide-target="ask"
                   onClick={send}
                   disabled={!input.trim() && !editor?.selection && !mirrorSel}
                   aria-label="Send"

@@ -64,6 +64,13 @@ export interface HooksSaveResult {
   error?: string
 }
 
+export interface GuidePointer {
+  /** Cursor offset from the overlay center, each axis clamped to -1..1. */
+  x: number
+  y: number
+  inside: boolean
+}
+
 export interface SettingsStatus {
   hasKey: boolean
   keySource: 'env' | 'stored' | 'none'
@@ -1111,6 +1118,9 @@ export interface SmartIdeApi {
   showOverlay(): Promise<unknown>
   showRunsMonitor(): Promise<unknown>
   showInterviewer(): Promise<unknown>
+  guide: {
+    onPointer(cb: (pointer: GuidePointer) => void): () => void
+  }
   interviewer: {
     state(): Promise<InterviewerUiState | null>
     publish(state: InterviewerUiState): void

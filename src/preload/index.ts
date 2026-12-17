@@ -35,6 +35,7 @@ import type {
   EvalReport,
   GitActionResult,
   GitStatusInfo,
+  GuidePointer,
   HighlightTarget,
   HookDef,
   HooksSaveResult,
@@ -115,6 +116,10 @@ contextBridge.exposeInMainWorld('smartide', {
   showOverlay: () => ipcRenderer.invoke(IPC.windowShowOverlay),
   showRunsMonitor: () => ipcRenderer.invoke(IPC.windowShowRuns),
   showInterviewer: () => ipcRenderer.invoke(IPC.windowShowInterviewer),
+  guide: {
+    onPointer: (callback: (pointer: GuidePointer) => void) =>
+      subscribe(IPC.guidePointer, callback)
+  },
   interviewer: {
     state: () => ipcRenderer.invoke(IPC.interviewerStateGet) as Promise<InterviewerUiState | null>,
     publish: (state: InterviewerUiState) => ipcRenderer.send(IPC.interviewerState, state),

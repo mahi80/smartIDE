@@ -13,6 +13,7 @@ export const IPC = {
   windowToggleIgnoreMouse: 'window:toggle-ignore-mouse',
   windowIgnoreMouseChanged: 'window:ignore-mouse-changed',
   windowShown: 'window:shown',
+  guidePointer: 'guide:pointer',
   windowToggleMaximize: 'window:toggle-maximize',
   windowMaximized: 'window:maximized',
   windowShowIde: 'window:show-ide',
