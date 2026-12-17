@@ -1,5 +1,5 @@
 import { app, net } from 'electron'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   parseCatalog,
@@ -53,9 +53,65 @@ function readRegistry(): RegistryState {
   }
 }
 
+function removePath(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 3 })
+  } catch {
+    /* best effort */
+  }
+}
+
+function writeFileAtomic(path: string, content: string): void {
+  const temp = `${path}.tmp-${process.pid}-${Date.now()}`
+  try {
+    writeFileSync(temp, content, 'utf8')
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
 function writeRegistry(state: RegistryState): void {
   mkdirSync(pluginsRoot(), { recursive: true })
-  writeFileSync(registryPath(), JSON.stringify(state, null, 2), 'utf8')
+  writeFileAtomic(registryPath(), JSON.stringify(state, null, 2))
+}
+
+/** Finish or roll back an install that was interrupted between renames. */
+function recoverInterruptedInstalls(): void {
+  const root = pluginsRoot()
+  let entries: string[]
+  try {
+    entries = readdirSync(root)
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    const path = join(root, entry)
+    if (entry.startsWith('.staging-')) {
+      removePath(path)
+      continue
+    }
+    if (!entry.startsWith('.backup-')) continue
+    let id = ''
+    try {
+      id = parsePluginManifest(JSON.parse(readFileSync(join(path, 'plugin.json'), 'utf8'))).id
+    } catch {
+      removePath(path)
+      continue
+    }
+    const target = pluginDir(id)
+    if (existsSync(target)) {
+      removePath(path)
+      continue
+    }
+    try {
+      renameSync(path, target)
+      logLine('plugins', `restored ${id} after interrupted install`)
+    } catch {
+      /* leave the backup for manual recovery */
+    }
+  }
 }
 
 function readManifest(id: string): PluginManifest | null {
@@ -72,6 +128,7 @@ function listInstalledIds(): string[] {
 }
 
 export function listInstalledPlugins(): PluginCatalogResult['installed'] {
+  recoverInterruptedInstalls()
   const registry = readRegistry()
   const installed: PluginCatalogResult['installed'] = []
   for (const id of listInstalledIds()) {
@@ -89,6 +146,7 @@ export function listInstalledPlugins(): PluginCatalogResult['installed'] {
 }
 
 export function pluginSkillDirs(): string[] {
+  recoverInterruptedInstalls()
   const registry = readRegistry()
   const dirs: string[] = []
   for (const id of listInstalledIds()) {
@@ -101,19 +159,48 @@ export function pluginSkillDirs(): string[] {
 
 export function installPlugin(raw: unknown): PluginCatalogResult['installed'] {
   const manifest = parsePluginManifest(raw)
-  const dir = pluginDir(manifest.id)
-  rmSync(dir, { recursive: true, force: true })
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'plugin.json'), JSON.stringify(manifest, null, 2), 'utf8')
-  for (const skill of manifest.skills) {
-    const skillDir = join(dir, 'skills', skill.name)
-    mkdirSync(skillDir, { recursive: true })
-    writeFileSync(join(skillDir, 'SKILL.md'), renderSkillMarkdown(skill), 'utf8')
+  const root = pluginsRoot()
+  mkdirSync(root, { recursive: true })
+  recoverInterruptedInstalls()
+  const target = pluginDir(manifest.id)
+  const stamp = `${process.pid}-${Date.now()}`
+  const staging = join(root, `.staging-${manifest.id}-${stamp}`)
+  const backup = join(root, `.backup-${manifest.id}-${stamp}`)
+  let movedOld = false
+  let placedNew = false
+  try {
+    mkdirSync(join(staging, 'skills'), { recursive: true })
+    writeFileSync(join(staging, 'plugin.json'), JSON.stringify(manifest, null, 2), 'utf8')
+    for (const skill of manifest.skills) {
+      const skillDir = join(staging, 'skills', skill.name)
+      mkdirSync(skillDir, { recursive: true })
+      writeFileSync(join(skillDir, 'SKILL.md'), renderSkillMarkdown(skill), 'utf8')
+    }
+    if (existsSync(target)) {
+      renameSync(target, backup)
+      movedOld = true
+    }
+    renameSync(staging, target)
+    placedNew = true
+    const registry = readRegistry()
+    registry.enabled[manifest.id] = true
+    registry.installedAt[manifest.id] = Date.now()
+    writeRegistry(registry)
+  } catch (error) {
+    removePath(staging)
+    if (placedNew) removePath(target)
+    if (movedOld && !existsSync(target)) {
+      try {
+        renameSync(backup, target)
+        movedOld = false
+      } catch {
+        /* keep the backup so the previous version is not lost */
+      }
+    }
+    logError('plugins', error)
+    throw error
   }
-  const registry = readRegistry()
-  registry.enabled[manifest.id] = true
-  registry.installedAt[manifest.id] = Date.now()
-  writeRegistry(registry)
+  if (movedOld) removePath(backup)
   clearSkillsCache()
   logLine('plugins', `installed ${manifest.id}@${manifest.version} skills=${manifest.skills.length}`)
   return listInstalledPlugins()
@@ -188,7 +275,7 @@ export async function refreshMarketplace(url: unknown): Promise<PluginCatalogRes
     if (!parsed.plugins.length) throw new Error('The catalog has no valid plugins.')
     const state: CachedCatalog = { fetchedAt: Date.now(), url: value, plugins: parsed.plugins }
     mkdirSync(pluginsRoot(), { recursive: true })
-    writeFileSync(cachePath(), JSON.stringify(state, null, 2), 'utf8')
+    writeFileAtomic(cachePath(), JSON.stringify(state, null, 2))
     logLine('plugins', `catalog refreshed plugins=${parsed.plugins.length} skipped=${parsed.skipped}`)
     return {
       plugins: parsed.plugins,

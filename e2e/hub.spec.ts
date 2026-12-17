@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -244,6 +244,54 @@ test.describe('Hub — plugins marketplace', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+  })
+
+  test('replaces an installed plugin cleanly and rolls back when the registry cannot be written', async ({ smart }) => {
+    const manifest = (version: string, skill: string, body: string) => ({
+      id: 'atomic-demo',
+      name: 'Atomic Demo',
+      version,
+      description: 'Plugin used to verify atomic replacement.',
+      author: 'E2E',
+      homepage: '',
+      keywords: [],
+      skills: [{ name: skill, description: `${skill} skill`, body }]
+    })
+    const install = (value: ReturnType<typeof manifest>) =>
+      smart.ide.evaluate((plugin) => (window as any).smartide.plugins.install(plugin), value)
+
+    const root = join(userDataDir(smart.home), 'plugins')
+    const target = join(root, 'atomic-demo')
+    const leftovers = () => readdirSync(root).filter((entry) => entry.startsWith('.staging-') || entry.startsWith('.backup-'))
+
+    await install(manifest('1.0.0', 'alpha', 'Alpha skill instructions for the first version.'))
+    expect(readJsonFile<any>(smart, join('plugins', 'atomic-demo', 'plugin.json')).version).toBe('1.0.0')
+    expect(existsSync(join(target, 'skills', 'alpha', 'SKILL.md'))).toBe(true)
+
+    await install(manifest('1.1.0', 'beta', 'Beta skill instructions for the upgraded version.'))
+    expect(readJsonFile<any>(smart, join('plugins', 'atomic-demo', 'plugin.json')).version).toBe('1.1.0')
+    expect(existsSync(join(target, 'skills', 'beta', 'SKILL.md'))).toBe(true)
+    expect(existsSync(join(target, 'skills', 'alpha'))).toBe(false)
+    expect(leftovers()).toEqual([])
+
+    // A directory where registry.json belongs makes the registry write fail after the folder swap.
+    const registryFile = userDataFile(smart, join('plugins', 'registry.json'))
+    const savedRegistry = readFileSync(registryFile, 'utf8')
+    rmSync(registryFile, { force: true })
+    mkdirSync(registryFile)
+    try {
+      const failed = await install(manifest('1.2.0', 'gamma', 'Gamma skill instructions for the broken version.'))
+        .then(() => false)
+        .catch(() => true)
+      expect(failed).toBe(true)
+    } finally {
+      rmSync(registryFile, { recursive: true, force: true })
+      writeFileSync(registryFile, savedRegistry, 'utf8')
+    }
+    expect(readJsonFile<any>(smart, join('plugins', 'atomic-demo', 'plugin.json')).version).toBe('1.1.0')
+    expect(existsSync(join(target, 'skills', 'beta', 'SKILL.md'))).toBe(true)
+    expect(existsSync(join(target, 'skills', 'gamma'))).toBe(false)
+    expect(leftovers()).toEqual([])
   })
 
   test('rejects a non-http registry URL', async ({ smart }) => {
