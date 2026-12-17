@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, makeProject, openProject, test, userDataDir, type SmartIde } from './support/app'
+import { ensureSafeStorage, expect, makeProject, openProject, test, userDataDir, type SmartIde } from './support/app'
 
 function userDataFile(smart: SmartIde, name: string): string {
   return join(userDataDir(smart.home), name)
@@ -21,6 +21,7 @@ async function openSettings(smart: SmartIde) {
 
 test.describe('Settings — new provider credentials', () => {
   test('validates, encrypts and saves OpenAI, Vertex and Bedrock credentials', async ({ smart }) => {
+    await ensureSafeStorage(smart)
     const panel = await openSettings(smart)
     const settingsFile = userDataFile(smart, 'settings.json')
 

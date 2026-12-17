@@ -261,6 +261,12 @@ export function escapeRe(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+/** Headless Linux runners have no OS keyring; allow Electron's test-only plain-text key store. */
+export async function ensureSafeStorage(smart: SmartIde): Promise<void> {
+  const available = await smart.app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable())
+  if (!available) await smart.app.evaluate(({ safeStorage }) => safeStorage.setUsePlainTextEncryption(true))
+}
+
 /** The CodeMirror content element of the active editor. */
 export function editor(smart: SmartIde) {
   return smart.ide.locator('.editor-host .cm-content')

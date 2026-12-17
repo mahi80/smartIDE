@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  ensureSafeStorage,
   expect,
   launchSmartIde,
   makeProject,
@@ -598,6 +599,7 @@ test.describe('provider parity — Google Vertex AI', () => {
       env: { SMARTIDE_PROVIDER: 'vertex' }
     })
     try {
+      await ensureSafeStorage(smart)
       await stubNetFetch(smart, [
         { match: 'https://us-central1-aiplatform.googleapis.com', rewrite: gateway.origin }
       ])
