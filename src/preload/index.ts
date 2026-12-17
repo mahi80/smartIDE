@@ -36,6 +36,8 @@ import type {
   GitActionResult,
   GitStatusInfo,
   HighlightTarget,
+  HookDef,
+  HooksSaveResult,
   IdeInjectInfo,
   InterviewerCommand,
   InterviewerUiState,
@@ -89,6 +91,7 @@ import type {
   WslStatus
 } from '../shared/types'
 import type { PermissionPreset } from '../shared/sandboxCore'
+import type { HarnessSummary, HarnessTaskInput } from '../shared/harnessEvalCore'
 
 function subscribe<T extends unknown[]>(
   channel: string,
@@ -252,6 +255,21 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveOpenCodeKey, key) as Promise<SaveResult>,
     saveGeminiKey: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveGeminiKey, key) as Promise<SaveResult>,
+    saveOpenAiKey: (key: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveOpenAiKey, key) as Promise<SaveResult>,
+    saveVertexCreds: (json: string, project: string, location: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveVertexCreds, json, project, location) as Promise<SaveResult>,
+    saveBedrockCreds: (accessKeyId: string, secretAccessKey: string, sessionToken: string, region: string) =>
+      ipcRenderer.invoke(
+        IPC.settingsSaveBedrockCreds,
+        accessKeyId,
+        secretAccessKey,
+        sessionToken,
+        region
+      ) as Promise<SaveResult>,
+    loadHooks: () => ipcRenderer.invoke(IPC.hooksLoad) as Promise<HookDef[]>,
+    saveHooks: (json: string) =>
+      ipcRenderer.invoke(IPC.hooksSave, json) as Promise<HooksSaveResult>,
     savePrivacyShield: (enabled: boolean) =>
       ipcRenderer.invoke(IPC.settingsSavePrivacyShield, enabled) as Promise<SaveResult>,
     saveUrlAllowlist: (entries: string[]) =>
@@ -277,6 +295,10 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveTeamLead, enabled) as Promise<SaveResult>,
     listModels: (provider: Provider, refresh = false) =>
       ipcRenderer.invoke(IPC.settingsListModels, provider, refresh) as Promise<ModelListResult>
+  },
+  harness: {
+    run: (options?: { provider?: Provider; model?: string | null; tasks?: HarnessTaskInput[] }) =>
+      ipcRenderer.invoke(IPC.harnessRun, options) as Promise<HarnessSummary>
   },
   transcript: {
     load: () => ipcRenderer.invoke(IPC.transcriptLoad) as Promise<TranscriptState>,

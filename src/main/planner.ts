@@ -14,26 +14,25 @@ import { runTitle } from './runCore'
 import { QUALITY_RULES } from './quality'
 import {
   resolveApiKey,
-  resolveGeminiKey,
-  resolveGeminiModel,
+  resolveBedrockModel,
   resolveModel,
-  resolveOpenCodeKey,
-  resolveOpenCodeModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveProvider
 } from './settings'
 import {
-  GEMINI_CHAT_URL,
-  OPENCODE_CHAT_URL,
   OPENROUTER_URL,
   compatHttpError,
-  geminiHeaders,
-  openCodeHeaders,
   openRouterCompletionResult,
   openRouterHeaders,
   openRouterHttpError
 } from './openRouterCore'
+import { bedrockText, resolveBedrockConfig, type BedrockConfig } from './bedrock'
+import {
+  isCompatProvider,
+  resolveCompatTarget,
+  type CompatTarget
+} from './providerCompat'
 
 const PLANNER_MAX_TOKENS = 16000
 
@@ -67,7 +66,7 @@ Rules:
 - designRef: the exact design-document section heading this step implements, or "" when there is no design document.
 - requirements: IDs of the numbered design requirements this step satisfies (for example ["FR-1","NFR-3","SEC-2","EVAL-1"]). Use only IDs from the requirement catalog supplied with the design document. Every catalog requirement must appear in at least one step; a step with no matching requirement uses [].
 - task: a self-contained instruction naming the files, expected behavior, interfaces and contracts from the design document, and the acceptance checks (tests, lint, typecheck or build to run). Never ask questions.
-- model: optional model override for this step as "provider:model" (provider is anthropic, opencode or gemini), or "" to inherit the default model. Use it only when a step clearly benefits (for example a fast model for scaffolding or a stronger one for review).
+- model: optional model override for this step as "provider:model" (provider is anthropic, opencode, gemini, openai, copilot, bedrock or vertex), or "" to inherit the default model. Use it only when a step clearly benefits (for example a fast model for scaffolding or a stronger one for review).
 - subagent: optional specialist role for this step (code-reviewer, test-engineer, security-auditor, docs-writer, debugger or another configured subagent), or "" to use the default role.
 - dependsOn: ids of earlier steps only. Steps that touch disjoint files should leave dependsOn empty so they run in parallel, except that when the plan has a foundation or scaffold step (the one owning shared contracts, root manifests, tooling or Docker/CI files), every other step must include that step's id in dependsOn; only the foundation step has an empty dependsOn.
 - The final step must verify the integrated work (lint, tests, typecheck, build) and depend on the implementation steps.
@@ -178,19 +177,19 @@ async function requestOpenRouterPlan(
   return openRouterCompletionResult(body)
 }
 
-async function requestOpenCodePlan(
-  key: string,
+async function requestCompatPlan(
+  target: CompatTarget,
   system: string,
   userPrompt: string
 ): Promise<PlannerResponse> {
   let response: Awaited<ReturnType<typeof net.fetch>>
   try {
-    response = await net.fetch(OPENCODE_CHAT_URL, {
+    response = await net.fetch(target.endpoint, {
       method: 'POST',
-      headers: openCodeHeaders(key),
+      headers: target.headers,
       body: JSON.stringify({
-        model: resolveOpenCodeModel(),
-        max_tokens: PLANNER_MAX_TOKENS,
+        model: target.model,
+        [target.maxTokensField ?? 'max_tokens']: PLANNER_MAX_TOKENS,
         stream: false,
         messages: [
           { role: 'system', content: system },
@@ -201,64 +200,37 @@ async function requestOpenCodePlan(
     })
   } catch (error) {
     if (error instanceof Error && error.name === 'TimeoutError') {
-      throw new Error('OpenCode did not answer the planner request in time.')
+      throw new Error(`${target.label} did not answer the planner request in time.`)
     }
-    throw new Error(`Could not reach opencode.ai: ${errorText(error)}`)
+    throw new Error(`Could not reach ${target.host}: ${errorText(error)}`)
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
-    throw compatHttpError('OpenCode', response.status, detail)
+    throw compatHttpError(target.label, response.status, detail)
   }
   let body: unknown
   try {
     body = await response.json()
   } catch {
-    throw new Error('OpenCode returned a response that was not valid JSON.')
+    throw new Error(`${target.label} returned a response that was not valid JSON.`)
   }
   return openRouterCompletionResult(body)
 }
 
-async function requestGeminiPlan(
-  key: string,
+async function requestBedrockPlan(
+  config: BedrockConfig,
   system: string,
   userPrompt: string
 ): Promise<PlannerResponse> {
-  let response: Awaited<ReturnType<typeof net.fetch>>
-  try {
-    response = await net.fetch(GEMINI_CHAT_URL, {
-      method: 'POST',
-      headers: geminiHeaders(key),
-      body: JSON.stringify({
-        model: resolveGeminiModel(),
-        max_tokens: PLANNER_MAX_TOKENS,
-        stream: false,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: userPrompt }
-        ]
-      }),
-      signal: AbortSignal.timeout(120_000)
-    })
-  } catch (error) {
-    if (error instanceof Error && error.name === 'TimeoutError') {
-      throw new Error('Gemini did not answer the planner request in time.')
-    }
-    throw new Error(`Could not reach generativelanguage.googleapis.com: ${errorText(error)}`)
-  }
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '')
-    if (/API key not valid|API_KEY_INVALID/i.test(detail)) {
-      throw new Error('The Gemini API key was rejected. Update it in Settings.')
-    }
-    throw compatHttpError('Gemini', response.status, detail)
-  }
-  let body: unknown
-  try {
-    body = await response.json()
-  } catch {
-    throw new Error('Gemini returned a response that was not valid JSON.')
-  }
-  return openRouterCompletionResult(body)
+  const result = await bedrockText({
+    config,
+    model: resolveBedrockModel(),
+    system,
+    prompt: userPrompt,
+    maxTokens: 8192,
+    signal: AbortSignal.timeout(120_000)
+  })
+  return { text: result.text, truncated: result.truncated }
 }
 
 function requirementCatalog(fullDesignDoc: string): string {
@@ -279,20 +251,20 @@ export async function requestPlan(
   fullDesignDoc = savedDesignDoc
 ): Promise<PlanDraft> {
   const provider = resolveProvider()
-  const openCodeKey = provider === 'opencode' ? resolveOpenCodeKey() : null
-  const geminiKey = provider === 'gemini' ? resolveGeminiKey() : null
-  const compatOnly = provider === 'opencode' || provider === 'gemini'
+  const compatOnly = isCompatProvider(provider) || provider === 'bedrock'
   const apiKey = compatOnly ? null : resolveApiKey()
   const fallbackKey = compatOnly ? null : resolveOpenRouterKey()
-  if (provider === 'opencode' && !openCodeKey) {
-    throw new Error(
-      'The planner is set to OpenCode, but no OpenCode API key is saved. Add one in the assistant Settings.'
-    )
-  }
-  if (provider === 'gemini' && !geminiKey) {
-    throw new Error(
-      'The planner is set to Gemini, but no Gemini API key is saved. Add one in the assistant Settings.'
-    )
+  let compatTarget: CompatTarget | null = null
+  let bedrockConfig: BedrockConfig | null = null
+  if (isCompatProvider(provider)) {
+    compatTarget = await resolveCompatTarget(provider)
+  } else if (provider === 'bedrock') {
+    bedrockConfig = resolveBedrockConfig()
+    if (!bedrockConfig) {
+      throw new Error(
+        'The planner is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in the assistant Settings.'
+      )
+    }
   }
   if (!compatOnly && !apiKey && !fallbackKey) {
     throw new Error(
@@ -319,10 +291,10 @@ export async function requestPlan(
       ? `${context}\n\nYour previous answer was rejected: ${previousError}\nReturn corrected JSON only. Keep it compact so it fits in one response: at most 8 steps, each task under 600 characters, and at most 3 contracts with content under 1,200 characters each. No prose or markdown fences.`
       : context
     let result: PlannerResponse
-    if (provider === 'opencode') {
-      result = await requestOpenCodePlan(openCodeKey!, system, userPrompt)
-    } else if (provider === 'gemini') {
-      result = await requestGeminiPlan(geminiKey!, system, userPrompt)
+    if (compatTarget) {
+      result = await requestCompatPlan(compatTarget, system, userPrompt)
+    } else if (bedrockConfig) {
+      result = await requestBedrockPlan(bedrockConfig, system, userPrompt)
     } else if (apiKey && !directError) {
       try {
         result = await requestAnthropicPlan(apiKey, system, userPrompt)

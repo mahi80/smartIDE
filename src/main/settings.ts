@@ -18,12 +18,20 @@ const DEFAULT_CLAUDE_CLI_MODEL = 'sonnet'
 const DEFAULT_OPENROUTER_MODEL = 'openrouter/auto'
 const DEFAULT_OPENCODE_MODEL = 'big-pickle'
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash'
+const DEFAULT_OPENAI_MODEL = 'gpt-4.1'
+const DEFAULT_COPILOT_MODEL = 'gpt-4o'
+const DEFAULT_VERTEX_MODEL = 'google/gemini-2.5-flash'
+const DEFAULT_VERTEX_LOCATION = 'us-central1'
+const DEFAULT_BEDROCK_MODEL = 'amazon.nova-pro-v1:0'
 
 interface StoredSettings {
   apiKeyEnc?: string
   openRouterKeyEnc?: string
   openCodeKeyEnc?: string
   geminiKeyEnc?: string
+  openAiKeyEnc?: string
+  vertexCredsEnc?: string
+  bedrockCredsEnc?: string
   groqKeyEnc?: string
   githubTokenEnc?: string
   gitlabTokenEnc?: string
@@ -35,6 +43,13 @@ interface StoredSettings {
   claudeModel?: string
   openCodeModel?: string
   geminiModel?: string
+  openAiModel?: string
+  copilotModel?: string
+  vertexProject?: string
+  vertexLocation?: string
+  vertexModel?: string
+  bedrockRegion?: string
+  bedrockModel?: string
   privacyShield?: boolean
   urlAllowlist?: string[]
   otelEndpoint?: string
@@ -63,13 +78,17 @@ function writeSettings(settings: StoredSettings): void {
   writeFileSync(file, JSON.stringify(settings, null, 2), { mode: 0o600 })
 }
 
-function isProvider(value: unknown): value is Provider {
+export function isProvider(value: unknown): value is Provider {
   return (
     value === 'anthropic' ||
     value === 'qoder' ||
     value === 'claude-cli' ||
     value === 'opencode' ||
-    value === 'gemini'
+    value === 'gemini' ||
+    value === 'openai' ||
+    value === 'copilot' ||
+    value === 'bedrock' ||
+    value === 'vertex'
   )
 }
 
@@ -186,6 +205,133 @@ export function resolveGeminiModel(): string {
     process.env.SMARTIDE_GEMINI_MODEL?.trim() ||
     readSettings().geminiModel?.trim() ||
     DEFAULT_GEMINI_MODEL
+  )
+}
+
+function decryptStored(encrypted: string | undefined): string | null {
+  if (!encrypted) return null
+  try {
+    return safeStorage.decryptString(Buffer.from(encrypted, 'base64'))
+  } catch {
+    return null
+  }
+}
+
+export function resolveOpenAiKey(): string | null {
+  const fromEnv = process.env.OPENAI_API_KEY?.trim()
+  if (fromEnv) return fromEnv
+  return decryptStored(readSettings().openAiKeyEnc)
+}
+
+export function resolveOpenAiModel(): string {
+  return (
+    process.env.SMARTIDE_OPENAI_MODEL?.trim() ||
+    readSettings().openAiModel?.trim() ||
+    DEFAULT_OPENAI_MODEL
+  )
+}
+
+export function resolveOpenAiBaseUrl(): string {
+  const raw = process.env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1'
+  return raw.replace(/\/+$/, '')
+}
+
+export function resolveCopilotModel(): string {
+  return (
+    process.env.SMARTIDE_COPILOT_MODEL?.trim() ||
+    readSettings().copilotModel?.trim() ||
+    DEFAULT_COPILOT_MODEL
+  )
+}
+
+export function resolveVertexAccessTokenEnv(): string | null {
+  return (
+    process.env.VERTEX_ACCESS_TOKEN?.trim() ||
+    process.env.GOOGLE_OAUTH_ACCESS_TOKEN?.trim() ||
+    null
+  )
+}
+
+export function resolveVertexServiceAccountJson(): string | null {
+  const fromEnv = process.env.VERTEX_SERVICE_ACCOUNT_JSON?.trim()
+  if (fromEnv) return fromEnv
+  const credentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+  if (credentialsPath) {
+    try {
+      const content = readFileSync(credentialsPath, 'utf8').trim()
+      if (content) return content
+    } catch {
+      /* fall through to stored credentials */
+    }
+  }
+  return decryptStored(readSettings().vertexCredsEnc)
+}
+
+export function resolveVertexProject(): string {
+  return (
+    process.env.VERTEX_PROJECT?.trim() ||
+    process.env.GOOGLE_CLOUD_PROJECT?.trim() ||
+    readSettings().vertexProject?.trim() ||
+    ''
+  )
+}
+
+export function resolveVertexLocation(): string {
+  return (
+    process.env.VERTEX_LOCATION?.trim() ||
+    readSettings().vertexLocation?.trim() ||
+    DEFAULT_VERTEX_LOCATION
+  )
+}
+
+export function resolveVertexModel(): string {
+  return (
+    process.env.SMARTIDE_VERTEX_MODEL?.trim() ||
+    readSettings().vertexModel?.trim() ||
+    DEFAULT_VERTEX_MODEL
+  )
+}
+
+export function resolveBedrockCredentials(): {
+  accessKeyId: string
+  secretAccessKey: string
+  sessionToken?: string
+} | null {
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID?.trim()
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY?.trim()
+  if (accessKeyId && secretAccessKey) {
+    const sessionToken = process.env.AWS_SESSION_TOKEN?.trim()
+    return sessionToken ? { accessKeyId, secretAccessKey, sessionToken } : { accessKeyId, secretAccessKey }
+  }
+  const stored = decryptStored(readSettings().bedrockCredsEnc)
+  if (!stored) return null
+  try {
+    const parsed = JSON.parse(stored) as { accessKeyId?: unknown; secretAccessKey?: unknown; sessionToken?: unknown }
+    if (typeof parsed.accessKeyId !== 'string' || typeof parsed.secretAccessKey !== 'string') return null
+    if (!parsed.accessKeyId || !parsed.secretAccessKey) return null
+    if (typeof parsed.sessionToken === 'string' && parsed.sessionToken) {
+      return { accessKeyId: parsed.accessKeyId, secretAccessKey: parsed.secretAccessKey, sessionToken: parsed.sessionToken }
+    }
+    return { accessKeyId: parsed.accessKeyId, secretAccessKey: parsed.secretAccessKey }
+  } catch {
+    return null
+  }
+}
+
+export function resolveBedrockRegion(): string {
+  return (
+    process.env.AWS_REGION?.trim() ||
+    process.env.AWS_DEFAULT_REGION?.trim() ||
+    readSettings().bedrockRegion?.trim() ||
+    'us-east-1'
+  )
+}
+
+export function resolveBedrockModel(): string {
+  return (
+    process.env.SMARTIDE_BEDROCK_MODEL?.trim() ||
+    readSettings().bedrockModel?.trim() ||
+    DEFAULT_BEDROCK_MODEL
   )
 }
 
@@ -325,6 +471,20 @@ export function getSettingsStatus(): SettingsStatus {
       process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()
   )
   const geminiStored = Boolean(readSettings().geminiKeyEnc)
+  const stored = readSettings()
+  const openAiEnv = Boolean(process.env.OPENAI_API_KEY?.trim())
+  const openAiStored = Boolean(stored.openAiKeyEnc)
+  const vertexEnv = Boolean(
+    process.env.VERTEX_ACCESS_TOKEN?.trim() ||
+      process.env.GOOGLE_OAUTH_ACCESS_TOKEN?.trim() ||
+      process.env.VERTEX_SERVICE_ACCOUNT_JSON?.trim() ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+  )
+  const vertexStored = Boolean(stored.vertexCredsEnc)
+  const bedrockEnv = Boolean(
+    process.env.AWS_ACCESS_KEY_ID?.trim() && process.env.AWS_SECRET_ACCESS_KEY?.trim()
+  )
+  const bedrockStored = Boolean(stored.bedrockCredsEnc)
   const githubStored = Boolean(readSettings().githubTokenEnc)
   const gitlabStored = Boolean(readSettings().gitlabTokenEnc)
   const pgEnv = Boolean(process.env.SMARTIDE_PG_URL?.trim())
@@ -341,6 +501,16 @@ export function getSettingsStatus(): SettingsStatus {
     openCodeModel: resolveOpenCodeModel(),
     geminiKeySource: geminiEnv ? 'env' : geminiStored ? 'stored' : 'none',
     geminiModel: resolveGeminiModel(),
+    openAiKeySource: openAiEnv ? 'env' : openAiStored ? 'stored' : 'none',
+    openAiModel: resolveOpenAiModel(),
+    copilotModel: resolveCopilotModel(),
+    bedrockCredsSource: bedrockEnv ? 'env' : bedrockStored ? 'stored' : 'none',
+    bedrockRegion: resolveBedrockRegion(),
+    bedrockModel: resolveBedrockModel(),
+    vertexCredsSource: vertexEnv ? 'env' : vertexStored ? 'stored' : 'none',
+    vertexProject: resolveVertexProject(),
+    vertexLocation: resolveVertexLocation(),
+    vertexModel: resolveVertexModel(),
     groqKeySource: groqEnv ? 'env' : groqStored ? 'stored' : 'none',
     openRouterKeySource: openRouterEnv ? 'env' : openRouterStored ? 'stored' : 'none',
     githubTokenSource: hasGithubEnv ? 'env' : githubStored ? 'stored' : 'none',
@@ -434,6 +604,96 @@ export function saveOpenCodeKey(key: string): SettingsStatus {
   }
   const settings = readSettings()
   settings.openCodeKeyEnc = safeStorage.encryptString(trimmed).toString('base64')
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveOpenAiKey(key: string): SettingsStatus {
+  const trimmed = key.trim()
+  if (trimmed.length < 10) {
+    throw new Error('That key looks too short.')
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Encrypted credential storage is unavailable on this system.')
+  }
+  const settings = readSettings()
+  settings.openAiKeyEnc = safeStorage.encryptString(trimmed).toString('base64')
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveVertexCreds(
+  serviceAccountJson: string,
+  project: string,
+  location: string
+): SettingsStatus {
+  const raw = serviceAccountJson.trim()
+  const settings = readSettings()
+  if (raw) {
+    let parsed: { client_email?: unknown; private_key?: unknown; project_id?: unknown }
+    try {
+      parsed = JSON.parse(raw) as typeof parsed
+    } catch {
+      throw new Error('Vertex credentials must be the service account JSON key file contents.')
+    }
+    if (
+      typeof parsed.client_email !== 'string' ||
+      typeof parsed.private_key !== 'string' ||
+      !parsed.private_key.includes('PRIVATE KEY')
+    ) {
+      throw new Error('That JSON is missing client_email or private_key for a Google service account.')
+    }
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error('Encrypted credential storage is unavailable on this system.')
+    }
+    settings.vertexCredsEnc = safeStorage.encryptString(raw).toString('base64')
+  }
+  const cleanProject = project.trim()
+  if (cleanProject && !/^[a-z0-9.:-]+$/i.test(cleanProject)) {
+    throw new Error('Vertex project id contains unexpected characters.')
+  }
+  const cleanLocation = location.trim()
+  if (cleanLocation && !/^[a-z0-9-]+$/i.test(cleanLocation)) {
+    throw new Error('Vertex location must look like us-central1.')
+  }
+  if (cleanProject) settings.vertexProject = cleanProject
+  else delete settings.vertexProject
+  if (cleanLocation) settings.vertexLocation = cleanLocation
+  else delete settings.vertexLocation
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveBedrockCreds(
+  accessKeyId: string,
+  secretAccessKey: string,
+  sessionToken: string,
+  region: string
+): SettingsStatus {
+  const id = accessKeyId.trim()
+  const secret = secretAccessKey.trim()
+  const session = sessionToken.trim()
+  const settings = readSettings()
+  if (id || secret) {
+    if (id.length < 16 || secret.length < 16) {
+      throw new Error('Enter both the AWS access key id and the secret access key.')
+    }
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error('Encrypted credential storage is unavailable on this system.')
+    }
+    const payload = JSON.stringify({
+      accessKeyId: id,
+      secretAccessKey: secret,
+      ...(session ? { sessionToken: session } : {})
+    })
+    settings.bedrockCredsEnc = safeStorage.encryptString(payload).toString('base64')
+  }
+  const cleanRegion = region.trim()
+  if (cleanRegion && !/^[a-z0-9-]+$/i.test(cleanRegion)) {
+    throw new Error('AWS region must look like us-east-1.')
+  }
+  if (cleanRegion) settings.bedrockRegion = cleanRegion
+  else delete settings.bedrockRegion
   writeSettings(settings)
   return getSettingsStatus()
 }
@@ -556,6 +816,18 @@ export function saveModel(model: string, provider: Provider = resolveProvider())
   } else if (provider === 'gemini') {
     if (trimmed) settings.geminiModel = trimmed
     else delete settings.geminiModel
+  } else if (provider === 'openai') {
+    if (trimmed) settings.openAiModel = trimmed
+    else delete settings.openAiModel
+  } else if (provider === 'copilot') {
+    if (trimmed) settings.copilotModel = trimmed
+    else delete settings.copilotModel
+  } else if (provider === 'bedrock') {
+    if (trimmed) settings.bedrockModel = trimmed
+    else delete settings.bedrockModel
+  } else if (provider === 'vertex') {
+    if (trimmed) settings.vertexModel = trimmed
+    else delete settings.vertexModel
   } else {
     if (trimmed) settings.model = trimmed
     else delete settings.model

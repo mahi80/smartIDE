@@ -29,6 +29,8 @@ const MAX_RECORDINGS = 50
 const MAX_RECORDING_EVENTS = 5000
 const DEFAULT_URL = 'https://duckduckgo.com/'
 const BROWSER_BACKGROUND = '#0b0f15'
+const CHAT_LOAD_TIMEOUT_MS = 15_000
+const MAX_PAGE_TEXT_CHARS = 16_000
 
 interface TabEntry {
   state: BrowserTabState
@@ -500,6 +502,74 @@ export class BrowserController {
 
   private activeTab(): TabEntry | null {
     return this.activeTabId ? this.tabs.get(this.activeTabId) ?? null : null
+  }
+
+  async chatOpen(url: string): Promise<string> {
+    await this.ensureLoaded()
+    const decision = this.decide(url)
+    if (!decision.allowed || !decision.url) {
+      this.emitState()
+      throw new Error(decision.reason || `Blocked by browser navigation rules: ${url}`)
+    }
+    let tab = this.activeTab()
+    if (!tab) {
+      await this.newTab(decision.url)
+      tab = this.activeTab()
+    } else {
+      this.blocked = null
+      tab.state.url = decision.url
+      tab.state.loading = true
+      this.emitState()
+      await Promise.race([
+        tab.view.webContents.loadURL(decision.url).catch(() => undefined),
+        new Promise((resolveDelay) => setTimeout(resolveDelay, CHAT_LOAD_TIMEOUT_MS))
+      ])
+    }
+    if (!tab) throw new Error('The browser panel has no active tab.')
+    await this.waitForChatLoad(tab)
+    const wc = tab.view.webContents
+    const page = await this.readPageForChat(wc)
+    return `Opened ${wc.getURL() || decision.url} (${page.title || 'untitled'})\n\n${page.text}`
+  }
+
+  async chatRead(): Promise<string> {
+    const tab = this.activeTab()
+    if (!tab) throw new Error('No page is open in the browser panel. Use browser_open first.')
+    const wc = tab.view.webContents
+    const page = await this.readPageForChat(wc)
+    return `Page ${wc.getURL() || tab.state.url} (${page.title || 'untitled'})\n\n${page.text}`
+  }
+
+  private async waitForChatLoad(tab: TabEntry): Promise<void> {
+    const wc = tab.view.webContents
+    const deadline = Date.now() + CHAT_LOAD_TIMEOUT_MS
+    while (Date.now() < deadline) {
+      if (!wc.isLoading()) break
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 150))
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 250))
+  }
+
+  private async readPageForChat(
+    wc: Electron.WebContents
+  ): Promise<{ title: string; text: string }> {
+    try {
+      const result = (await wc.executeJavaScript(
+        `(() => {
+          const title = document.title || '';
+          const body = document.body ? document.body.innerText : '';
+          return { title, text: String(body || '').replace(/\\s+\\n/g, '\\n').trim().slice(0, ${MAX_PAGE_TEXT_CHARS}) };
+        })()`,
+        true
+      )) as { title?: unknown; text?: unknown } | null
+      const title = typeof result?.title === 'string' ? result.title : wc.getTitle() || ''
+      const text = typeof result?.text === 'string' ? result.text : ''
+      return { title, text: text || '(the page has no visible text)' }
+    } catch (error) {
+      throw new Error(
+        `Could not read the browser page: ${error instanceof Error ? error.message : String(error)}`
+      )
+    }
   }
 
   back(): void {

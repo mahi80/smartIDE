@@ -1,6 +1,14 @@
 import type { Provider } from './types.ts'
 
-export const OVERRIDE_PROVIDERS: Provider[] = ['anthropic', 'opencode', 'gemini']
+export const OVERRIDE_PROVIDERS: Provider[] = [
+  'anthropic',
+  'opencode',
+  'gemini',
+  'openai',
+  'copilot',
+  'bedrock',
+  'vertex'
+]
 
 export function isOverrideProvider(value: unknown): value is Provider {
   return typeof value === 'string' && (OVERRIDE_PROVIDERS as string[]).includes(value)

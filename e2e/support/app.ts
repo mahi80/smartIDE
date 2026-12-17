@@ -67,7 +67,7 @@ export async function launchSmartIde(fake: FakeAnthropic | null, options: Launch
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue
-    if (/^(ANTHROPIC_|OPENROUTER_|GROQ_|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|GL_TOKEN|SMARTIDE_(?!PYTHON$))/.test(key)) continue
+    if (/^(ANTHROPIC_|OPENROUTER_|GROQ_|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|GL_TOKEN|OPENAI_|OPENCODE_|GEMINI_|GOOGLE_|VERTEX_|AWS_|COPILOT_|SMARTIDE_(?!PYTHON$))/.test(key)) continue
     if (INHERITED_GIT_CONFIG.test(key)) continue
     env[key] = value
   }

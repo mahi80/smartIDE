@@ -41,7 +41,11 @@ const PROVIDER_LABEL: Record<Provider, string> = {
   opencode: 'OpenCode',
   gemini: 'Gemini',
   qoder: 'Qoder',
-  'claude-cli': 'Claude CLI'
+  'claude-cli': 'Claude CLI',
+  openai: 'OpenAI',
+  copilot: 'GitHub Copilot',
+  bedrock: 'Amazon Bedrock',
+  vertex: 'Google Vertex AI'
 }
 
 function formatWhen(at: number | null | undefined): string {

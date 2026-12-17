@@ -5,10 +5,29 @@ import {
   GEMINI_MODELS_URL,
   OPENCODE_MODELS_URL,
   geminiHeaders,
+  parseCopilotModels,
   parseGeminiModels,
-  parseOpenCodeModels
+  parseOpenAiModels,
+  parseOpenCodeModels,
+  parseVertexModels
 } from './openRouterCore'
-import { resolveApiKey, resolveGeminiKey, resolveOpenCodeKey } from './settings'
+import { listBedrockModels } from './bedrock'
+import {
+  copilotHeaders,
+  resolveCopilotAuth,
+  resolveVertexAuth,
+  vertexHeaders,
+  vertexModelsUrl
+} from './providerCompat'
+import {
+  resolveApiKey,
+  resolveBedrockCredentials,
+  resolveBedrockRegion,
+  resolveGeminiKey,
+  resolveOpenAiBaseUrl,
+  resolveOpenAiKey,
+  resolveOpenCodeKey
+} from './settings'
 
 export async function listAnthropicModels(): Promise<ModelOption[]> {
   const apiKey = resolveApiKey()
@@ -80,6 +99,96 @@ export async function listGeminiModels(): Promise<ModelOption[]> {
   const body = await response.json().catch(() => null)
   const models = parseGeminiModels(body)
   if (!models.length) throw new Error('Gemini returned no chat models.')
+  return models
+}
+
+export async function listOpenAiModels(): Promise<ModelOption[]> {
+  const key = resolveOpenAiKey()
+  if (!key) {
+    throw new Error('Add an OpenAI API key in Settings to load the OpenAI model list.')
+  }
+  const url = `${resolveOpenAiBaseUrl()}/models`
+  let response: Awaited<ReturnType<typeof net.fetch>>
+  try {
+    response = await net.fetch(url, {
+      headers: { Accept: 'application/json', Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(20_000)
+    })
+  } catch (error) {
+    throw new Error(
+      `Could not reach the OpenAI API to list models: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('The OpenAI API key was rejected. Update it in Settings.')
+    }
+    if (response.status === 429) throw new Error('OpenAI rate limited the model list (429). Try again shortly.')
+    throw new Error(`OpenAI returned ${response.status} for its model list.`)
+  }
+  const body = await response.json().catch(() => null)
+  const models = parseOpenAiModels(body)
+  if (!models.length) throw new Error('OpenAI returned no chat models.')
+  return models
+}
+
+export async function listCopilotModels(): Promise<ModelOption[]> {
+  const auth = await resolveCopilotAuth()
+  let response: Awaited<ReturnType<typeof net.fetch>>
+  try {
+    response = await net.fetch(`${auth.apiBase}/models`, {
+      headers: { ...copilotHeaders(auth.token), Accept: 'application/json' },
+      signal: AbortSignal.timeout(20_000)
+    })
+  } catch (error) {
+    throw new Error(
+      `Could not reach GitHub Copilot to list models: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('GitHub Copilot rejected the token while listing models.')
+    }
+    throw new Error(`GitHub Copilot returned ${response.status} for its model list.`)
+  }
+  const body = await response.json().catch(() => null)
+  const models = parseCopilotModels(body)
+  if (!models.length) throw new Error('GitHub Copilot returned no chat models.')
+  return models
+}
+
+export async function listVertexModels(): Promise<ModelOption[]> {
+  const auth = await resolveVertexAuth()
+  let response: Awaited<ReturnType<typeof net.fetch>>
+  try {
+    response = await net.fetch(vertexModelsUrl(auth.project, auth.location), {
+      headers: { ...vertexHeaders(auth.token), Accept: 'application/json' },
+      signal: AbortSignal.timeout(20_000)
+    })
+  } catch (error) {
+    throw new Error(
+      `Could not reach Vertex AI to list models: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403 || response.status === 404) {
+      throw new Error('Vertex AI rejected the credentials, project or location while listing models.')
+    }
+    throw new Error(`Vertex AI returned ${response.status} for its model list.`)
+  }
+  const body = await response.json().catch(() => null)
+  const models = parseVertexModels(body)
+  if (!models.length) throw new Error('Vertex AI returned no Gemini models for this project.')
+  return models
+}
+
+export async function listBedrockModelOptions(): Promise<ModelOption[]> {
+  const credentials = resolveBedrockCredentials()
+  if (!credentials) {
+    throw new Error('Save AWS access keys in Settings to load the Bedrock model list.')
+  }
+  const models = await listBedrockModels({ region: resolveBedrockRegion(), credentials })
+  if (!models.length) throw new Error('Bedrock returned no text models for this account.')
   return models
 }
 

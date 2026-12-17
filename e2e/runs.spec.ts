@@ -9,6 +9,15 @@ async function openRuns(smart: SmartIde) {
   return panel
 }
 
+/** The default team lead review reuses a run's worktree and blocks discard/merge until it finishes. */
+async function disableTeamLeadReview(smart: SmartIde) {
+  await smart.overlay.locator('.titlebar').getByRole('button', { name: 'Settings' }).click()
+  const toggle = smart.overlay.getByRole('group', { name: 'Team lead review' })
+  await toggle.getByRole('button', { name: 'Off' }).click()
+  await expect(toggle.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true')
+  await smart.overlay.getByRole('button', { name: 'Close settings' }).click()
+}
+
 /** The text of the first user message (the task the agent was given). */
 function firstUserText(body: any): string {
   const first = body.messages?.[0]
@@ -43,6 +52,7 @@ test.describe('background runs', () => {
   test('a run works in its own worktree and merges back into the branch', async ({ smart, fake }) => {
     const root = makeProject({ 'app.py': 'print("app")\n' }, { git: true })
     await openProject(smart, root)
+    await disableTeamLeadReview(smart)
     fake.enqueue(
       { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'feature.py', content: 'FEATURE = True\n' } }] },
       { blocks: [{ type: 'text', text: 'Added feature.py.' }] }
@@ -95,6 +105,7 @@ test.describe('background runs', () => {
   test('a finished run can be discarded, removing its worktree', async ({ smart, fake }) => {
     const root = makeProject({ 'app.py': '' }, { git: true })
     await openProject(smart, root)
+    await disableTeamLeadReview(smart)
     fake.enqueue(
       { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'junk.txt', content: 'junk' } }] },
       { blocks: [{ type: 'text', text: 'Done.' }] }

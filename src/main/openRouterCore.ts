@@ -524,3 +524,109 @@ export function openRouterCompletionResult(body: unknown): {
 export function openRouterCompletionText(body: unknown): string {
   return openRouterCompletionResult(body).text
 }
+
+const OPENAI_EXCLUDE =
+  /(embedding|tts|whisper|audio|dall-e|gpt-image|image|realtime|transcribe|moderation|sora|search|codex-mini|computer-use|babbage|davinci)/i
+
+export function parseOpenAiModels(body: unknown): ModelOption[] {
+  const data = (body as { data?: unknown })?.data
+  if (!Array.isArray(data)) return []
+  const seen = new Set<string>()
+  const models: ModelOption[] = []
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as { id?: unknown }
+    const id = typeof record.id === 'string' ? record.id.trim() : ''
+    if (!id || seen.has(id) || OPENAI_EXCLUDE.test(id)) continue
+    seen.add(id)
+    models.push({ id, displayName: id })
+  }
+  return models.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+export function parseCopilotModels(body: unknown): ModelOption[] {
+  const data = (body as { data?: unknown })?.data
+  if (!Array.isArray(data)) return []
+  const seen = new Set<string>()
+  const models: ModelOption[] = []
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as {
+      id?: unknown
+      name?: unknown
+      capabilities?: { type?: unknown; supports?: { tool_calls?: unknown } }
+      model_picker_enabled?: unknown
+    }
+    const id = typeof record.id === 'string' ? record.id.trim() : ''
+    if (!id || seen.has(id) || OPENAI_EXCLUDE.test(id)) continue
+    const type = record.capabilities?.type
+    if (typeof type === 'string' && type !== 'chat') continue
+    if (record.model_picker_enabled === false) continue
+    seen.add(id)
+    const name = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : id
+    models.push({ id, displayName: name })
+  }
+  return models.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+const VERTEX_EXCLUDE = /(embedding|imagen|veo|tts|image|live|audio|native|robotics|computer-use|aqa)/i
+
+export function parseVertexModels(body: unknown): ModelOption[] {
+  const models = (body as { models?: unknown })?.models
+  if (!Array.isArray(models)) return []
+  const seen = new Set<string>()
+  const options: ModelOption[] = []
+  for (const item of models) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as {
+      name?: unknown
+      displayName?: unknown
+      supportedActions?: unknown
+      versionId?: unknown
+    }
+    const rawName = typeof record.name === 'string' ? record.name.trim() : ''
+    if (!rawName) continue
+    const shortId = rawName.split('/').pop() ?? rawName
+    if (!shortId || seen.has(shortId) || VERTEX_EXCLUDE.test(shortId)) continue
+    const actions = Array.isArray(record.supportedActions)
+      ? record.supportedActions.filter((action): action is string => typeof action === 'string')
+      : []
+    if (actions.length && !actions.some((action) => /generateContent|generate_content|predict/i.test(action))) {
+      continue
+    }
+    seen.add(shortId)
+    const id = `google/${shortId}`
+    const base =
+      typeof record.displayName === 'string' && record.displayName.trim()
+        ? record.displayName.trim()
+        : shortId
+    options.push({ id, displayName: base })
+  }
+  return options.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+export function parseBedrockModels(body: unknown): ModelOption[] {
+  const summaries = (body as { modelSummaries?: unknown })?.modelSummaries
+  if (!Array.isArray(summaries)) return []
+  const seen = new Set<string>()
+  const models: ModelOption[] = []
+  for (const item of summaries) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as {
+      modelId?: unknown
+      modelName?: unknown
+      outputModalities?: unknown
+      responseStreamingSupported?: unknown
+    }
+    const id = typeof record.modelId === 'string' ? record.modelId.trim() : ''
+    if (!id || seen.has(id) || OPENAI_EXCLUDE.test(id)) continue
+    const modalities = Array.isArray(record.outputModalities)
+      ? record.outputModalities.filter((entry): entry is string => typeof entry === 'string')
+      : []
+    if (modalities.length && !modalities.includes('TEXT')) continue
+    seen.add(id)
+    const name = typeof record.modelName === 'string' && record.modelName.trim() ? record.modelName.trim() : id
+    models.push({ id, displayName: name === id ? id : `${name} · ${id}` })
+  }
+  return models.sort((a, b) => a.displayName.localeCompare(b.displayName))
+}

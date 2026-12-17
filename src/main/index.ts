@@ -61,6 +61,12 @@ import { buildCodeGraphView } from './codeGraph'
 import { normalizeChatAttachments } from '../shared/chatAttachments'
 import { checkExternalUrl } from '../shared/urlPolicy'
 import { BrowserController } from './browser'
+import { describeSchedule } from '../shared/automationCore'
+import { parseScheduleArgs, parseSlashCommand, SLASH_COMMANDS } from '../shared/slashCore'
+import { compatComplete, isCompatProvider, resolveCompatTarget } from './providerCompat'
+import { bedrockText, resolveBedrockConfig } from './bedrock'
+import { loadHooks, saveHooksJson } from './hooks'
+import { runHarnessEval } from './harnessEval'
 import {
   deleteConversation,
   forkConversation,
@@ -94,13 +100,14 @@ import {
 } from './git'
 import { logError, logLine, logsDir } from './log'
 import {
-  GEMINI_CHAT_URL,
-  OPENCODE_CHAT_URL,
-  geminiHeaders,
-  openCodeHeaders,
-  openRouterCompletionText
-} from './openRouterCore'
-import { listAnthropicModels, listGeminiModels, listOpenCodeModels } from './models'
+  listAnthropicModels,
+  listBedrockModelOptions,
+  listCopilotModels,
+  listGeminiModels,
+  listOpenAiModels,
+  listOpenCodeModels,
+  listVertexModels
+} from './models'
 import { listClaudeCliModels } from './claudeCli'
 import { PhoneBridge } from './phone/bridge'
 import {
@@ -117,13 +124,15 @@ import { PythonKernel } from './python'
 import { listQoderModels } from './qoder'
 import {
   getSettingsStatus,
+  isProvider,
   listMcpServers,
   resolveApiKey,
+  resolveBedrockModel,
   resolveClaudeCliModel,
-  resolveGeminiKey,
+  resolveCopilotModel,
   resolveGeminiModel,
   resolveModel,
-  resolveOpenCodeKey,
+  resolveOpenAiModel,
   resolveOpenCodeModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
@@ -135,7 +144,11 @@ import {
   resolveRuntime,
   resolveTeamLeadReview,
   resolveUrlAllowlist,
+  resolveVertexModel,
   saveApiKey,
+  saveBedrockCreds,
+  saveOpenAiKey,
+  saveVertexCreds,
   saveGeminiKey,
   saveGithubToken,
   saveGitlabToken,
@@ -279,6 +292,18 @@ if (!gotLock) {
           return { text: 'The trial has ended. Enter a licence key to control agents.', isError: true }
         }
         return controlAgents(runManager, planManager, request)
+      },
+      {
+        open: async (url) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatOpen(url)
+        },
+        read: async () => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatRead()
+        },
+        snapshot: () =>
+          browserController ? JSON.stringify(browserController.snapshot()) : '{"tabs":[]}'
       }
     )
     appVerifier = new AppVerifier()
@@ -851,12 +876,62 @@ function registerIpc(): void {
       collabGuest.sendChat(String(text ?? ''), normalized)
       return
     }
+    let textValue = String(text ?? '')
+    let effectiveContext = normalized
+    const slash = parseSlashCommand(textValue)
+    if (slash) {
+      if (slash.name === 'schedule') {
+        const parsed = parseScheduleArgs(slash.args)
+        if (!parsed.ok || !parsed.schedule || !parsed.prompt) {
+          sendIde(IPC.chatError, parsed.error ?? 'Could not schedule that task.')
+          return
+        }
+        const root = normalized.roots[0]
+        if (!root) {
+          sendIde(IPC.chatError, 'Open a project folder before scheduling a task.')
+          return
+        }
+        if (!automationManager) {
+          sendIde(IPC.chatError, 'Automations are not ready yet.')
+          return
+        }
+        try {
+          await automationManager.save({
+            name: parsed.title ?? 'Scheduled task',
+            prompt: parsed.prompt,
+            root,
+            schedule: parsed.schedule,
+            enabled: true
+          })
+          sendIde(
+            IPC.chatDelta,
+            `Scheduled "${parsed.title}" ${describeSchedule(
+              parsed.schedule as Parameters<typeof describeSchedule>[0]
+            )}. Manage it in Hub > Automations.`
+          )
+          sendIde(IPC.chatDone, { aborted: false })
+        } catch (error) {
+          sendIde(IPC.chatError, error instanceof Error ? error.message : String(error))
+        }
+        return
+      }
+      if (!slash.args.trim()) {
+        const info = SLASH_COMMANDS.find((command) => command.name === slash.name)
+        sendIde(IPC.chatError, `Usage: ${info?.usage ?? `/${slash.name} <task>`}`)
+        return
+      }
+      textValue = slash.args
+      if (slash.name === 'goal') effectiveContext = { ...normalized, goal: true }
+      else if (slash.name === 'grill-me') effectiveContext = { ...normalized, grill: true }
+      else if (slash.name === 'browser') effectiveContext = { ...normalized, browser: true }
+      else if (slash.name === 'btw') effectiveContext = { ...normalized, btw: true }
+    }
     const plans = planManager ? await planManager.list().catch(() => []) : []
     const runs = runManager ? runManager.list() : []
     const memory = buildRunMemory(plans, runs)
     void chat?.sendMessage(
-      String(text ?? ''),
-      memory ? { ...normalized, memory } : normalized
+      textValue,
+      memory ? { ...effectiveContext, memory } : effectiveContext
     )
   })
 
@@ -1731,43 +1806,34 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.aiComplete, async (_event, prefix: unknown): Promise<string> => {
     const provider = resolveProvider()
-    if (provider !== 'anthropic' && provider !== 'opencode' && provider !== 'gemini') return ''
-    const apiKey =
-      provider === 'anthropic'
-        ? resolveApiKey()
-        : provider === 'opencode'
-          ? resolveOpenCodeKey()
-          : resolveGeminiKey()
-    if (!apiKey) return ''
     const code = String(prefix ?? '').slice(-6000)
     if (!code.trim()) return ''
     try {
-      if (provider === 'opencode' || provider === 'gemini') {
-        const endpoint = provider === 'opencode' ? OPENCODE_CHAT_URL : GEMINI_CHAT_URL
-        const headers = provider === 'opencode' ? openCodeHeaders(apiKey) : geminiHeaders(apiKey)
-        const model = provider === 'opencode' ? resolveOpenCodeModel() : resolveGeminiModel()
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            model,
-            max_tokens: 90,
-            messages: [
-              { role: 'system', content: AI_COMPLETE_PROMPT },
-              { role: 'user', content: `Code before the cursor:\n\n${code}` }
-            ]
-          }),
+      if (isCompatProvider(provider)) {
+        const target = await resolveCompatTarget(provider)
+        const result = await compatComplete(target, {
+          system: AI_COMPLETE_PROMPT,
+          prompt: `Code before the cursor:\n\n${code}`,
+          maxTokens: 90,
           signal: AbortSignal.timeout(20_000)
         })
-        if (!response.ok) return ''
-        const body = await response.json().catch(() => null)
-        if (!body) return ''
-        try {
-          return cleanCompletion(openRouterCompletionText(body))
-        } catch {
-          return ''
-        }
+        return cleanCompletion(result.text)
       }
+      if (provider === 'bedrock') {
+        const config = resolveBedrockConfig()
+        if (!config) return ''
+        const result = await bedrockText({
+          config,
+          system: AI_COMPLETE_PROMPT,
+          prompt: `Code before the cursor:\n\n${code}`,
+          maxTokens: 90,
+          signal: AbortSignal.timeout(20_000)
+        })
+        return cleanCompletion(result.text)
+      }
+      if (provider !== 'anthropic') return ''
+      const apiKey = resolveApiKey()
+      if (!apiKey) return ''
       const client = new Anthropic({ apiKey })
       const response = await client.messages.create({
         model: resolveModel(),
@@ -1858,7 +1924,15 @@ function registerIpc(): void {
             ? resolveOpenCodeModel()
             : provider === 'gemini'
               ? resolveGeminiModel()
-              : resolveClaudeCliModel()
+              : provider === 'openai'
+                ? resolveOpenAiModel()
+                : provider === 'copilot'
+                  ? resolveCopilotModel()
+                  : provider === 'bedrock'
+                    ? resolveBedrockModel()
+                    : provider === 'vertex'
+                      ? resolveVertexModel()
+                      : resolveClaudeCliModel()
     const prep = await readPrepDoc().catch(() => ({ path: '', text: '' }))
     const design = await readDesignDoc().catch(() => ({ path: '', text: '' }))
     const plans = planManager ? await planManager.list() : []
@@ -2258,13 +2332,7 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveProvider,
     (_event, requestedProvider: unknown): SaveResult => {
-      if (
-        requestedProvider !== 'anthropic' &&
-        requestedProvider !== 'qoder' &&
-        requestedProvider !== 'claude-cli' &&
-        requestedProvider !== 'opencode' &&
-        requestedProvider !== 'gemini'
-      ) {
+      if (!isProvider(requestedProvider)) {
         return { ok: false, status: getSettingsStatus(), error: 'Unknown provider.' }
       }
       try {
@@ -2282,16 +2350,7 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveModel,
     (_event, modelName: string, requestedProvider: unknown): SaveResult => {
-      const provider: Provider =
-        requestedProvider === 'qoder'
-          ? 'qoder'
-          : requestedProvider === 'claude-cli'
-            ? 'claude-cli'
-            : requestedProvider === 'opencode'
-              ? 'opencode'
-              : requestedProvider === 'gemini'
-                ? 'gemini'
-                : 'anthropic'
+      const provider: Provider = isProvider(requestedProvider) ? requestedProvider : 'anthropic'
       try {
         return { ok: true, status: saveModel(String(modelName ?? ''), provider) }
       } catch (error) {
@@ -2307,16 +2366,7 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsListModels,
     async (_event, requestedProvider: unknown, refresh: unknown): Promise<ModelListResult> => {
-      const provider: Provider =
-        requestedProvider === 'qoder'
-          ? 'qoder'
-          : requestedProvider === 'claude-cli'
-            ? 'claude-cli'
-            : requestedProvider === 'opencode'
-              ? 'opencode'
-              : requestedProvider === 'gemini'
-                ? 'gemini'
-                : 'anthropic'
+      const provider: Provider = isProvider(requestedProvider) ? requestedProvider : 'anthropic'
       const status = getSettingsStatus()
       const current =
         provider === 'qoder'
@@ -2327,7 +2377,15 @@ function registerIpc(): void {
               ? status.openCodeModel
               : provider === 'gemini'
                 ? status.geminiModel
-                : status.model
+                : provider === 'openai'
+                  ? status.openAiModel
+                  : provider === 'copilot'
+                    ? status.copilotModel
+                    : provider === 'bedrock'
+                      ? status.bedrockModel
+                      : provider === 'vertex'
+                        ? status.vertexModel
+                        : status.model
       try {
         const models =
           provider === 'qoder'
@@ -2338,7 +2396,15 @@ function registerIpc(): void {
                 ? await listOpenCodeModels()
                 : provider === 'gemini'
                   ? await listGeminiModels()
-                  : await listAnthropicModels()
+                  : provider === 'openai'
+                    ? await listOpenAiModels()
+                    : provider === 'copilot'
+                      ? await listCopilotModels()
+                      : provider === 'bedrock'
+                        ? await listBedrockModelOptions()
+                        : provider === 'vertex'
+                          ? await listVertexModels()
+                          : await listAnthropicModels()
         const options = models.some((model) => model.id === current)
           ? models
           : [{ id: current, displayName: `${current} (current)` }, ...models]
@@ -2428,6 +2494,76 @@ function registerIpc(): void {
       }
     }
   )
+
+  ipcMain.handle(
+    IPC.settingsSaveOpenAiKey,
+    (_event, key: unknown): SaveResult => {
+      try {
+        return { ok: true, status: saveOpenAiKey(String(key ?? '')) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveVertexCreds,
+    (_event, json: unknown, project: unknown, location: unknown): SaveResult => {
+      try {
+        return {
+          ok: true,
+          status: saveVertexCreds(String(json ?? ''), String(project ?? ''), String(location ?? ''))
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveBedrockCreds,
+    (
+      _event,
+      accessKeyId: unknown,
+      secretAccessKey: unknown,
+      sessionToken: unknown,
+      region: unknown
+    ): SaveResult => {
+      try {
+        return {
+          ok: true,
+          status: saveBedrockCreds(
+            String(accessKeyId ?? ''),
+            String(secretAccessKey ?? ''),
+            String(sessionToken ?? ''),
+            String(region ?? '')
+          )
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(IPC.hooksLoad, () => loadHooks())
+
+  ipcMain.handle(IPC.hooksSave, (_event, raw: unknown) => saveHooksJson(String(raw ?? '')))
+
+  ipcMain.handle(IPC.harnessRun, (_event, options: unknown) =>
+    runHarnessEval((options ?? {}) as Parameters<typeof runHarnessEval>[0])
+  )
 }
 
 function dialogParent(): BrowserWindow | null {
@@ -2457,7 +2593,11 @@ function normalizeChatContext(value: unknown): ChatContext | null {
     dirty: raw.dirty === true,
     snapshot,
     mode: isMode(raw.mode) ? raw.mode : undefined,
-    attachments: normalizeChatAttachments(raw.attachments)
+    attachments: normalizeChatAttachments(raw.attachments),
+    btw: raw.btw === true ? true : undefined,
+    goal: raw.goal === true ? true : undefined,
+    grill: raw.grill === true ? true : undefined,
+    browser: raw.browser === true ? true : undefined
   }
 }
 

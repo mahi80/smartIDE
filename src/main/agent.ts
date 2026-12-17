@@ -20,26 +20,23 @@ import { getDesignBrief, getPrepContext } from './prep'
 import { startQoderRun, type QoderRun } from './qoder'
 import {
   resolveApiKey,
+  resolveBedrockModel,
   resolveClaudeCliModel,
   resolveClaudeMcpServers,
-  resolveGeminiKey,
-  resolveGeminiModel,
   resolveModel,
-  resolveOpenCodeKey,
-  resolveOpenCodeModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveProvider,
   resolveQoderModel
 } from './settings'
+import { OPENROUTER_URL, compatHttpError } from './openRouterCore'
+import { bedrockText, resolveBedrockConfig } from './bedrock'
 import {
-  GEMINI_CHAT_URL,
-  OPENCODE_CHAT_URL,
-  OPENROUTER_URL,
-  compatHttpError,
-  geminiHeaders,
-  openCodeHeaders
-} from './openRouterCore'
+  isCompatProvider,
+  resolveCompatTarget,
+  type CompatProvider,
+  type CompatTarget
+} from './providerCompat'
 import { getTranscriptContext } from './transcript'
 
 type StreamRequest = Parameters<Anthropic['messages']['stream']>[0]
@@ -51,6 +48,8 @@ const OPENCODE_NO_KEY =
   'SmartIDE is set to the OpenCode backend, but no OpenCode API key is saved. Add one in Settings.'
 const GEMINI_NO_KEY =
   'SmartIDE is set to Gemini, but no Gemini API key is saved. Add one in Settings.'
+const BEDROCK_NO_KEY =
+  'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
 
 interface OpenRouterChunk {
   error?: { message?: string }
@@ -128,11 +127,7 @@ export class AgentRunner {
     try {
       const provider = resolveProvider()
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
-      const openCodeKey = provider === 'opencode' ? resolveOpenCodeKey() : null
-      const geminiKey = provider === 'gemini' ? resolveGeminiKey() : null
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
-      if (provider === 'opencode' && !openCodeKey) throw new Error(OPENCODE_NO_KEY)
-      if (provider === 'gemini' && !geminiKey) throw new Error(GEMINI_NO_KEY)
 
       this.send(IPC.captureState, 'capturing')
       let data: string
@@ -152,9 +147,10 @@ export class AgentRunner {
         await this.qoderTurn(prompt, data, false)
       } else if (provider === 'claude-cli') {
         await this.claudeTurn(prompt, data, false)
-      } else if (provider === 'opencode' || provider === 'gemini') {
-        if (provider === 'opencode') await this.openCodeTurn(openCodeKey!, content, false)
-        else await this.geminiTurn(geminiKey!, content, false)
+      } else if (isCompatProvider(provider)) {
+        await this.compatTurn(provider, content, false)
+      } else if (provider === 'bedrock') {
+        await this.bedrockTurn(content, false)
       } else {
         await this.streamTurn(apiKey, content, false)
       }
@@ -179,11 +175,7 @@ export class AgentRunner {
 
       const provider = resolveProvider()
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
-      const openCodeKey = provider === 'opencode' ? resolveOpenCodeKey() : null
-      const geminiKey = provider === 'gemini' ? resolveGeminiKey() : null
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
-      if (provider === 'opencode' && !openCodeKey) throw new Error(OPENCODE_NO_KEY)
-      if (provider === 'gemini' && !geminiKey) throw new Error(GEMINI_NO_KEY)
 
       const request = trimmed || 'Explain the highlighted selection.'
       this.send(IPC.agentStarted, { kind: 'text', mode, text: request })
@@ -195,9 +187,10 @@ export class AgentRunner {
         await this.qoderTurn(prompt)
       } else if (provider === 'claude-cli') {
         await this.claudeTurn(prompt)
-      } else if (provider === 'opencode' || provider === 'gemini') {
-        if (provider === 'opencode') await this.openCodeTurn(openCodeKey!, [{ type: 'text', text: prompt }])
-        else await this.geminiTurn(geminiKey!, [{ type: 'text', text: prompt }])
+      } else if (isCompatProvider(provider)) {
+        await this.compatTurn(provider, [{ type: 'text', text: prompt }])
+      } else if (provider === 'bedrock') {
+        await this.bedrockTurn([{ type: 'text', text: prompt }])
       } else {
         await this.streamTurn(apiKey!, [{ type: 'text', text: prompt }])
       }
@@ -216,11 +209,7 @@ export class AgentRunner {
 
       const provider = resolveProvider()
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
-      const openCodeKey = provider === 'opencode' ? resolveOpenCodeKey() : null
-      const geminiKey = provider === 'gemini' ? resolveGeminiKey() : null
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
-      if (provider === 'opencode' && !openCodeKey) throw new Error(OPENCODE_NO_KEY)
-      if (provider === 'gemini' && !geminiKey) throw new Error(GEMINI_NO_KEY)
 
       this.send(IPC.captureState, 'capturing')
       let data: string | null = null
@@ -256,9 +245,12 @@ export class AgentRunner {
             { type: 'text', text: prompt }
           ]
         : [{ type: 'text', text: prompt }]
-      if (provider === 'opencode' || provider === 'gemini') {
-        if (provider === 'opencode') await this.openCodeTurn(openCodeKey!, content)
-        else await this.geminiTurn(geminiKey!, content)
+      if (isCompatProvider(provider)) {
+        await this.compatTurn(provider, content)
+        return
+      }
+      if (provider === 'bedrock') {
+        await this.bedrockTurn(content)
         return
       }
       await this.streamTurn(apiKey, content)
@@ -325,11 +317,7 @@ export class AgentRunner {
   private async evaluateOne(question: string): Promise<EvalAnswerTiming> {
     const provider = resolveProvider()
     const apiKey = provider === 'anthropic' ? resolveApiKey() : null
-    const openCodeKey = provider === 'opencode' ? resolveOpenCodeKey() : null
-    const geminiKey = provider === 'gemini' ? resolveGeminiKey() : null
     if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
-    if (provider === 'opencode' && !openCodeKey) throw new Error(OPENCODE_NO_KEY)
-    if (provider === 'gemini' && !geminiKey) throw new Error(GEMINI_NO_KEY)
 
     const prompt = buildAnswerPrompt({ mode: 'explain', question })
     const context = await this.answerContext(true)
@@ -365,21 +353,41 @@ export class AgentRunner {
       if (!text.trim() && !this.evalCancelRequested) {
         throw new Error('Claude Code returned an empty response.')
       }
-    } else if (provider === 'opencode' || provider === 'gemini') {
+    } else if (isCompatProvider(provider)) {
       const system = context ? `${SYSTEM_PROMPT}\n\n${context}` : SYSTEM_PROMPT
       const controller = new AbortController()
       this.evalAbort = controller
       try {
+        const target = await resolveCompatTarget(provider)
         const messages: OpenRouterMessage[] = [
           { role: 'system', content: system },
           { role: 'user', content: prompt }
         ]
-        const text =
-          provider === 'opencode'
-            ? await readOpenCodeStream(openCodeKey!, messages, controller.signal, emit)
-            : await readGeminiStream(geminiKey!, messages, controller.signal, emit)
+        const text = await readTargetStream(target, messages, controller.signal, emit)
         if (!text.trim() && !this.evalCancelRequested) {
-          throw new Error(`${provider === 'opencode' ? 'OpenCode' : 'Gemini'} returned an empty response.`)
+          throw new Error(`${target.label} returned an empty response.`)
+        }
+      } finally {
+        this.evalAbort = null
+      }
+    } else if (provider === 'bedrock') {
+      const system = context ? `${SYSTEM_PROMPT}\n\n${context}` : SYSTEM_PROMPT
+      const config = resolveBedrockConfig()
+      if (!config) throw new Error(BEDROCK_NO_KEY)
+      const controller = new AbortController()
+      this.evalAbort = controller
+      try {
+        const result = await bedrockText({
+          config,
+          model: resolveBedrockModel(),
+          system,
+          prompt,
+          maxTokens: 4096,
+          signal: controller.signal
+        })
+        if (result.text) emit(result.text)
+        if (!result.text.trim() && !this.evalCancelRequested) {
+          throw new Error('Amazon Bedrock returned an empty response.')
         }
       } finally {
         this.evalAbort = null
@@ -622,14 +630,15 @@ export class AgentRunner {
     })
   }
 
-  private async openCodeTurn(
-    key: string,
+  private async compatTurn(
+    provider: CompatProvider,
     content: MessageParam['content'],
     includePrep = true
   ): Promise<void> {
     this.history = stripImages(this.history)
     this.history.push({ role: 'user', content })
     try {
+      const target = await resolveCompatTarget(provider)
       const prep = await this.answerContext(includePrep)
       const controller = new AbortController()
       this.activeAbort = controller
@@ -637,11 +646,11 @@ export class AgentRunner {
         { role: 'system', content: prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT },
         ...toOpenRouterMessages(this.history)
       ]
-      const text = await readOpenCodeStream(key, messages, controller.signal, (delta) => {
+      const text = await readTargetStream(target, messages, controller.signal, (delta) => {
         this.send(IPC.agentDelta, delta)
       })
       if (!text.trim() && !this.cancelRequested) {
-        throw new Error('OpenCode returned an empty response.')
+        throw new Error(`${target.label} returned an empty response.`)
       }
       this.maybeEmitHighlight(text)
       this.history.push({ role: 'assistant', content: text || '(empty response)' })
@@ -661,29 +670,35 @@ export class AgentRunner {
     }
   }
 
-  private async geminiTurn(
-    key: string,
+  private async bedrockTurn(
     content: MessageParam['content'],
     includePrep = true
   ): Promise<void> {
     this.history = stripImages(this.history)
     this.history.push({ role: 'user', content })
     try {
+      const config = resolveBedrockConfig()
+      if (!config) throw new Error(BEDROCK_NO_KEY)
       const prep = await this.answerContext(includePrep)
       const controller = new AbortController()
       this.activeAbort = controller
-      const messages: OpenRouterMessage[] = [
-        { role: 'system', content: prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT },
-        ...toOpenRouterMessages(this.history)
-      ]
-      const text = await readGeminiStream(key, messages, controller.signal, (delta) => {
-        this.send(IPC.agentDelta, delta)
+      const transcript = this.history
+        .map((message) => `${message.role === 'assistant' ? 'Assistant' : 'User'}: ${contentToText(message.content)}`)
+        .join('\n\n')
+      const result = await bedrockText({
+        config,
+        model: resolveBedrockModel(),
+        system: prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT,
+        prompt: transcript,
+        maxTokens: 4096,
+        signal: controller.signal
       })
-      if (!text.trim() && !this.cancelRequested) {
-        throw new Error('Gemini returned an empty response.')
+      if (result.text) this.send(IPC.agentDelta, result.text)
+      if (!result.text.trim() && !this.cancelRequested) {
+        throw new Error('Amazon Bedrock returned an empty response.')
       }
-      this.maybeEmitHighlight(text)
-      this.history.push({ role: 'assistant', content: text || '(empty response)' })
+      this.maybeEmitHighlight(result.text)
+      this.history.push({ role: 'assistant', content: result.text || '(empty response)' })
       this.trimHistory()
       this.send(IPC.agentFinal, { aborted: this.cancelRequested })
     } catch (error) {
@@ -779,19 +794,21 @@ async function readOpenRouterStream(
   )
 }
 
-async function readOpenCodeStream(
-  key: string,
+async function readTargetStream(
+  target: CompatTarget,
   messages: OpenRouterMessage[],
   signal: AbortSignal,
   emit: (delta: string) => void
 ): Promise<string> {
   return readCompatStream(
     {
-      url: OPENCODE_CHAT_URL,
-      headers: openCodeHeaders(key),
-      model: resolveOpenCodeModel(),
-      label: 'OpenCode',
-      host: 'opencode.ai'
+      url: target.endpoint,
+      headers: target.headers,
+      model: target.model,
+      label: target.label,
+      host: target.host,
+      maxTokensField: target.maxTokensField,
+      includeUsage: target.includeUsage
     },
     messages,
     signal,
@@ -799,24 +816,16 @@ async function readOpenCodeStream(
   )
 }
 
-async function readGeminiStream(
-  key: string,
-  messages: OpenRouterMessage[],
-  signal: AbortSignal,
-  emit: (delta: string) => void
-): Promise<string> {
-  return readCompatStream(
-    {
-      url: GEMINI_CHAT_URL,
-      headers: geminiHeaders(key),
-      model: resolveGeminiModel(),
-      label: 'Gemini',
-      host: 'generativelanguage.googleapis.com'
-    },
-    messages,
-    signal,
-    emit
-  )
+function contentToText(content: MessageParam['content']): string {
+  if (typeof content === 'string') return content
+  return content
+    .map((block) => {
+      if (block.type === 'text') return block.text
+      if (block.type === 'image') return '[screenshot omitted]'
+      return ''
+    })
+    .filter(Boolean)
+    .join('\n')
 }
 
 async function readCompatStream(
@@ -826,6 +835,8 @@ async function readCompatStream(
     model: string
     label: string
     host: string
+    maxTokensField?: 'max_tokens' | 'max_completion_tokens'
+    includeUsage?: boolean
   },
   messages: OpenRouterMessage[],
   signal: AbortSignal,
@@ -838,8 +849,9 @@ async function readCompatStream(
       headers: target.headers,
       body: JSON.stringify({
         model: target.model,
-        max_tokens: 4096,
+        [target.maxTokensField ?? 'max_tokens']: 4096,
         stream: true,
+        ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
         messages
       }),
       signal
@@ -909,7 +921,13 @@ function friendlyError(error: unknown): string {
   logError('agent', error)
   if (!(error instanceof Error)) return String(error)
   if (error.message === NO_KEY) return NO_KEY
-  if (error.message === OPENCODE_NO_KEY || error.message === GEMINI_NO_KEY) return error.message
+  if (
+    error.message === OPENCODE_NO_KEY ||
+    error.message === GEMINI_NO_KEY ||
+    error.message === BEDROCK_NO_KEY
+  ) {
+    return error.message
+  }
   if (/API key not valid|API_KEY_INVALID/i.test(error.message)) {
     return 'The Gemini API key was rejected. Update it in Settings.'
   }

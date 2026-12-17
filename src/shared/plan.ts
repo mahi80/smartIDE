@@ -1,5 +1,5 @@
 import type { PlanContract, PlanStatus, PlanStepInfo, Provider } from './types.ts'
-import { parseModelSpec } from './modelSpec.ts'
+import { isOverrideProvider, parseModelSpec } from './modelSpec.ts'
 
 export const MAX_PLAN_AGENTS = 10
 export const MAX_PLAN_CONTRACTS = 6
@@ -255,10 +255,9 @@ export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
     labels.add(label)
     const modelSpec = parseModelSpec(typeof step.model === 'string' ? step.model : null)
     const rawProvider = typeof step.provider === 'string' ? step.provider.trim().toLowerCase() : ''
-    const provider: Provider | null =
-      rawProvider === 'anthropic' || rawProvider === 'opencode' || rawProvider === 'gemini'
-        ? rawProvider
-        : modelSpec.provider
+    const provider: Provider | null = isOverrideProvider(rawProvider)
+      ? rawProvider
+      : modelSpec.provider
     steps.push({
       id,
       label,

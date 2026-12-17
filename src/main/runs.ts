@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
 import { app } from 'electron'
 import { IPC } from '../shared/ipc'
+import { isOverrideProvider } from '../shared/modelSpec'
 import type {
   ChatApprovalRequest,
   ChatContext,
@@ -210,10 +211,7 @@ export class RunManager {
         typeof request?.maxIterations === 'number' && Number.isFinite(request.maxIterations)
           ? Math.floor(request.maxIterations)
           : null,
-      provider:
-        request?.provider === 'anthropic' || request?.provider === 'opencode' || request?.provider === 'gemini'
-          ? request.provider
-          : null,
+      provider: isOverrideProvider(request?.provider) ? request.provider : null,
       model: typeof request?.model === 'string' && request.model.trim() ? request.model.trim().slice(0, 120) : null,
       subagent:
         typeof request?.subagent === 'string' && request.subagent.trim() ? request.subagent.trim().slice(0, 60) : null,

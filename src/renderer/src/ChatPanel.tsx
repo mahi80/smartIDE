@@ -1385,7 +1385,7 @@ export function ChatPanel({
             <span className="chat-hint">
               {guest
                 ? 'Enter sends · Shift+Enter newline · edits apply on the host'
-                : '/btw for a side question · drag in links · Enter sends'}
+                : '/goal /grill-me /schedule /browser /btw · drag in links · Enter sends'}
             </span>
           </div>
           {busy ? (

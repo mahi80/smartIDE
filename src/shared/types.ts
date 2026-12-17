@@ -12,7 +12,16 @@ export type { SubagentDef, WorkflowDef, WorkflowRunState, WorkflowRunStep, Workf
 
 export type Mode = 'plan' | 'solve' | 'explain'
 
-export type Provider = 'anthropic' | 'qoder' | 'claude-cli' | 'opencode' | 'gemini'
+export type Provider =
+  | 'anthropic'
+  | 'qoder'
+  | 'claude-cli'
+  | 'opencode'
+  | 'gemini'
+  | 'openai'
+  | 'copilot'
+  | 'bedrock'
+  | 'vertex'
 
 export type RuntimeKind = 'host' | 'wsl'
 
@@ -38,6 +47,23 @@ export interface ModelListResult {
   error?: string
 }
 
+export type HookEvent = 'preToolUse' | 'postToolUse'
+
+export interface HookDef {
+  id: string
+  event: HookEvent
+  matcher: string
+  command: string
+  timeoutMs: number
+  enabled: boolean
+}
+
+export interface HooksSaveResult {
+  ok: boolean
+  hooks: HookDef[]
+  error?: string
+}
+
 export interface SettingsStatus {
   hasKey: boolean
   keySource: 'env' | 'stored' | 'none'
@@ -50,6 +76,16 @@ export interface SettingsStatus {
   openCodeModel: string
   geminiKeySource: 'env' | 'stored' | 'none'
   geminiModel: string
+  openAiKeySource: 'env' | 'stored' | 'none'
+  openAiModel: string
+  copilotModel: string
+  bedrockCredsSource: 'env' | 'stored' | 'none'
+  bedrockRegion: string
+  bedrockModel: string
+  vertexCredsSource: 'env' | 'stored' | 'none'
+  vertexProject: string
+  vertexLocation: string
+  vertexModel: string
   groqKeySource: 'env' | 'stored' | 'none'
   openRouterKeySource: 'env' | 'stored' | 'none'
   githubTokenSource: 'env' | 'stored' | 'none'
@@ -381,6 +417,9 @@ export interface ChatContext {
   memory?: string
   attachments?: ChatAttachment[]
   btw?: boolean
+  goal?: boolean
+  grill?: boolean
+  browser?: boolean
 }
 
 export interface ConversationMeta {
@@ -1185,6 +1224,23 @@ export interface SmartIdeApi {
     saveRuntime(runtime: RuntimeKind, distro: string): Promise<SaveResult>
     saveTeamLead(enabled: boolean): Promise<SaveResult>
     listModels(provider: Provider, refresh?: boolean): Promise<ModelListResult>
+    saveOpenAiKey(key: string): Promise<SaveResult>
+    saveVertexCreds(serviceAccountJson: string, project: string, location: string): Promise<SaveResult>
+    saveBedrockCreds(
+      accessKeyId: string,
+      secretAccessKey: string,
+      sessionToken: string,
+      region: string
+    ): Promise<SaveResult>
+    loadHooks(): Promise<HookDef[]>
+    saveHooks(json: string): Promise<HooksSaveResult>
+  }
+  harness: {
+    run(options?: {
+      provider?: Provider
+      model?: string | null
+      tasks?: import('./harnessEvalCore').HarnessTaskInput[]
+    }): Promise<import('./harnessEvalCore').HarnessSummary>
   }
   transcript: {
     load(): Promise<TranscriptState>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { formatHarnessSummary, type HarnessSummary } from '../../shared/harnessEvalCore'
 import type { ReactElement } from 'react'
 import type {
   CollabState,
@@ -87,7 +88,61 @@ const PROVIDER_HINTS: Record<Provider, string> = {
   opencode:
     'Runs through OpenCode (opencode.ai) with an OpenAI-compatible API key. 130+ models are listed with the free ones first; chat, planner, design docs, runs and tests all use the selected model.',
   gemini:
-    'Runs through the Gemini API with your own Google AI Studio key. Gemini 4 / 2.5 family models are listed with the free-tier Flash models marked; chat, planner, design docs and runs all use the selected model.'
+    'Runs through the Gemini API with your own Google AI Studio key. Gemini 4 / 2.5 family models are listed with the free-tier Flash models marked; chat, planner, design docs and runs all use the selected model.',
+  openai:
+    'Runs through the OpenAI API with your own API key (or OPENAI_API_KEY). Uses Chat Completions, so streaming, tools and usage work across chat, planner, design docs and runs.',
+  copilot:
+    'Uses your GitHub token (from the GitHub section) to exchange a short-lived Copilot API token. Requires an active GitHub Copilot subscription; the GitHub token is never shown or logged.',
+  bedrock:
+    'Calls Amazon Bedrock through the Converse API with SigV4 request signing. Save an AWS access key pair (and optional session token) plus region; credentials stay encrypted on this device.',
+  vertex:
+    'Calls Vertex AI through its OpenAI-compatible endpoint using a Google service account. Save the service account JSON (with Vertex AI User role) plus project and location; the private key stays encrypted on this device.'
+}
+
+function providerModel(status: SettingsStatus, target: Provider): string {
+  switch (target) {
+    case 'qoder':
+      return status.qoderModel
+    case 'claude-cli':
+      return status.claudeModel
+    case 'opencode':
+      return status.openCodeModel
+    case 'gemini':
+      return status.geminiModel
+    case 'openai':
+      return status.openAiModel
+    case 'copilot':
+      return status.copilotModel
+    case 'bedrock':
+      return status.bedrockModel
+    case 'vertex':
+      return status.vertexModel
+    default:
+      return status.model
+  }
+}
+
+function modelLoadingHint(target: Provider): string {
+  switch (target) {
+    case 'qoder':
+      return 'Reading your Qoder account…'
+    case 'claude-cli':
+      return 'Using Claude Code model aliases…'
+    case 'opencode':
+      return 'Reading the OpenCode model list…'
+    case 'gemini':
+      return 'Reading the Gemini model list…'
+    case 'openai':
+      return 'Reading the OpenAI model list…'
+    case 'copilot':
+      return 'Exchanging the GitHub token for a Copilot model list…'
+    case 'bedrock':
+      return 'Listing Bedrock foundation models…'
+    case 'vertex':
+      return 'Listing Vertex AI Gemini models…'
+    default:
+      return 'Reading your Anthropic account…'
+  }
 }
 
 function parseMcpArgs(raw: string): string[] {
@@ -144,6 +199,20 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [openRouterDraft, setOpenRouterDraft] = useState('')
   const [openCodeDraft, setOpenCodeDraft] = useState('')
   const [geminiDraft, setGeminiDraft] = useState('')
+  const [openAiDraft, setOpenAiDraft] = useState('')
+  const [vertexJsonDraft, setVertexJsonDraft] = useState('')
+  const [vertexProjectDraft, setVertexProjectDraft] = useState('')
+  const [vertexLocationDraft, setVertexLocationDraft] = useState('us-central1')
+  const [bedrockAccessDraft, setBedrockAccessDraft] = useState('')
+  const [bedrockSecretDraft, setBedrockSecretDraft] = useState('')
+  const [bedrockSessionDraft, setBedrockSessionDraft] = useState('')
+  const [bedrockRegionDraft, setBedrockRegionDraft] = useState('us-east-1')
+  const [hooksDraft, setHooksDraft] = useState('[]')
+  const [hooksMessage, setHooksMessage] = useState<string | null>(null)
+  const [hooksBusy, setHooksBusy] = useState(false)
+  const [harnessBusy, setHarnessBusy] = useState(false)
+  const [harnessSummary, setHarnessSummary] = useState<HarnessSummary | null>(null)
+  const [harnessError, setHarnessError] = useState<string | null>(null)
   const [groqDraft, setGroqDraft] = useState('')
   const [mcpServers, setMcpServers] = useState<McpServerView[]>([])
   const [mcpBusy, setMcpBusy] = useState(false)
@@ -262,21 +331,14 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   useEffect(() => {
     if (!status) return
     setProvider(status.provider)
-    setSelectedModel(
-      status.provider === 'qoder'
-        ? status.qoderModel
-        : status.provider === 'claude-cli'
-          ? status.claudeModel
-          : status.provider === 'opencode'
-            ? status.openCodeModel
-            : status.provider === 'gemini'
-              ? status.geminiModel
-              : status.model
-    )
+    setSelectedModel(providerModel(status, status.provider))
     setRuntime(status.runtime)
     setDistro(status.wslDistro)
     setClickThrough(status.overlayClickThrough)
     setTeamLead(status.teamLeadReview)
+    if (status.vertexProject) setVertexProjectDraft(status.vertexProject)
+    if (status.vertexLocation) setVertexLocationDraft(status.vertexLocation)
+    if (status.bedrockRegion) setBedrockRegionDraft(status.bedrockRegion)
   }, [status])
 
   useEffect(() => {
@@ -462,6 +524,19 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     }
   }, [])
 
+  useEffect(() => {
+    let alive = true
+    void window.smartide.settings
+      .loadHooks()
+      .then((hooks) => {
+        if (alive) setHooksDraft(JSON.stringify(hooks, null, 2))
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+
   const saveKey = async (): Promise<void> => {
     if (!keyDraft.trim()) {
       setMessage('Paste a key first.')
@@ -527,6 +602,128 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setMessage('Gemini API key encrypted and saved.')
     } else {
       setMessage(result.error ?? 'Could not save the Gemini API key.')
+    }
+  }
+
+  const saveOpenAi = async (): Promise<void> => {
+    if (!openAiDraft.trim()) {
+      setMessage('Paste an OpenAI API key first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveOpenAiKey(openAiDraft)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setOpenAiDraft('')
+      setMessage('OpenAI API key encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the OpenAI API key.')
+    }
+  }
+
+  const saveVertex = async (): Promise<void> => {
+    if (!vertexJsonDraft.trim() && (!status || status.vertexCredsSource === 'none')) {
+      setMessage('Paste a service-account JSON key first.')
+      return
+    }
+    if (!vertexProjectDraft.trim()) {
+      setMessage('Enter the Google Cloud project ID.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveVertexCreds(
+      vertexJsonDraft,
+      vertexProjectDraft,
+      vertexLocationDraft
+    )
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      if (result.status.vertexCredsSource !== 'none') setVertexJsonDraft('')
+      setMessage('Vertex AI service-account key encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the Vertex AI credentials.')
+    }
+  }
+
+  const saveBedrock = async (): Promise<void> => {
+    if (
+      (!bedrockAccessDraft.trim() || !bedrockSecretDraft.trim()) &&
+      (!status || status.bedrockCredsSource === 'none')
+    ) {
+      setMessage('Enter an AWS access key ID and secret access key first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveBedrockCreds(
+      bedrockAccessDraft,
+      bedrockSecretDraft,
+      bedrockSessionDraft,
+      bedrockRegionDraft
+    )
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setBedrockAccessDraft('')
+      setBedrockSecretDraft('')
+      setBedrockSessionDraft('')
+      setMessage('Bedrock credentials encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the Bedrock credentials.')
+    }
+  }
+
+  const saveHooks = async (): Promise<void> => {
+    setHooksBusy(true)
+    setHooksMessage(null)
+    try {
+      const result = await window.smartide.settings.saveHooks(hooksDraft)
+      if (result.ok) {
+        setHooksDraft(JSON.stringify(result.hooks, null, 2))
+        setHooksMessage(
+          result.hooks.length
+            ? `Saved ${result.hooks.length} hook${result.hooks.length === 1 ? '' : 's'}.`
+            : 'Hooks cleared.'
+        )
+      } else {
+        setHooksMessage(result.error ?? 'Could not save hooks.')
+      }
+    } catch (error) {
+      setHooksMessage(cleanError(error))
+    } finally {
+      setHooksBusy(false)
+    }
+  }
+
+  const reloadHooks = async (): Promise<void> => {
+    setHooksBusy(true)
+    setHooksMessage(null)
+    try {
+      const hooks = await window.smartide.settings.loadHooks()
+      setHooksDraft(JSON.stringify(hooks, null, 2))
+      setHooksMessage(`Loaded ${hooks.length} hook${hooks.length === 1 ? '' : 's'}.`)
+    } catch (error) {
+      setHooksMessage(cleanError(error))
+    } finally {
+      setHooksBusy(false)
+    }
+  }
+
+  const runHarness = async (): Promise<void> => {
+    setHarnessBusy(true)
+    setHarnessError(null)
+    try {
+      const summary = await window.smartide.harness.run({
+        provider,
+        model: selectedModel.trim() || null
+      })
+      setHarnessSummary(summary)
+    } catch (error) {
+      setHarnessSummary(null)
+      setHarnessError(cleanError(error))
+    } finally {
+      setHarnessBusy(false)
     }
   }
 
@@ -702,7 +899,15 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
               ? 'Using OpenCode.'
               : next === 'gemini'
                 ? 'Using the Gemini API.'
-                : 'Using the Claude API.'
+                : next === 'openai'
+                  ? 'Using the OpenAI API.'
+                  : next === 'copilot'
+                    ? 'Using GitHub Copilot.'
+                    : next === 'bedrock'
+                      ? 'Using Amazon Bedrock.'
+                      : next === 'vertex'
+                        ? 'Using Google Vertex AI.'
+                        : 'Using the Claude API.'
       )
     } else {
       setMessage(result.error ?? 'Could not switch providers.')
@@ -812,19 +1017,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setMessage('Model saved.')
     } else {
       setMessage(result.error ?? 'Could not save the model.')
-      if (status) {
-        setSelectedModel(
-          provider === 'qoder'
-            ? status.qoderModel
-            : provider === 'claude-cli'
-              ? status.claudeModel
-              : provider === 'opencode'
-                ? status.openCodeModel
-                : provider === 'gemini'
-                  ? status.geminiModel
-                  : status.model
-        )
-      }
+      if (status) setSelectedModel(providerModel(status, provider))
     }
   }
 
@@ -1204,6 +1397,42 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           >
             Gemini
           </button>
+          <button
+            type="button"
+            className={provider === 'openai' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'openai'}
+            onClick={() => void chooseProvider('openai')}
+            disabled={saving}
+          >
+            OpenAI
+          </button>
+          <button
+            type="button"
+            className={provider === 'copilot' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'copilot'}
+            onClick={() => void chooseProvider('copilot')}
+            disabled={saving}
+          >
+            Copilot
+          </button>
+          <button
+            type="button"
+            className={provider === 'bedrock' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'bedrock'}
+            onClick={() => void chooseProvider('bedrock')}
+            disabled={saving}
+          >
+            Bedrock
+          </button>
+          <button
+            type="button"
+            className={provider === 'vertex' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'vertex'}
+            onClick={() => void chooseProvider('vertex')}
+            disabled={saving}
+          >
+            Vertex AI
+          </button>
         </div>
         <p className="hint">{PROVIDER_HINTS[provider]}</p>
         {provider === 'claude-cli' && status && !status.claudeCliAvailable && (
@@ -1238,15 +1467,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           </button>
           <span className="hint">
             {modelsLoading
-              ? provider === 'qoder'
-                ? 'Reading your Qoder account…'
-                : provider === 'claude-cli'
-                  ? 'Using Claude Code model aliases…'
-                  : provider === 'opencode'
-                    ? 'Reading the OpenCode model list…'
-                    : provider === 'gemini'
-                      ? 'Reading the Gemini model list…'
-                      : 'Reading your Anthropic account…'
+              ? modelLoadingHint(provider)
               : `${models.length} available`}
           </span>
         </div>
@@ -1326,6 +1547,154 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         <p className="hint">{status ? GEMINI_HINTS[status.geminiKeySource] : 'Checking…'}</p>
         <button className="ghost wide" onClick={saveGemini} disabled={saving}>
           Save Gemini key
+        </button>
+
+        <label className="field">
+          <span>OpenAI API key — OpenAI backend</span>
+          <input
+            type="password"
+            value={openAiDraft}
+            onChange={(event) => setOpenAiDraft(event.target.value)}
+            placeholder={
+              status && status.openAiKeySource !== 'none'
+                ? 'Paste a new key to replace the saved one'
+                : 'sk-...'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">
+          {!status
+            ? 'Checking…'
+            : status.openAiKeySource === 'env'
+              ? 'Using OPENAI_API_KEY from the environment.'
+              : status.openAiKeySource === 'stored'
+                ? 'OpenAI API key saved in encrypted settings.'
+                : 'No OpenAI API key yet. Chat Completions and Responses models work with this key, or OPENAI_API_KEY.'}
+        </p>
+        <button className="ghost wide" onClick={() => void saveOpenAi()} disabled={saving}>
+          Save OpenAI key
+        </button>
+
+        <span className="field-label">GitHub Copilot backend</span>
+        <p className="hint">
+          Copilot uses the GitHub token saved below (or GITHUB_TOKEN). A GitHub personal access
+          token with the Copilot scope is exchanged for a short-lived Copilot token and refreshed
+          automatically. Click Refresh models after saving the token.
+        </p>
+
+        <span className="field-label">Google Vertex AI backend</span>
+        <label className="field">
+          <span>Service-account JSON key</span>
+          <textarea
+            rows={3}
+            value={vertexJsonDraft}
+            onChange={(event) => setVertexJsonDraft(event.target.value)}
+            placeholder={
+              status && status.vertexCredsSource !== 'none'
+                ? 'Saved. Paste a new JSON key to replace it (leave empty to keep).'
+                : '{"type":"service_account", ...}'
+            }
+            spellCheck={false}
+          />
+        </label>
+        <label className="field">
+          <span>Google Cloud project ID</span>
+          <input
+            value={vertexProjectDraft}
+            onChange={(event) => setVertexProjectDraft(event.target.value)}
+            placeholder="my-project"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="field">
+          <span>Location</span>
+          <input
+            value={vertexLocationDraft}
+            onChange={(event) => setVertexLocationDraft(event.target.value)}
+            placeholder="us-central1"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">
+          {!status
+            ? 'Checking…'
+            : status.vertexCredsSource === 'env'
+              ? 'Using service-account credentials from the environment.'
+              : status.vertexCredsSource === 'stored'
+                ? 'Vertex AI service-account key saved in encrypted settings.'
+                : 'No Vertex AI credentials yet. Paste a service-account JSON key, or set GOOGLE_APPLICATION_CREDENTIALS.'}
+        </p>
+        <button className="ghost wide" onClick={() => void saveVertex()} disabled={saving}>
+          Save Vertex AI credentials
+        </button>
+
+        <span className="field-label">Amazon Bedrock backend</span>
+        <label className="field">
+          <span>AWS access key ID</span>
+          <input
+            type="password"
+            value={bedrockAccessDraft}
+            onChange={(event) => setBedrockAccessDraft(event.target.value)}
+            placeholder={
+              status && status.bedrockCredsSource !== 'none'
+                ? 'Saved. Enter both keys to replace.'
+                : 'AKIA...'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="field">
+          <span>AWS secret access key</span>
+          <input
+            type="password"
+            value={bedrockSecretDraft}
+            onChange={(event) => setBedrockSecretDraft(event.target.value)}
+            placeholder={
+              status && status.bedrockCredsSource !== 'none'
+                ? 'Saved. Enter both keys to replace.'
+                : 'secret'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="field">
+          <span>Session token (optional, for temporary credentials)</span>
+          <input
+            type="password"
+            value={bedrockSessionDraft}
+            onChange={(event) => setBedrockSessionDraft(event.target.value)}
+            placeholder="Optional"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="field">
+          <span>Region</span>
+          <input
+            value={bedrockRegionDraft}
+            onChange={(event) => setBedrockRegionDraft(event.target.value)}
+            placeholder="us-east-1"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">
+          {!status
+            ? 'Checking…'
+            : status.bedrockCredsSource === 'env'
+              ? `Using AWS credentials from the environment (${status.bedrockRegion}).`
+              : status.bedrockCredsSource === 'stored'
+                ? `Bedrock credentials saved in encrypted settings (${status.bedrockRegion}).`
+                : 'No AWS credentials yet. Save an access key pair, or set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.'}
+        </p>
+        <button className="ghost wide" onClick={() => void saveBedrock()} disabled={saving}>
+          Save Bedrock credentials
         </button>
 
         <label className="field">
@@ -1482,6 +1851,48 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         <button className="ghost wide" onClick={() => void addMcpServer()} disabled={mcpBusy}>
           {mcpBusy ? 'Saving MCP server…' : 'Add MCP server'}
         </button>
+
+        <span className="field-label">Hooks — shell scripts around tool calls</span>
+        <p className="hint">
+          JSON array of hooks fired on PreToolUse or PostToolUse in chat. Each hook receives a JSON
+          payload on stdin; exit code 2 (or a JSON decision with block) blocks the tool call for
+          pre-hooks. Stored in hooks.json; override the path with SMARTIDE_HOOKS_FILE.
+        </p>
+        <label className="field">
+          <span>Hooks JSON</span>
+          <textarea
+            rows={6}
+            value={hooksDraft}
+            onChange={(event) => setHooksDraft(event.target.value)}
+            placeholder='[{"event":"PreToolUse","matcher":"bash*","command":"node check.js"}]'
+            spellCheck={false}
+          />
+        </label>
+        <div className="model-row">
+          <button className="ghost" onClick={() => void saveHooks()} disabled={hooksBusy}>
+            {hooksBusy ? 'Saving…' : 'Save hooks'}
+          </button>
+          <button className="ghost" onClick={() => void reloadHooks()} disabled={hooksBusy}>
+            Reload
+          </button>
+          <span className="hint">{hooksMessage ?? ''}</span>
+        </div>
+
+        <span className="field-label">Harness eval — reproducible agent benchmark</span>
+        <p className="hint">
+          Runs the built-in task suite against the selected backend and model in a temporary
+          workspace, then reports pass rate, tokens, tool calls, duration and estimated cost.
+        </p>
+        <button className="ghost wide" onClick={() => void runHarness()} disabled={harnessBusy}>
+          {harnessBusy ? 'Running harness eval…' : `Run harness eval (${provider})`}
+        </button>
+        {harnessError && <p className="hint warn">{harnessError}</p>}
+        {harnessSummary && (
+          <label className="field">
+            <span>Harness summary</span>
+            <textarea rows={10} value={formatHarnessSummary(harnessSummary)} readOnly spellCheck={false} />
+          </label>
+        )}
 
         <span className="field-label">Live sharing — internet workspace</span>
         {collab.role === 'host' && collab.host ? (

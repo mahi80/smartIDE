@@ -1,6 +1,6 @@
 # SmartIDE
 
-SmartIDE is a compact desktop coding workspace: a small IDE with a project tree, editor, terminal and git panel, a floating assistant overlay summoned with one shortcut, repository chat that reads your code and asks for approval before every edit, parallel plan runs in isolated worktrees, and a live session another machine can join from one link. API keys stay encrypted on the machine that saved them.
+SmartIDE is a compact desktop coding workspace: a small IDE with a project tree, editor, terminal, browser and git panel; a floating assistant overlay summoned with one shortcut; a Design workspace that turns a prompt into a numbered design, a plan, an acceptance matrix and graded interview answers; repository chat that reads your code and asks for approval before every edit; parallel plan runs in isolated worktrees with a team lead review; a Hub for plugins, workflows, scheduled automations, custom subagents and SSH hosts; hands-free voice mode; and a live session another machine can join from one link. API keys stay encrypted on the machine that saved them, and you choose the model provider.
 
 ## Demo
 
@@ -8,35 +8,46 @@ https://github.com/user-attachments/assets/0a0a1d85-05fd-458e-b6af-f6ebecdbf8cd
 
 86-second feature tour — overlay assistant, embedded terminal, review-first edits, skills, and parallel agents. The same cut is in the [downloads README](https://github.com/mahi80/smartide-downloads#demo) and the [latest release](https://github.com/mahi80/smartide-downloads/releases/latest/download/smartide-demo.mp4).
 
-## What's new in 0.1.27
+## What's new in 0.1.43
 
-- **Up to ten background agents at once.** The Runs dock starts up to ten runs in parallel, each in its own git worktree; extra runs wait in the queue.
-- **No arbitrary limits on runs or plans.** Finished runs are no longer capped at 30 stored records, and multi-step plans are no longer cut off at 8 steps.
-- **Updates download reliably** (from 0.1.25): a second update check during an active download no longer starts a rival download into the same folder, which could make the finished file fail to install.
-- **Skills with Windows line endings** (from 0.1.25): a `SKILL.md` saved with CRLF endings now parses its frontmatter correctly, so its description and metadata are picked up instead of falling back to the body text.
+- **Design workspace in the Assistant panel.** The overlay Design sheet is now shared with a **Design** tab beside **Chat** in the IDE Assistant panel: edit the design document, generate it from a plan prompt, review the Acceptance matrix, run the Eval interview and revise with AI. Streaming progress appears in both windows.
+- **Hub.** Five tabs in one dialog: **Agents** (custom subagents), **Workflows** (multi-step runs with per-step model and subagent overrides), **Automations** (scheduled background runs), **Plugins** (marketplace and registry installs of skill bundles) and **Remote** (SSH hosts to test, browse and run commands on).
+- **Voice mode.** Speak to send chat messages and have replies read aloud, with a live listening/speaking indicator.
+- **Terminal sandbox and permission presets.** **Read-only**, **Workspace** and **Unrestricted** presets decide up front what chat, plan and run agents may edit or execute.
+- **More built-in surfaces.** A built-in browser panel, an artifacts viewer, and notebook (`.ipynb`) and PDF viewers, alongside the existing CSV table and Markdown preview.
+- **Chat upgrades.** Persistent conversation history with search, fork, `/btw` side questions, a token-usage meter, and image/diagram/PDF attachments.
+- **More providers and tooling.** OpenCode and Gemini backends, MCP tool servers, diagnostics and OpenTelemetry, a CLI (`cli/smartide.mjs`), an SDK (`sdk/`) and a VS Code companion extension (`extensions/vscode`).
 
 ## How SmartIDE differs
 
-|  | **SmartIDE** | **Heavyweight agentic IDE** (e.g. Antigravity) | **Editor + AI plugin** (e.g. VS Code + Copilot) |
+|  | **SmartIDE** | **Agent-first platform** (e.g. Google Antigravity) | **Editor + AI plugin** (e.g. VS Code + Copilot) |
 | --- | --- | --- | --- |
-| Everyday shape | Floating overlay on one shortcut, plus a compact IDE | Full IDE built around long autonomous sessions | Your existing editor with a chat sidebar |
-| Who checks the work | You, as it happens: commands wait for approval, edits are undoable | The agent runs to completion, then verifies in a browser | You accept suggestions one at a time |
-| Parallel agents | Up to ten runs at once in isolated git worktrees; per-run diff, merge or discard | Agent manager for long missions (varies by vendor) | No built-in worktree isolation |
-| Second pair of eyes | One link: a guest joins in a browser, edits land on your disk | Account-based collaboration | Extension-dependent |
-| Credentials | Keys encrypted on-device, or a Claude subscription seat via Claude Code CLI | Vendor account | Vendor account |
-| Model choice | Anthropic, OpenRouter fallback, Qoder CLI, Claude CLI | Vendor-selected | Vendor-selected |
-| Price | 3-month trial, then $20 once per machine | Plan-dependent | Subscription per seat |
+| Everyday shape | Floating screen-aware overlay on one shortcut, plus a compact IDE, CLI, SDK and VS Code companion | Standalone agent app, IDE, CLI, IDE extensions, SDK and web app; built around long autonomous sessions and background agents | Your existing editor with a chat sidebar |
+| Provider and model | Your choice: Anthropic, OpenRouter fallback, Claude Code CLI on a subscription seat, Qoder CLI, OpenCode, Gemini; per-step model overrides in workflows and plans | Gemini 4 family (Hydrogen free; Neon, Carbon and Orchestrator on paid plans) plus Claude Opus/Sonnet 5.5 on Google AI Pro/Ultra and business plans; bring-your-own Gemini API key; Google account and plan for included quota | Vendor-selected models, plan-dependent |
+| Who checks the work | You, as it happens: commands wait for approval, edits are undoable, every diff is one keystroke away, permission presets bound what agents may touch | Agent runs to completion and produces artifacts (plans, walkthroughs, browser recordings) for review; browser use verifies work | You accept suggestions one at a time |
+| Parallel agents | Up to ten runs at once in isolated git worktrees, with per-run diff, merge or discard, pause/resume/steer, and an automatic team lead review before a plan merges | Parallel background agents, dynamic subagents, async task management and scheduled tasks | No built-in worktree isolation |
+| Spec to proof | Prompt → numbered design (`FR-1`, `NFR-1`, `SEC-1`, `EVAL-1`) → plan steps that declare requirements → Acceptance matrix with files, tests, screenshots and citations → PDF export; Eval tab grades interview answers against the same evidence | Plans, task lists, artifacts and browser recordings; MCP Apps and a plugin ecosystem; not a requirement-to-evidence matrix | Depends on extensions |
+| Beyond chat | Hub (plugins, workflows, scheduled automations, subagents, SSH hosts), voice mode, permission presets, browser, artifacts, notebook/PDF viewers, CLI, SDK and VS Code companion | Antigravity App, IDE, CLI, SDK, IDE extensions, web app, scheduled tasks, live voice transcription, hooks, plugins/extension marketplace | Extension-dependent |
+| Second pair of eyes | One link: a guest joins in a browser, edits land on your disk and the host's assistant serves them | Account-based; Remote Control and cloud-deployed agents rolling out on paid plans | Extension-dependent |
+| Credentials | Keys encrypted on-device (DPAPI/Keychain); no account required; offline machine licence | Google account, or a Gemini API key for pay-as-you-go | Vendor account |
+| Price | 3-month trial, then $20 once per machine, offline-verified | $0 individual tier with a weekly quota; Google AI Pro/Ultra for higher quotas and flagship models; Workspace teams from ~$20 per seat/month billed annually; Gemini Enterprise from ~$30 per seat/month; or bring-your-own API key pay-as-you-go | Subscription per seat or limited free tier |
 
-**Why that is better for hands-on work:** you review every step instead of auditing an unattended run — approvals before commands, Undo on edits, and a diff/merge/discard decision per background run. **Why it wins for enterprise seats:** the Claude CLI provider runs on a subscription seat with no API key, and your keys never leave the machine. **Why the price is different:** one $20 licence per machine instead of a per-seat subscription.
+**Why that is better for hands-on work:** you review every step instead of auditing an unattended run — approvals before commands, Undo on edits, a diff/merge/discard decision per background run and a team lead review before merge, all without leaving the tool you are already in. **Why it is better for regulated and enterprise seats:** provider and model are your choice (including a Claude subscription seat via Claude Code CLI), keys are encrypted on your machine, permission presets bound what agents may touch, and the licence verification is offline. **Where the surfaces overlap:** Antigravity now ships an app, IDE, CLI, SDK and extensions too; SmartIDE's difference is the screen-aware overlay, the Design-to-Acceptance workflow, Hub automations/plugins/SSH hosts, and the one-link live session sharing the same build. **Where the price differs:** one $20 licence per machine instead of a recurring per-seat subscription — though Antigravity's $0 tier with a weekly quota is cheaper at the entry point.
 
 ### Why this instead of Antigravity?
 
-They are different tools.
+Antigravity is now a strong agent-first platform, not just an IDE: the Antigravity App, IDE, CLI, SDK, IDE extensions and web app run on macOS, Windows and Linux. The free $0 individual tier includes Gemini 4 Hydrogen, parallel background agents, subagents, browser use and scheduled tasks; paid Google AI Pro/Ultra plans add higher quotas, Gemini 4 Neon/Carbon and Orchestrator, and even Claude Opus/Sonnet 5.5; business and enterprise plans add admin controls and pooled quota. Its agent harness is co-developed with Gemini's training and evaluation stacks, it has browser-verified artifacts, MCP Apps and a plugin ecosystem, and Google's cloud reach behind it. If you want a free, first-party frontier-model experience with Google's scale and enterprise backing, it is a very good fit.
 
-- **Antigravity** is a heavyweight agentic IDE. It plans and executes long autonomous coding sessions and verifies its work in a browser. That is the right shape for shipping a feature while you do something else.
-- **SmartIDE** is deliberately smaller. One shortcut opens a floating assistant beside your editor, the repo chat reads your code and asks for approval before every edit (with Undo), a one-link live session brings in a second pair of eyes, and your API keys never leave your machine.
+SmartIDE wins when you want to stay in control of the loop and the stack:
 
-Use Antigravity for long unattended runs; keep SmartIDE for the changes you want to review as they happen.
+- **Model and provider freedom, without a Google account.** Use Anthropic, OpenRouter as fallback or primary, a Claude Code subscription seat, Qoder CLI, OpenCode or Gemini — and pick different models per workflow step or plan step. Antigravity is Gemini-first: other models are Google-plan-gated (Claude partner models need paid Pro/Ultra or business plans and are off by default for enterprises).
+- **Your keys, your machine.** API keys and tokens are encrypted per user on-device; no account or cloud round-trip is needed to work, and the app keeps working offline once licensed. Antigravity requires a Google account or API key and its quota lives in Google's plans.
+- **One build, every surface, with local worktree isolation.** A screen-aware overlay answers beside any window, the IDE holds design, chat, plans and runs, the Hub schedules automations and runs SSH hosts, and a one-link live session brings in a second pair of eyes — with background runs isolated in local git worktrees rather than a cloud workspace.
+- **Review-first autonomy.** Every command asks for approval, every edit has Undo, background runs are isolated in git worktrees with per-run diff/merge/discard, and a team lead review runs before a plan merges. Antigravity optimises for delegating long tasks and reviewing artifacts afterwards; SmartIDE optimises for staying in the loop while you delegate.
+- **Built for engineering proof, not just generation.** Numbered design requirements flow into plan steps, the Acceptance tab maps each requirement to files, tests and demo screenshots with citations and PDF export, and the Eval tab grades interviewer answers against the same evidence. Antigravity's artifacts are richer for browser demos, but there is no requirement-to-evidence matrix.
+- **No subscription or quota.** A 3-month trial, then $20 once per machine for that machine, with offline verification — no weekly quota, no per-seat plan, no model tier gates.
+
+Use Antigravity for a free, frontier Gemini experience on long unattended missions you want a vendor's agent manager to own and when enterprise Google Cloud terms matter; use SmartIDE when you want provider and key ownership, a flat perpetual licence, review-first worktree runs, and design-to-proof traceability around the code you ship.
 
 ## Install (one click)
 
@@ -161,13 +172,26 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 
 ## Repository chat
 
-The **Chat** panel (right side of the IDE) talks to Claude about the folders you have open, using the same Anthropic key as the overlay.
+The **Assistant** panel (right side of the IDE) has two tabs: **Chat** and **Design**. Chat talks to your configured model about the folders you have open, using the keys saved in Settings.
 
 - Tools: the model can list files, search contents, read files, replace or write files, and run commands in the project folder. Every command asks for approval first; write tools keep a backup so **Undo** restores the last edit.
 - **Code intelligence (Python and Java)**: when an open folder contains Python or Java files, the assistant also gets three static-analysis tools powered by the bundled [CodeRepoAnalyzer](https://github.com/mahi80/CodeRepoAnalyzer): `repo_map` (entry points, external systems, data models, hubs, test coverage), `repo_explain` (callers, callees, data touched and tests for one symbol) and `repo_impact` (blast radius and the tests to run before changing or deleting code). The analysis is read-only, uses the same Python interpreter as the cells, and keeps its index in SmartIDE's app data — nothing is added to your repository. Projects in other languages keep the file tools above.
-- The dropdown in the chat header picks the Anthropic model for repository chat (and for Anthropic-backed overlay answers). Switching mid-session keeps the conversation; **New chat** clears it. Long tool runs can be stopped while streaming.
+- The dropdown in the chat header picks the model for repository chat (and for backed overlay answers). Switching mid-session keeps the conversation; **New chat** clears it. Long tool runs can be stopped while streaming.
+- **History and forking**: **Chats** searches and reopens saved conversations, **Fork** copies the current conversation, and `/btw` opens a side question whose answers stay out of the main history.
+- **Attachments and usage**: drag in or attach images, diagram sources and PDF/DOC/DOCX documents; the composer also shows the last turn's token usage against the model context window.
+- **Voice** toggles hands-free mode: speak to send messages and replies are read aloud.
+- **Permission presets** in Settings (**Read-only**, **Workspace**, **Unrestricted**) decide up front whether agents may edit files, run commands or type in the terminal; read-only mode blocks edits and commands instead of approving them one by one.
 - Secrets are not readable through the chat tools: `.env`-style files, keys and credentials are skipped the same way the tree scan skips them, and edits are limited to the open folders.
 - During a live sharing session the same assistant is available to guests. Their messages run on the host's agent with the host's API key; command approvals show up in the guest's chat and the conversation is mirrored into the host's panel.
+
+## Design workspace
+
+The **Design** tab in the Assistant panel and the overlay's **Design** sheet share one workspace built on the same design document:
+
+- **Design** edits the document and has a **Change with AI** box that rewrites it from a change request; **Save** (Ctrl/Cmd+S) and **Discard** manage edits.
+- **Plan** turns a 3–4 line project description into a full design document using the bundled template (RAG, LangGraph routing, security guardrails, MCP policy, evaluation, observability, cloud hosting, CI/CD, performance, requirements, decisions and milestones).
+- **Acceptance** shows the requirement-to-proof matrix and exports it as a PDF.
+- **Eval** runs the golden-question interview evaluation and reports grounding, fact recall, citation validity and latency.
 
 ## Plans and parallel runs
 
@@ -181,6 +205,20 @@ For a larger change, ask the chat to plan it. The planner returns 2–6 steps wi
 - Plan progress is checkpointed to PostgreSQL when `SMARTIDE_PG_URL` or the encrypted setting is set (a file fallback otherwise), so an interrupted plan survives a restart and can resume its interrupted steps.
 - **Spec-to-proof acceptance matrix**: the design sheet numbers requirements from the saved design (`FR-n`, `NFR-n`, `SEC-n`, `EVAL-n`, plus bullets or table rows under requirement/security/evaluation headings). When drafting a plan, every step declares which requirement IDs it satisfies. Open the design sheet's **Acceptance** tab to see each requirement mapped to its plan step, files, gate tests, demo-verification screenshots and a citation such as `Design §11 FR-1, implemented in step #2, test passing, demo verified`. **Export PDF** saves that matrix as a shareable report, and overlay E answers cite the same entries instead of paraphrasing.
 - **Interview answer quality, measured**: the design sheet's **Eval** tab builds golden interviewer questions from your prep notes and saved design (numbered design sections, ready one-liners, and live build/acceptance state), answers each through the same E-mode pipeline, and grades the answers for grounding, expected-fact recall, `Design §X` citation validity and latency. **Run eval** uses your configured model and saves each report to the app-data folder as `evals/interview-eval-*.json` and `.md`, showing first-token p50/p90, the share of answers grounded in design/build state, and any invented citations. When a new interviewer question arrives while an answer is still streaming, the stale answer is interrupted and the new question is answered next.
+
+## Hub, voice and extra panels
+
+- **Hub** in the IDE header holds five tabs. **Agents** defines custom subagents with their own role prompt, tools and model; **Workflows** composes multi-step agent workflows with dependencies and per-step model or subagent overrides; **Automations** schedules background runs on a project with pause/resume and run-now; **Plugins** browses the built-in marketplace, installs bundles from a registry URL and injects their skills into chat; **Remote** saves SSH hosts, tests connections and runs commands or browses files on them.
+- **Built-in browser**: the **Browser** button opens an embedded browser panel beside the editor so a page under development can be viewed without leaving SmartIDE.
+- **Artifacts**: the **Artifacts** button lists generated design docs, plans, walkthroughs and HTML/Markdown artifacts under `.smartide/artifacts`.
+- **Notebooks and PDFs**: `.ipynb` files open as a notebook viewer and `.pdf` files open in the built-in PDF viewer.
+- **Providers**: Settings lets you switch between Anthropic (direct with OpenRouter fallback), Claude Code CLI on a subscription seat, Qoder CLI, OpenCode and Gemini; MCP tool servers can be configured for the assistant, and diagnostics/OpenTelemetry export are available for enterprise setups.
+
+## CLI, SDK and VS Code extension
+
+- **CLI**: `node cli/smartide.mjs` (Node 24+) validates and previews plugin manifests/catalogs, subagent JSON, workflows, automation schedules, permission presets, per-step model specs and SSH hosts from a terminal; also available as `npm run cli -- <command>` and the `smartide` bin entry.
+- **SDK**: `sdk/index.mjs` re-exports the shared TypeScript cores for plugins, subagents, workflows, automations, permissions, model specs, SSH hosts and voice helpers, with types in `sdk/index.d.ts`.
+- **VS Code companion**: `extensions/vscode` is a thin extension scaffold that opens the current folder in SmartIDE, browses `.smartide/artifacts` and validates Hub definitions with the CLI.
 
 ## Live workspace sharing
 
@@ -299,7 +337,7 @@ Supported platforms for the end-to-end suite:
 | --- | --- |
 | Linux | Supported, run in CI (`ubuntu-latest`, under Xvfb). One test is skipped there: maximising the overlay needs a window manager, which Xvfb does not provide. |
 | macOS | Expected to work (shortcuts use `ControlOrMeta`, so Cmd on macOS), but not run in CI. |
-| Windows | Skipped with a message: the terminal, Python, Git and live-session tests drive bash, POSIX tools (`pwd`, `touch`, `sh`) and a bash stand-in for `cloudflared`. The unit tests (`npm test`) have no such dependency, but CI runs them on Linux only. |
+| Windows | Supported for platform-neutral specs with `SMARTIDE_E2E_WINDOWS=1` (including `hub.spec.ts`). Three POSIX-only fixtures (bash `cloudflared` stand-in, scp-style fake `ssh`, POSIX commands typed into `cmd.exe`) stay Linux/macOS-only. |
 
 How the suite stays offline:
 
@@ -321,6 +359,7 @@ How the suite stays offline:
 | `license.spec.ts` | Licence dialog, invalid key, expired-trial wall |
 | `collab.spec.ts` | Share dialog checks, invite validation, host and guest session end to end |
 | `runs.spec.ts` | Worktree runs, diff, merge, discard, stop, command approval, plans as a dependency graph, acceptance matrix and PDF export |
+| `hub.spec.ts` | Hub subagents, plugin marketplace (installed, registry and rejected URLs), workflows with per-step overrides, scheduled automations, SSH hosts, permission presets, per-step plan models, voice mode and the Assistant **Design** tab |
 
 ## Platforms
 

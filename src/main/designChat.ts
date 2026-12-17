@@ -11,22 +11,14 @@ import { buildDesignPlanPrompt, DESIGN_PLAN_SYSTEM } from './designPlanCore'
 import { logError } from './log'
 import { readDesignTemplate } from './prep'
 import { startQoderRun } from './qoder'
-import {
-  GEMINI_CHAT_URL,
-  OPENCODE_CHAT_URL,
-  OPENROUTER_URL,
-  compatHttpError,
-  geminiHeaders,
-  openCodeHeaders
-} from './openRouterCore'
+import { OPENROUTER_URL, compatHttpError } from './openRouterCore'
+import { bedrockText, resolveBedrockConfig } from './bedrock'
+import { isCompatProvider, resolveCompatTarget } from './providerCompat'
 import {
   resolveApiKey,
+  resolveBedrockModel,
   resolveClaudeCliModel,
-  resolveGeminiKey,
-  resolveGeminiModel,
   resolveModel,
-  resolveOpenCodeKey,
-  resolveOpenCodeModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveProvider,
@@ -139,42 +131,42 @@ async function runDesignGeneration(
       })
       state.stop = () => run.cancel()
       raw = await run.done
-    } else if (provider === 'opencode') {
-      const key = resolveOpenCodeKey()
-      if (!key) {
-        throw new Error('SmartIDE is set to the OpenCode backend, but no OpenCode API key is saved. Add one in Settings.')
-      }
+    } else if (isCompatProvider(provider)) {
+      const target = await resolveCompatTarget(provider)
       raw = await compatRevise(
         {
-          url: OPENCODE_CHAT_URL,
-          headers: openCodeHeaders(key),
-          model: resolveOpenCodeModel(),
-          label: 'OpenCode',
-          host: 'opencode.ai'
+          url: target.endpoint,
+          headers: target.headers,
+          model: target.model,
+          label: target.label,
+          host: target.host,
+          maxTokensField: target.maxTokensField,
+          includeUsage: target.includeUsage
         },
         system,
         prompt,
         emit,
         state
       )
-    } else if (provider === 'gemini') {
-      const key = resolveGeminiKey()
-      if (!key) {
-        throw new Error('SmartIDE is set to the Gemini backend, but no Gemini API key is saved. Add one in Settings.')
+    } else if (provider === 'bedrock') {
+      const config = resolveBedrockConfig()
+      if (!config) {
+        throw new Error(
+          'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
+        )
       }
-      raw = await compatRevise(
-        {
-          url: GEMINI_CHAT_URL,
-          headers: geminiHeaders(key),
-          model: resolveGeminiModel(),
-          label: 'Gemini',
-          host: 'generativelanguage.googleapis.com'
-        },
+      const controller = new AbortController()
+      state.stop = () => controller.abort()
+      const result = await bedrockText({
+        config,
+        model: resolveBedrockModel(),
         system,
         prompt,
-        emit,
-        state
-      )
+        maxTokens: 8192,
+        signal: controller.signal
+      })
+      if (result.text) emit(result.text)
+      raw = result.text
     } else {
       raw = await anthropicOrOpenRouter(system, prompt, emit, state)
     }
@@ -290,6 +282,8 @@ async function compatRevise(
     model: string
     label: string
     host: string
+    maxTokensField?: 'max_tokens' | 'max_completion_tokens'
+    includeUsage?: boolean
   },
   system: string,
   prompt: string,
@@ -306,8 +300,9 @@ async function compatRevise(
       headers: target.headers,
       body: JSON.stringify({
         model: target.model,
-        max_tokens: MAX_TOKENS,
+        [target.maxTokensField ?? 'max_tokens']: MAX_TOKENS,
         stream: true,
+        ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: prompt }
