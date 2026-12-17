@@ -3,9 +3,13 @@ import assert from 'node:assert/strict'
 import {
   FallbackError,
   OpenRouterStreamAccumulator,
+  geminiHeaders,
+  openCodeHeaders,
   openRouterCompletionResult,
   openRouterCompletionText,
   openRouterDataPayload,
+  parseGeminiModels,
+  parseOpenCodeModels,
   readOpenRouterStream,
   toOpenRouterMessages,
   toOpenRouterTools
@@ -271,4 +275,66 @@ test('FallbackError carries both underlying errors', () => {
   assert.equal(error.direct, direct)
   assert.equal(error.fallback, fallback)
   assert.match(error.message, /both failed/)
+})
+
+test('OpenCode model list marks free models first and skips non-chat entries', () => {
+  const models = parseOpenCodeModels({
+    data: [
+      { id: 'paid-model', name: 'Paid Model', type: 'chat', cost: { text: { input: { price: 1 }, output: { price: 2 } } } },
+      { id: 'zeta-free', name: 'Zeta', type: 'chat' },
+      { id: 'price-zero', name: 'Zero', type: 'chat', cost: { text: { input: { price: 0 }, output: { price: 0 } } } },
+      { id: 'embed-1', name: 'Embed', type: 'embedding' },
+      { id: 'alpha-paid', name: 'Alpha', type: 'chat' }
+    ]
+  })
+  assert.deepEqual(models, [
+    { id: 'price-zero', displayName: 'Zero · Free' },
+    { id: 'zeta-free', displayName: 'Zeta · Free' },
+    { id: 'alpha-paid', displayName: 'Alpha' },
+    { id: 'paid-model', displayName: 'Paid Model' }
+  ])
+  assert.deepEqual(parseOpenCodeModels(null), [])
+})
+
+test('OpenCode headers carry the bearer key without OpenRouter headers', () => {
+  const headers = openCodeHeaders('key-123')
+  assert.equal(headers.Authorization, 'Bearer key-123')
+  assert.equal(headers['HTTP-Referer'], undefined)
+})
+
+test('Gemini model list strips prefix, filters non-chat entries and marks free flash tiers', () => {
+  const models = parseGeminiModels({
+    data: [
+      { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-flash-preview', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+      { name: 'models/gemini-embedding-001', supportedGenerationMethods: ['embedContent'] },
+      { name: 'models/gemini-2.5-flash-image', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+      { name: 'models/gemini-2.0-flash', supportedGenerationMethods: ['embedContent'] },
+      { name: 'models/gemini-2.5-flash', displayName: 'Duplicate' }
+    ]
+  })
+  assert.deepEqual(models, [
+    { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash · Free tier' },
+    { id: 'gemini-2.5-flash-preview', displayName: 'Gemini 2.5 Flash Preview · Free tier' },
+    { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' }
+  ])
+  assert.deepEqual(parseGeminiModels(null), [])
+})
+
+test('Gemini headers use bearer auth and keep OpenRouter attribution headers out', () => {
+  const headers = geminiHeaders('gem-key')
+  assert.equal(headers.Authorization, 'Bearer gem-key')
+  assert.equal(headers['Content-Type'], 'application/json')
+  assert.equal(headers['HTTP-Referer'], undefined)
+})
+
+test('OpenRouter stream accumulator records usage tokens', () => {
+  const acc = new OpenRouterStreamAccumulator()
+  assert.equal(acc.push({ choices: [{ delta: { content: 'Hi' } }] }), 'Hi')
+  assert.equal(acc.inputTokens, null)
+  assert.equal(acc.push({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } }), '')
+  assert.equal(acc.inputTokens, 12)
+  assert.equal(acc.outputTokens, 3)
 })

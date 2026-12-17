@@ -5,6 +5,8 @@ export const MAX_ATTACHMENT_IMAGE_BYTES = 4 * 1024 * 1024
 export const MAX_ATTACHMENT_DOC_BYTES = 20 * 1024 * 1024
 export const MAX_ATTACHMENT_TEXT_CHARS = 24_000
 export const MAX_ATTACHMENT_DOC_CHARS = 48_000
+export const MAX_ATTACHMENT_ANY_BYTES = 25 * 1024 * 1024
+export const NOTEBOOK_EXTENSIONS = ['.ipynb']
 
 export const IMAGE_ATTACHMENT_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -42,6 +44,8 @@ const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
 export const DIAGRAM_ATTACHMENT_PROMPT = `When the user attaches an architecture or network diagram (image or source) or a document (PDF, DOC, DOCX, Markdown, TXT):
 - For diagrams, read them carefully: list components, connections and data flows, external systems, trust boundaries and anything visibly unfinished or still pending.
 - For documents, read the extracted text carefully: cite section headings or page numbers, pull out requirements, scope, constraints, integrations and open questions, and say when the text was truncated or a section could not be extracted.
+- For Jupyter notebooks (.ipynb), use the extracted cell-by-cell text: cite cell numbers and outputs, and say when outputs were truncated.
+- For any other attached file (code, config, logs, binary), use the saved file path and extracted text when present; never invent its contents when only metadata was attached.
 - If asked for a BRD, design document, new requirement or plan, write the diagram and document details into the saved overlay design document with explicit requirement IDs (FR-*, NFR-*, SEC-*, EVAL-*) before calling save_design_doc, generate_design_doc, create_plan or orchestrate_build.
 - Saved attachment files live under .smartide/attachments (extracted document text is saved as readable .txt files) so they can be re-read with read_file.
 - For a RAG bot or document-grounded build, use knowledge/ as the project document directory for ingest (PDF, DOCX, DOC, Markdown, TXT), plan hybrid vector + keyword/BM25 search with citations and an MCP search_docs tool, and reference or ingest the saved uploads from .smartide/attachments.
@@ -62,12 +66,19 @@ export function safeAttachmentName(name: string): string {
   return cleaned || 'diagram'
 }
 
+export function isNotebookAttachment(
+  attachment: Pick<ChatAttachment, 'name' | 'mediaType'>
+): boolean {
+  return NOTEBOOK_EXTENSIONS.includes(attachmentExtension(attachment.name))
+}
+
 export function isDocumentAttachment(
   attachment: Pick<ChatAttachment, 'name' | 'mediaType'>
 ): boolean {
   return (
     DOCUMENT_EXTENSIONS.includes(attachmentExtension(attachment.name)) ||
-    DOCUMENT_MEDIA_TYPES.has(attachment.mediaType.toLowerCase())
+    DOCUMENT_MEDIA_TYPES.has(attachment.mediaType.toLowerCase()) ||
+    isNotebookAttachment(attachment)
   )
 }
 
@@ -115,6 +126,17 @@ export function normalizeChatAttachments(raw: unknown): ChatAttachment[] {
       out.push({ name, mediaType, data, path, size: size ?? approxBytes })
       continue
     }
+    if (record.binary === true && path) {
+      const safeSize = size !== undefined && size <= MAX_ATTACHMENT_ANY_BYTES ? size : undefined
+      out.push({
+        name,
+        mediaType: mediaType || 'application/octet-stream',
+        path,
+        size: safeSize,
+        binary: true
+      })
+      continue
+    }
     if (typeof record.text === 'string' && record.text.trim()) {
       const document = isDocumentAttachment({ name, mediaType })
       const text = truncateAttachmentText(
@@ -152,7 +174,15 @@ export function attachmentMessageParts(
       images.push({ name: attachment.name, mediaType: attachment.mediaType, data: attachment.data })
       notes.push(`Attached diagram image: ${attachment.name}${where}`)
     } else if (typeof attachment.text === 'string' && attachment.text.trim()) {
-      if (isDocumentAttachment(attachment)) {
+      if (isNotebookAttachment(attachment)) {
+        inlineTexts.push({
+          name: attachment.name,
+          path: attachment.path,
+          text: attachment.text,
+          document: true
+        })
+        notes.push(`Attached Jupyter notebook: ${attachment.name}${where}`)
+      } else if (isDocumentAttachment(attachment)) {
         inlineTexts.push({
           name: attachment.name,
           path: attachment.path,
@@ -162,8 +192,14 @@ export function attachmentMessageParts(
         notes.push(`Attached document: ${attachment.name}${where}`)
       } else {
         inlineTexts.push({ name: attachment.name, path: attachment.path, text: attachment.text })
-        notes.push(`Attached diagram source: ${attachment.name}${where}`)
+        const isDiagram = DIAGRAM_TEXT_EXTENSIONS.includes(attachmentExtension(attachment.name))
+        notes.push(`${isDiagram ? 'Attached diagram source' : 'Attached file'}: ${attachment.name}${where}`)
       }
+    } else if (attachment.binary) {
+      const sizeLabel = formatAttachmentSize(attachment.size)
+      notes.push(
+        `Attached file: ${attachment.name}${where} (${attachment.mediaType}${sizeLabel ? `, ${sizeLabel}` : ''}; binary content was not inlined)`
+      )
     }
   }
   return { notes, inlineTexts, images }

@@ -78,6 +78,9 @@ interface RunRecord {
   directive: string | null
   autoApprove: boolean
   maxIterations: number | null
+  provider: RunCreateRequest['provider'] | null
+  model: string | null
+  subagent: string | null
   verify: boolean
   verifying: boolean
   verifyAbort: AbortController | null
@@ -207,6 +210,13 @@ export class RunManager {
         typeof request?.maxIterations === 'number' && Number.isFinite(request.maxIterations)
           ? Math.floor(request.maxIterations)
           : null,
+      provider:
+        request?.provider === 'anthropic' || request?.provider === 'opencode' || request?.provider === 'gemini'
+          ? request.provider
+          : null,
+      model: typeof request?.model === 'string' && request.model.trim() ? request.model.trim().slice(0, 120) : null,
+      subagent:
+        typeof request?.subagent === 'string' && request.subagent.trim() ? request.subagent.trim().slice(0, 60) : null,
       verify: request?.verify === true,
       verifying: false,
       verifyAbort: null
@@ -439,7 +449,10 @@ export class RunManager {
       .sendMessage(prompt, context, sink, {
         allowPlan: false,
         autoApprove: record.autoApprove,
-        maxIterations: Math.min(record.maxIterations ?? 20, 20)
+        maxIterations: Math.min(record.maxIterations ?? 20, 20),
+        provider: record.provider,
+        model: record.model,
+        subagent: record.subagent
       })
       .catch((error) => {
         void this.finish(record, 'failed', messageOf(error))
@@ -523,7 +536,10 @@ export class RunManager {
       .sendMessage(record.info.task, context, sink, {
         allowPlan: false,
         autoApprove: record.autoApprove,
-        maxIterations: record.maxIterations ?? undefined
+        maxIterations: record.maxIterations ?? undefined,
+        provider: record.provider,
+        model: record.model,
+        subagent: record.subagent
       })
       .catch((error) => {
         void this.finish(record, 'failed', messageOf(error))
@@ -641,7 +657,10 @@ export class RunManager {
         .sendMessage(prompt, context, sink, {
           allowPlan: false,
           autoApprove: record.autoApprove,
-          maxIterations: Math.max(record.maxIterations ?? 12, 12)
+          maxIterations: Math.max(record.maxIterations ?? 12, 12),
+          provider: record.provider,
+          model: record.model,
+          subagent: record.subagent
         })
         .catch((error) => {
           void this.finish(record, 'failed', messageOf(error))

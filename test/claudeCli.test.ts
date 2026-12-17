@@ -85,6 +85,25 @@ test('every model alias is passed through untouched', () => {
   }
 })
 
+test('mcp servers are passed through strict mcp config and allowed by name', () => {
+  const args = buildClaudeCliArgs('sonnet', null, {
+    fs: { command: 'npx', args: ['-y', 'server'], env: { ROOT: 'C:\\repo' } }
+  })
+  const config = JSON.parse(args[args.indexOf('--mcp-config') + 1]) as {
+    mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }>
+  }
+  assert.deepEqual(config.mcpServers.fs, {
+    command: 'npx',
+    args: ['-y', 'server'],
+    env: { ROOT: 'C:\\repo' }
+  })
+  assert.equal(args[args.indexOf('--allowedTools') + 1], 'mcp__fs')
+  const withImage = buildClaudeCliArgs('sonnet', 'C:\\temp\\shot.jpg', {
+    fs: { command: 'npx', args: [] }
+  })
+  assert.equal(withImage[withImage.indexOf('--allowedTools') + 1], 'Read,mcp__fs')
+})
+
 test('cleaning the child env does not mutate the caller object', () => {
   const base = { ANTHROPIC_API_KEY: 'sk-ant-test', PATH: '/bin' }
   const cleaned = cleanClaudeEnv(base)

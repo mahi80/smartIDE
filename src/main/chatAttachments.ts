@@ -8,19 +8,34 @@ import {
   DOCUMENT_ATTACHMENT_TYPES,
   DOCUMENT_EXTENSIONS,
   IMAGE_ATTACHMENT_TYPES,
+  MAX_ATTACHMENT_ANY_BYTES,
   MAX_ATTACHMENT_DOC_BYTES,
   MAX_ATTACHMENT_DOC_CHARS,
   MAX_ATTACHMENT_IMAGE_BYTES,
   MAX_CHAT_ATTACHMENTS,
+  NOTEBOOK_EXTENSIONS,
   attachmentExtension,
   safeAttachmentName,
   truncateAttachmentText
 } from '../shared/chatAttachments'
+import { notebookToText, parseNotebook } from '../shared/notebookCore'
 import { extractDocumentText } from './documentText'
 
 const TEXT_EXTENSIONS = new Set(DIAGRAM_TEXT_EXTENSIONS)
 const DOCUMENT_EXTENSION_SET = new Set(DOCUMENT_EXTENSIONS)
+const NOTEBOOK_EXTENSION_SET = new Set(NOTEBOOK_EXTENSIONS)
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024
+const MAX_TEXT_FALLBACK_BYTES = 4 * 1024 * 1024
+
+function looksLikeUtf8Text(buffer: Buffer): boolean {
+  const sample = buffer.subarray(0, Math.min(buffer.length, 8192))
+  if (sample.includes(0)) return false
+  let suspicious = 0
+  for (const byte of sample) {
+    if (byte < 7 || (byte > 13 && byte < 32 && byte !== 27)) suspicious += 1
+  }
+  return suspicious / Math.max(1, sample.length) < 0.02
+}
 
 async function storeAttachment(
   dir: string | null,
@@ -67,7 +82,9 @@ export async function pickChatAttachments(
         name: 'Diagram sources',
         extensions: DIAGRAM_TEXT_EXTENSIONS.map((ext) => ext.slice(1))
       },
-      { name: 'Documents', extensions: DOCUMENT_EXTENSIONS.map((ext) => ext.slice(1)) }
+      { name: 'Documents', extensions: DOCUMENT_EXTENSIONS.map((ext) => ext.slice(1)) },
+      { name: 'Notebooks', extensions: ['ipynb'] },
+      { name: 'All files', extensions: ['*'] }
     ]
   }
   const picked = parent
@@ -150,6 +167,33 @@ export async function pickChatAttachments(
       })
       continue
     }
+    if (NOTEBOOK_EXTENSION_SET.has(ext)) {
+      if (info.size > MAX_ATTACHMENT_DOC_BYTES) {
+        throw new Error(
+          `${name} is ${(info.size / (1024 * 1024)).toFixed(1)} MB; notebook attachments must be ${Math.round(
+            MAX_ATTACHMENT_DOC_BYTES / (1024 * 1024)
+          )} MB or smaller.`
+        )
+      }
+      const raw = await readFile(file, 'utf8')
+      let text: string
+      try {
+        text = truncateAttachmentText(notebookToText(parseNotebook(raw)), MAX_ATTACHMENT_DOC_CHARS, 'notebook text')
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new Error(`${name}: could not read notebook (${reason})`)
+      }
+      await storeAttachment(storeDir, storedName, raw).catch(() => undefined)
+      const storedText = await storeAttachment(storeDir, `${storedName}.txt`, text).catch(() => undefined)
+      attachments.push({
+        name,
+        mediaType: 'application/x-ipynb+json',
+        text,
+        path: storedText,
+        size: info.size
+      })
+      continue
+    }
     if (TEXT_EXTENSIONS.has(ext)) {
       if (info.size > MAX_TEXT_FILE_BYTES) {
         throw new Error(`${name} is too large for a text diagram attachment (max 2 MB).`)
@@ -166,9 +210,34 @@ export async function pickChatAttachments(
       })
       continue
     }
-    throw new Error(
-      `${name} is not a supported attachment. Use PNG, JPG, WEBP, GIF, PDF, DOC, DOCX, MMD, PUML, draw.io, SVG, Markdown, YAML or JSON.`
-    )
+    if (info.size > MAX_ATTACHMENT_ANY_BYTES) {
+      throw new Error(
+        `${name} is ${(info.size / (1024 * 1024)).toFixed(1)} MB; attachments must be ${Math.round(
+          MAX_ATTACHMENT_ANY_BYTES / (1024 * 1024)
+        )} MB or smaller.`
+      )
+    }
+    const buffer = await readFile(file)
+    if (info.size <= MAX_TEXT_FALLBACK_BYTES && looksLikeUtf8Text(buffer)) {
+      const text = truncateAttachmentText(buffer.toString('utf8'))
+      const storedPath = await storeAttachment(storeDir, storedName, text).catch(() => undefined)
+      attachments.push({
+        name,
+        mediaType: 'text/plain',
+        text,
+        path: storedPath,
+        size: info.size
+      })
+      continue
+    }
+    const storedBinary = await storeAttachment(storeDir, storedName, buffer).catch(() => undefined)
+    attachments.push({
+      name,
+      mediaType: 'application/octet-stream',
+      path: storedBinary,
+      size: info.size,
+      binary: true
+    })
   }
   return attachments
 }

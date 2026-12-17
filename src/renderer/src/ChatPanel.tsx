@@ -1,19 +1,32 @@
 import { useEffect, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
+import type {
+  DragEvent as ReactDragEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  ReactElement
+} from 'react'
 import type {
   ChatAttachment,
   ChatContext,
   ChatToolEvent,
+  ChatUsageInfo,
+  ConversationMeta,
+  ConversationRecord,
   EditorSnapshot,
   Mode,
   ModelOption,
   PlanInfo,
   ProjectTree,
   RunInfo,
-  SettingsStatus
+  SettingsStatus,
+  SttResult
 } from '../../shared/types'
 import { MAX_CHAT_ATTACHMENTS, formatAttachmentSize } from '../../shared/chatAttachments'
+import { entriesToHistory, parseBtwCommand } from '../../shared/conversationCore'
 import { stripHighlightTag } from '../../shared/highlightTag'
+import { formatTokenCount } from '../../shared/usageCore'
+import { chunkForSpeech, plainTextForSpeech } from '../../shared/voiceCore'
+import { MicListener } from './audio'
+import { DesignWorkspace } from './DesignWorkspace'
 import { MarkdownLite } from './MarkdownLite'
 
 const MODE_LETTER: Record<Mode, string> = { plan: 'P', solve: 'S', explain: 'E' }
@@ -51,15 +64,47 @@ type Entry =
 
 let nextEntryId = 1
 
-const CHAT_STORE_KEY = 'smartide.chat.entries'
-const CHAT_STORE_LIMIT = 80
+const LEGACY_CHAT_STORE_KEY = 'smartide.chat.entries'
 
-function persistableEntry(entry: Entry): boolean {
-  return (
-    entry.kind === 'user' ||
-    entry.kind === 'note' ||
-    (entry.kind === 'assistant' && !entry.streaming)
-  )
+interface SideTab {
+  id: number
+  title: string
+  entries: Entry[]
+}
+
+function persistableEntry(entry: Entry): Entry | null {
+  if (entry.kind === 'user') {
+    if (!entry.attachments?.length) return entry
+    return {
+      ...entry,
+      attachments: entry.attachments.map((attachment) => ({
+        name: attachment.name,
+        mediaType: attachment.mediaType,
+        path: attachment.path,
+        size: attachment.size
+      }))
+    }
+  }
+  if (entry.kind === 'note') return entry
+  if (entry.kind === 'assistant' && !entry.streaming) return entry
+  return null
+}
+
+function persistableEntries(entries: Entry[]): Entry[] {
+  const out: Entry[] = []
+  for (const entry of entries) {
+    const kept = persistableEntry(entry)
+    if (kept) out.push(kept)
+  }
+  return out
+}
+
+function formatConversationTime(stamp: number): string {
+  const diff = Date.now() - stamp
+  if (diff < 60_000) return 'just now'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`
+  return new Date(stamp).toLocaleDateString()
 }
 
 function cleanError(error: unknown): string {
@@ -124,52 +169,160 @@ export function ChatPanel({
   const [mode, setMode] = useState<Mode>('explain')
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<SettingsStatus | null>(null)
+  const [usage, setUsage] = useState<ChatUsageInfo | null>(null)
   const [models, setModels] = useState<ModelOption[]>([])
   const [modelError, setModelError] = useState<string | null>(null)
   const [plans, setPlans] = useState<PlanInfo[]>([])
   const [agentRuns, setAgentRuns] = useState<RunInfo[]>([])
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([])
   const [attachError, setAttachError] = useState<string | null>(null)
+  const [conversations, setConversations] = useState<ConversationMeta[]>([])
+  const [activeId, setActiveId] = useState<string | null>(null)
+  const [navigatorOpen, setNavigatorOpen] = useState(false)
+  const [view, setView] = useState<'chat' | 'design'>('chat')
+  const [convQuery, setConvQuery] = useState('')
+  const [sideTabs, setSideTabs] = useState<SideTab[]>([])
+  const [activeSideId, setActiveSideId] = useState<number | null>(null)
+  const [voiceOn, setVoiceOn] = useState(false)
+  const [voiceLevel, setVoiceLevel] = useState(0)
+  const [speaking, setSpeaking] = useState(false)
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null)
+
+  useEffect(() => window.smartide.chat.onUsage((info) => setUsage(info)), [])
+  const hydratedRef = useRef(false)
+  const lastSavedRef = useRef('')
+  const streamTargetRef = useRef<'main' | number>('main')
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const micRef = useRef<MicListener | null>(null)
+  const voiceOnRef = useRef(false)
+  const busyRef = useRef(false)
+  const speakGenRef = useRef(0)
+  const transcribingRef = useRef(false)
+  const streamTextRef = useRef('')
+  const speakRef = useRef<(markdown: string) => void>(() => undefined)
+  const sendRef = useRef<(text?: string) => void>(() => undefined)
+  const handleVoiceRef = useRef<(samples: Float32Array) => Promise<void>>(async () => undefined)
+
+  useEffect(() => {
+    busyRef.current = busy
+  }, [busy])
+
+  useEffect(() => {
+    return () => {
+      voiceOnRef.current = false
+      micRef.current?.stop()
+      micRef.current = null
+      speakGenRef.current += 1
+      try {
+        window.speechSynthesis?.cancel()
+      } catch {
+        /* speech synthesis unavailable */
+      }
+    }
+  }, [])
+
+  const updateStreamEntries = (updater: (previous: Entry[]) => Entry[]): void => {
+    const target = streamTargetRef.current
+    if (target === 'main') {
+      setEntries(updater)
+      return
+    }
+    setSideTabs((previous) =>
+      previous.map((tab) => (tab.id === target ? { ...tab, entries: updater(tab.entries) } : tab))
+    )
+  }
+
+  const hydrateConversation = (record: ConversationRecord): void => {
+    const valid = record.entries as unknown as Entry[]
+    nextEntryId = Math.max(
+      nextEntryId,
+      valid.reduce((max, entry) => Math.max(max, typeof entry.id === 'number' ? entry.id : 0), 0) + 1
+    )
+    lastSavedRef.current = JSON.stringify(persistableEntries(valid))
+    setActiveId(record.id)
+    setEntries(valid)
+    setSideTabs([])
+    setActiveSideId(null)
+    setUsage(null)
+    streamTargetRef.current = 'main'
+    void window.smartide.chat
+      .restore(entriesToHistory(record.entries))
+      .catch(() => undefined)
+  }
+
+  const rememberConversation = (record: ConversationRecord): void => {
+    const meta: ConversationMeta = {
+      id: record.id,
+      title: record.title,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      entryCount: record.entries.length,
+      preview: ''
+    }
+    setConversations((previous) => [meta, ...previous.filter((item) => item.id !== record.id)])
+  }
 
   useEffect(() => {
     if (guest) return
-    try {
-      const raw = window.localStorage.getItem(CHAT_STORE_KEY)
-      if (!raw) return
-      const stored = JSON.parse(raw) as Entry[]
-      if (!Array.isArray(stored) || !stored.length) return
-      const valid = stored.filter(
-        (entry) => entry && typeof entry === 'object' && typeof entry.id === 'number'
-      )
-      if (!valid.length) return
-      setEntries(valid)
-      nextEntryId = Math.max(
-        nextEntryId,
-        valid.reduce(
-          (max, entry) => Math.max(max, typeof entry.id === 'number' ? entry.id : 0),
-          0
-        ) + 1
-      )
-    } catch {
-      /* corrupt or unavailable storage: start fresh */
+    let cancelled = false
+    void (async () => {
+      const list = await window.smartide.conversations.list().catch(() => [] as ConversationMeta[])
+      if (cancelled) return
+      setConversations(list)
+      const active = await window.smartide.conversations.active().catch(() => null)
+      const target = list.find((item) => item.id === active) ?? list[0]
+      if (target) {
+        const record = await window.smartide.conversations.get(target.id).catch(() => null)
+        if (cancelled) return
+        if (record) hydrateConversation(record)
+      } else {
+        try {
+          const legacy = window.localStorage.getItem(LEGACY_CHAT_STORE_KEY)
+          if (legacy) {
+            const parsed = JSON.parse(legacy) as unknown
+            if (Array.isArray(parsed) && parsed.length) {
+              const record = await window.smartide.conversations
+                .save({ id: null, entries: parsed })
+                .catch(() => null)
+              if (record && !cancelled) {
+                rememberConversation(record)
+                hydrateConversation(record)
+              }
+            }
+            window.localStorage.removeItem(LEGACY_CHAT_STORE_KEY)
+          }
+        } catch {
+          /* ignore legacy storage */
+        }
+      }
+      hydratedRef.current = true
+    })()
+    return () => {
+      cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
-    if (guest) return
-    try {
-      window.localStorage.setItem(
-        CHAT_STORE_KEY,
-        JSON.stringify(entries.filter(persistableEntry).slice(-CHAT_STORE_LIMIT))
-      )
-    } catch {
-      /* storage full or unavailable */
-    }
+    if (guest || !hydratedRef.current) return
+    const persistable = persistableEntries(entries)
+    if (!persistable.length && !activeId) return
+    const payload = JSON.stringify(persistable)
+    if (payload === lastSavedRef.current) return
+    const timer = window.setTimeout(() => {
+      lastSavedRef.current = payload
+      void window.smartide.conversations
+        .save({ id: activeId, entries: persistable })
+        .then((record) => {
+          setActiveId((current) => current ?? record.id)
+          rememberConversation(record)
+        })
+        .catch(() => undefined)
+    }, 500)
+    return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries])
+  }, [entries, activeId, guest])
 
   useEffect(() => {
     if (!open || guest) return
@@ -199,7 +352,8 @@ export function ChatPanel({
     const offs = [
       window.smartide.chat.onDelta((delta) => {
         if (!delta) return
-        setEntries((previous) => {
+        if (streamTargetRef.current === 'main') streamTextRef.current += delta
+        updateStreamEntries((previous) => {
           const next = [...previous]
           const last = next[next.length - 1]
           if (last && last.kind === 'assistant' && last.streaming) {
@@ -216,7 +370,7 @@ export function ChatPanel({
         })
       }),
       window.smartide.chat.onTool((event) => {
-        setEntries((previous) => {
+        updateStreamEntries((previous) => {
           const index = previous.findIndex(
             (entry) => entry.kind === 'tool' && entry.id === event.id
           )
@@ -227,7 +381,7 @@ export function ChatPanel({
         })
       }),
       window.smartide.chat.onApproval((request) => {
-        setEntries((previous) => {
+        updateStreamEntries((previous) => {
           if (previous.some((entry) => entry.kind === 'approval' && entry.id === request.id)) {
             return previous
           }
@@ -244,7 +398,10 @@ export function ChatPanel({
       }),
       window.smartide.chat.onDone(({ aborted }) => {
         setBusy(false)
-        setEntries((previous) => {
+        const reply = streamTextRef.current
+        streamTextRef.current = ''
+        if (!aborted && reply.trim()) speakRef.current(reply)
+        updateStreamEntries((previous) => {
           const next = [...previous]
           for (let i = next.length - 1; i >= 0; i -= 1) {
             const entry = next[i]
@@ -259,10 +416,12 @@ export function ChatPanel({
           }
           return next
         })
+        streamTargetRef.current = 'main'
       }),
       window.smartide.chat.onError((message) => {
         setBusy(false)
-        setEntries((previous) => {
+        streamTextRef.current = ''
+        updateStreamEntries((previous) => {
           const next = [...previous]
           for (let i = next.length - 1; i >= 0; i -= 1) {
             const entry = next[i]
@@ -287,6 +446,7 @@ export function ChatPanel({
             }
           ]
         })
+        streamTargetRef.current = 'main'
       })
     ]
     return () => {
@@ -394,9 +554,9 @@ export function ChatPanel({
     setPendingAttachments((previous) => previous.filter((_, itemIndex) => itemIndex !== index))
   }
 
-  const send = (): void => {
-    const text = input.trim()
-    const attachments = pendingAttachments
+  const send = (overrideText?: string): void => {
+    const text = (overrideText ?? input).trim()
+    const attachments = overrideText === undefined ? pendingAttachments : []
     if ((!text && attachments.length === 0) || busy) return
     if (!projects.length) {
       setEntries((previous) => [
@@ -405,6 +565,10 @@ export function ChatPanel({
       ])
       return
     }
+    const btw = activeSideId === null ? parseBtwCommand(text) : text || null
+    const sideMode = btw !== null && activeSideId !== null ? true : Boolean(btw)
+    const outgoing = btw ?? text
+    if (sideMode && !outgoing) return
     const context: ChatContext = {
       roots: projects.map((tree) => tree.root),
       activePath,
@@ -412,24 +576,50 @@ export function ChatPanel({
       dirty,
       snapshot: readSnapshot(),
       mode,
-      attachments: attachments.length ? attachments : undefined
+      attachments: attachments.length ? attachments : undefined,
+      ...(sideMode ? { btw: true } : {})
     }
-    setInput('')
+    if (overrideText === undefined) setInput('')
     setPendingAttachments([])
     setAttachError(null)
     setBusy(true)
-    setEntries((previous) => [
-      ...previous,
-      {
-        kind: 'user',
-        id: nextEntryId++,
-        text,
-        attachments: attachments.length ? attachments : undefined
+    busyRef.current = true
+    streamTextRef.current = ''
+    stopSpeaking()
+    let target: 'main' | number = 'main'
+    if (sideMode) {
+      let tabId = activeSideId
+      if (tabId === null) {
+        tabId = nextEntryId++
+        const title = outgoing.replace(/\s+/g, ' ').slice(0, 48) || 'Side question'
+        const tab: SideTab = { id: tabId, title, entries: [] }
+        setSideTabs((previous) => [...previous, tab])
+        setActiveSideId(tabId)
       }
-    ])
-    void window.smartide.chat.send(text, context).catch((error) => {
-      setBusy(false)
+      target = tabId
+      streamTargetRef.current = tabId
+      const userEntry: Entry = { kind: 'user', id: nextEntryId++, text: outgoing }
+      setSideTabs((previous) =>
+        previous.map((tab) =>
+          tab.id === target ? { ...tab, entries: [...tab.entries, userEntry] } : tab
+        )
+      )
+    } else {
+      streamTargetRef.current = 'main'
       setEntries((previous) => [
+        ...previous,
+        {
+          kind: 'user',
+          id: nextEntryId++,
+          text,
+          attachments: attachments.length ? attachments : undefined
+        }
+      ])
+    }
+    void window.smartide.chat.send(outgoing, context).catch((error) => {
+      setBusy(false)
+      streamTargetRef.current = target
+      updateStreamEntries((previous) => [
         ...previous,
         {
           kind: 'assistant',
@@ -439,23 +629,201 @@ export function ChatPanel({
           error: true
         }
       ])
+      streamTargetRef.current = 'main'
     })
   }
 
   const stop = (): void => {
+    stopSpeaking()
     void window.smartide.chat.cancel()
   }
 
-  const newChat = async (): Promise<void> => {
-    if (busy) return
-    if (entries.length && !window.confirm('Start a new chat? This clears the conversation.')) {
+  function stopSpeaking(): void {
+    speakGenRef.current += 1
+    setSpeaking(false)
+    try {
+      window.speechSynthesis?.cancel()
+    } catch {
+      /* speech synthesis unavailable */
+    }
+    if (voiceOnRef.current) micRef.current?.setMuted(false)
+  }
+
+  function speakReply(markdown: string): void {
+    if (!voiceOnRef.current) return
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+    if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
+      setVoiceNotice('Speech synthesis is not available in this environment.')
       return
     }
+    try {
+      synth.cancel()
+    } catch {
+      /* ignore */
+    }
+    const chunks = chunkForSpeech(plainTextForSpeech(markdown))
+    if (!chunks.length) return
+    const generation = (speakGenRef.current += 1)
+    setSpeaking(true)
+    micRef.current?.setMuted(true)
+    let remaining = chunks.length
+    const finish = (): void => {
+      if (generation !== speakGenRef.current) return
+      remaining -= 1
+      if (remaining > 0) return
+      setSpeaking(false)
+      if (voiceOnRef.current) micRef.current?.setMuted(false)
+    }
+    for (const chunk of chunks) {
+      const utterance = new SpeechSynthesisUtterance(chunk)
+      utterance.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US'
+      utterance.rate = 1.02
+      utterance.onend = finish
+      utterance.onerror = finish
+      synth.speak(utterance)
+    }
+  }
+
+  async function handleVoiceSegment(samples: Float32Array): Promise<void> {
+    if (!voiceOnRef.current || busyRef.current || transcribingRef.current) return
+    transcribingRef.current = true
+    try {
+      const result: SttResult = await window.smartide.transcribe(samples)
+      if (!voiceOnRef.current) return
+      if (!result.ok) {
+        setVoiceNotice(result.error ?? 'Speech-to-text failed.')
+        return
+      }
+      const text = result.text.replace(/\s+/g, ' ').trim()
+      if (text.length < 2 || busyRef.current) return
+      setVoiceNotice(null)
+      sendRef.current(text)
+    } catch (error) {
+      setVoiceNotice(`Speech-to-text failed: ${cleanError(error)}`)
+    } finally {
+      transcribingRef.current = false
+    }
+  }
+
+  async function startVoice(): Promise<void> {
+    if (voiceOnRef.current) return
+    setVoiceNotice(null)
+    const listener = new MicListener()
+    try {
+      await listener.start(
+        (samples) => {
+          void handleVoiceRef.current(samples)
+        },
+        (level) => setVoiceLevel(level),
+        () => {
+          if (!voiceOnRef.current) return
+          voiceOnRef.current = false
+          micRef.current = null
+          setVoiceOn(false)
+          setVoiceLevel(0)
+          setVoiceNotice('Microphone disconnected.')
+        }
+      )
+    } catch (error) {
+      listener.stop()
+      setVoiceNotice(`Microphone unavailable: ${cleanError(error)}`)
+      return
+    }
+    micRef.current = listener
+    voiceOnRef.current = true
+    setVoiceOn(true)
+  }
+
+  function stopVoice(): void {
+    voiceOnRef.current = false
+    setVoiceOn(false)
+    setVoiceLevel(0)
+    const mic = micRef.current
+    micRef.current = null
+    mic?.stop()
+    stopSpeaking()
+  }
+
+  function toggleVoice(): void {
+    if (voiceOnRef.current) stopVoice()
+    else void startVoice()
+  }
+
+  speakRef.current = speakReply
+  sendRef.current = send
+  handleVoiceRef.current = handleVoiceSegment
+
+  const newChat = async (): Promise<void> => {
+    if (busy) return
+    lastSavedRef.current = JSON.stringify(persistableEntries(entries))
     await window.smartide.chat.reset()
+    setActiveId(null)
     setEntries([])
     setInput('')
     setPendingAttachments([])
     setAttachError(null)
+    setSideTabs([])
+    setActiveSideId(null)
+    setUsage(null)
+    streamTargetRef.current = 'main'
+    inputRef.current?.focus()
+  }
+
+  const openConversation = async (id: string): Promise<void> => {
+    if (busy) return
+    setNavigatorOpen(false)
+    if (id === activeId) return
+    const record = await window.smartide.conversations.get(id).catch(() => null)
+    if (!record) return
+    hydrateConversation(record)
+    setInput('')
+    setPendingAttachments([])
+    setAttachError(null)
+  }
+
+  const forkChat = async (): Promise<void> => {
+    if (busy) return
+    const record = await window.smartide.conversations
+      .fork(activeId, persistableEntries(entries))
+      .catch(() => null)
+    if (!record) return
+    rememberConversation(record)
+    hydrateConversation(record)
+    setNavigatorOpen(false)
+  }
+
+  const removeConversation = async (id: string): Promise<void> => {
+    if (busy) return
+    await window.smartide.conversations.delete(id).catch(() => false)
+    setConversations((previous) => previous.filter((item) => item.id !== id))
+    if (id === activeId) {
+      await window.smartide.chat.reset()
+      lastSavedRef.current = '[]'
+      setActiveId(null)
+      setEntries([])
+      setSideTabs([])
+      setActiveSideId(null)
+    }
+  }
+
+  const closeSideTab = (id: number): void => {
+    if (busy && activeSideId === id) return
+    setSideTabs((previous) => previous.filter((tab) => tab.id !== id))
+    if (activeSideId === id) setActiveSideId(null)
+  }
+
+  const onComposerDrop = (event: ReactDragEvent<HTMLDivElement>): void => {
+    const raw =
+      event.dataTransfer.getData('text/uri-list') || event.dataTransfer.getData('text/plain')
+    if (!raw.trim()) return
+    event.preventDefault()
+    const links = raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#'))
+    if (!links.length) return
+    const dropped = links.join('\n')
+    setInput((previous) => (previous.trim() ? `${previous.trimEnd()}\n${dropped}` : dropped))
     inputRef.current?.focus()
   }
 
@@ -511,6 +879,18 @@ export function ChatPanel({
   }
 
   const model = status?.model ?? ''
+  const visibleEntries =
+    activeSideId === null
+      ? entries
+      : (sideTabs.find((tab) => tab.id === activeSideId)?.entries ?? [])
+  const filteredConversations = conversations.filter((conversation) => {
+    const query = convQuery.trim().toLowerCase()
+    if (!query) return true
+    return (
+      conversation.title.toLowerCase().includes(query) ||
+      conversation.preview.toLowerCase().includes(query)
+    )
+  })
   const agentPlan =
     plans.find((plan) => plan.status === 'running' || plan.status === 'interrupted') ??
     plans.find((plan) => plan.steps.some((step) => step.runId)) ??
@@ -531,7 +911,7 @@ export function ChatPanel({
       <div className="chat-head">
         <div className="chat-head-text">
           <span className="chat-title">Assistant</span>
-          {!guest && (
+          {!guest && view === 'chat' && (
             <select
               className="chat-model-select"
               value={model}
@@ -553,19 +933,157 @@ export function ChatPanel({
           )}
         </div>
         <div className="chat-head-actions">
-          <button className="ide-mini" onClick={() => void newChat()} disabled={busy} title="Start a new chat">
-            New
-          </button>
-          <button className="ide-mini" onClick={() => void undo()} disabled={busy} title="Undo the last file edit">
-            Undo
-          </button>
+          {!guest && view === 'chat' && (
+            <>
+              <button
+                className={navigatorOpen ? 'ide-mini on' : 'ide-mini'}
+                onClick={() => setNavigatorOpen((value) => !value)}
+                title="Conversation history"
+                aria-pressed={navigatorOpen}
+              >
+                Chats
+              </button>
+              <button
+                className="ide-mini"
+                onClick={() => void forkChat()}
+                disabled={busy || entries.length === 0}
+                title="Fork this conversation into a new chat"
+              >
+                Fork
+              </button>
+            </>
+          )}
+          {view === 'chat' && (
+            <>
+              <button className="ide-mini" onClick={() => void newChat()} disabled={busy} title="Start a new chat">
+                New
+              </button>
+              <button className="ide-mini" onClick={() => void undo()} disabled={busy} title="Undo the last file edit">
+                Undo
+              </button>
+            </>
+          )}
           <button className="ide-mini" onClick={onClose} title="Hide the assistant" aria-label="Hide assistant">
             ×
           </button>
         </div>
       </div>
 
-      {!guest && agentPlan && agentPlan.steps.length > 0 && (
+      {!guest && (
+        <div className="chat-view-tabs" role="tablist" aria-label="Assistant view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === 'chat'}
+            className={view === 'chat' ? 'chat-view-tab on' : 'chat-view-tab'}
+            onClick={() => setView('chat')}
+          >
+            Chat
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === 'design'}
+            className={view === 'design' ? 'chat-view-tab on' : 'chat-view-tab'}
+            onClick={() => setView('design')}
+          >
+            Design
+          </button>
+        </div>
+      )}
+
+      {view === 'design' && !guest && <DesignWorkspace variant="embedded" />}
+
+      {view === 'chat' && (
+        <>
+      {!guest && navigatorOpen && (
+        <div className="chat-nav" aria-label="Conversation history">
+          <input
+            className="chat-nav-search"
+            value={convQuery}
+            onChange={(event) => setConvQuery(event.target.value)}
+            placeholder="Search conversations"
+            spellCheck={false}
+            autoFocus
+          />
+          <div className="chat-nav-list">
+            {filteredConversations.length === 0 && (
+              <div className="chat-nav-empty">
+                {conversations.length === 0 ? 'No saved conversations yet.' : 'No matches.'}
+              </div>
+            )}
+            {filteredConversations.map((conversation) => (
+              <div
+                key={conversation.id}
+                className={conversation.id === activeId ? 'chat-nav-item on' : 'chat-nav-item'}
+              >
+                <button
+                  type="button"
+                  className="chat-nav-open"
+                  onClick={() => void openConversation(conversation.id)}
+                  disabled={busy && conversation.id !== activeId}
+                  title={conversation.preview || conversation.title}
+                >
+                  <span className="chat-nav-title">{conversation.title}</span>
+                  <span className="chat-nav-meta">
+                    {conversation.entryCount} entries · {formatConversationTime(conversation.updatedAt)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-nav-del"
+                  onClick={() => void removeConversation(conversation.id)}
+                  disabled={busy}
+                  title={`Delete ${conversation.title}`}
+                  aria-label={`Delete conversation ${conversation.title}`}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!guest && sideTabs.length > 0 && (
+        <div className="chat-tabs" role="tablist" aria-label="Side questions">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSideId === null}
+            className={activeSideId === null ? 'chat-tab on' : 'chat-tab'}
+            onClick={() => setActiveSideId(null)}
+          >
+            Main chat
+          </button>
+          {sideTabs.map((tab) => (
+            <span key={tab.id} className={activeSideId === tab.id ? 'chat-tab on' : 'chat-tab'}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSideId === tab.id}
+                className="chat-tab-label"
+                onClick={() => setActiveSideId(tab.id)}
+                title={`/btw: ${tab.title}`}
+              >
+                ↳ {tab.title}
+              </button>
+              <button
+                type="button"
+                className="chat-tab-x"
+                onClick={() => closeSideTab(tab.id)}
+                disabled={busy && activeSideId === tab.id}
+                aria-label="Close side question"
+                title="Close side question"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {!guest && agentPlan && agentPlan.steps.length > 0 && activeSideId === null && (
         <div className="chat-agents" aria-label="Plan agents">
           {agentPlan.steps.map((step) => {
             const run = step.runId ? agentRuns.find((item) => item.id === step.runId) ?? null : null
@@ -624,7 +1142,7 @@ export function ChatPanel({
       )}
 
       <div className="chat-scroll" ref={scrollRef}>
-        {entries.length === 0 && (
+        {visibleEntries.length === 0 && activeSideId === null && (
           <div className="chat-empty">
             <p>
               {guest
@@ -638,7 +1156,7 @@ export function ChatPanel({
           </div>
         )}
 
-        {entries.map((entry) => {
+        {visibleEntries.map((entry) => {
           if (entry.kind === 'user') {
             return (
               <div key={`u-${entry.id}`} className="chat-entry user">
@@ -727,7 +1245,15 @@ export function ChatPanel({
         )}
       </div>
 
-      <div className="chat-compose">
+      <div
+        className="chat-compose"
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes('text/uri-list') || event.dataTransfer.types.includes('text/plain')) {
+            event.preventDefault()
+          }
+        }}
+        onDrop={onComposerDrop}
+      >
         <div className="modes chat-modes" role="group" aria-label="Assistant mode">
           {(['plan', 'solve', 'explain'] as Mode[]).map((value) => (
             <button
@@ -776,6 +1302,34 @@ export function ChatPanel({
           </div>
         )}
         {attachError && <div className="chat-attach-error">{attachError}</div>}
+        {(voiceOn || voiceNotice) && (
+          <div className={`chat-voice-bar ${voiceOn ? 'on' : ''}`}>
+            {voiceOn && (
+              <span
+                className={`chat-voice-dot ${speaking ? 'speaking' : 'listening'}`}
+                style={{ opacity: 0.35 + Math.min(0.65, voiceLevel * 3) }}
+              />
+            )}
+            <span className="chat-voice-text">
+              {voiceOn
+                ? speaking
+                  ? 'Speaking reply — microphone paused'
+                  : 'Listening — pause to send, replies are read aloud'
+                : voiceNotice}
+            </span>
+            {voiceOn && (
+              <button type="button" className="ide-mini" onClick={stopVoice}>
+                Stop voice
+              </button>
+            )}
+            {!voiceOn && voiceNotice && (
+              <button type="button" className="ide-mini" onClick={() => setVoiceNotice(null)}>
+                Dismiss
+              </button>
+            )}
+          </div>
+        )}
+        {voiceOn && voiceNotice && <div className="chat-attach-error">{voiceNotice}</div>}
         <textarea
           ref={inputRef}
           value={input}
@@ -785,7 +1339,9 @@ export function ChatPanel({
           spellCheck={false}
           placeholder={
             projects.length
-              ? MODE_PLACEHOLDER[mode]
+              ? activeSideId !== null
+                ? 'Side question — answers stay out of the main chat history…'
+                : MODE_PLACEHOLDER[mode]
               : 'Open a project folder to chat about the code'
           }
         />
@@ -802,10 +1358,34 @@ export function ChatPanel({
                 Attach
               </button>
             )}
+            {!guest && (
+              <button
+                type="button"
+                className={`ide-mini chat-voice-btn ${voiceOn ? 'on' : ''}`}
+                onClick={toggleVoice}
+                disabled={!projects.length}
+                title="Hands-free voice mode: speak to send messages and hear replies read aloud"
+              >
+                {voiceOn ? (speaking ? 'Speaking' : 'Listening') : 'Voice'}
+              </button>
+            )}
+            {usage && (
+              <span
+                className={`chat-usage ${usage.percent >= 80 ? 'warn' : ''}`}
+                title={`Last turn: ${formatTokenCount(usage.inputTokens)} input + ${formatTokenCount(usage.outputTokens)} output tokens${usage.estimated ? ' (estimated — the provider did not report usage)' : ''}. Context window ${formatTokenCount(usage.contextWindow)} for ${usage.model}.`}
+              >
+                <span className="chat-usage-meter">
+                  <span className="chat-usage-fill" style={{ width: `${Math.max(2, usage.percent)}%` }} />
+                </span>
+                <span className="chat-usage-text">
+                  {`${usage.estimated ? '~' : ''}${formatTokenCount(usage.contextTokens)} / ${formatTokenCount(usage.contextWindow)} · ${usage.percent}%`}
+                </span>
+              </span>
+            )}
             <span className="chat-hint">
               {guest
                 ? 'Enter sends · Shift+Enter newline · edits apply on the host'
-                : 'Enter sends · Shift+Enter newline · edits apply immediately'}
+                : '/btw for a side question · drag in links · Enter sends'}
             </span>
           </div>
           {busy ? (
@@ -815,7 +1395,7 @@ export function ChatPanel({
           ) : (
             <button
               className="primary"
-              onClick={send}
+              onClick={() => send()}
               disabled={(!input.trim() && pendingAttachments.length === 0) || !projects.length}
               title="Send"
             >
@@ -824,6 +1404,8 @@ export function ChatPanel({
           )}
         </div>
       </div>
+        </>
+      )}
     </aside>
   )
 }

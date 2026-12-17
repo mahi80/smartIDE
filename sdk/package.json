@@ -1,0 +1,23 @@
+{
+  "name": "smartide-sdk",
+  "version": "0.1.0",
+  "description": "Validators and helpers for SmartIDE plugins, subagents, workflows, automations, permission presets, model overrides and remote hosts",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  }
+}

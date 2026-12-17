@@ -191,3 +191,32 @@ test('attachment helpers sanitize names and format sizes', () => {
   assert.equal(formatAttachmentSize(2048), '2 KB')
   assert.equal(formatAttachmentSize(3 * 1024 * 1024), '3.0 MB')
 })
+
+test('binary and notebook attachments normalize and report in message parts', () => {
+  const normalized = normalizeChatAttachments([
+    { name: 'data.bin', mediaType: 'application/octet-stream', path: '.smartide/attachments/data.bin', size: 2048, binary: true },
+    { name: 'no-path.bin', mediaType: 'application/octet-stream', binary: true },
+    { name: 'analysis.ipynb', mediaType: 'application/x-ipynb+json', path: '.smartide/attachments/analysis.ipynb.txt', text: '# notebook text' }
+  ])
+  assert.equal(normalized.length, 2)
+  assert.deepEqual(normalized[0], {
+    name: 'data.bin',
+    mediaType: 'application/octet-stream',
+    path: '.smartide/attachments/data.bin',
+    size: 2048,
+    binary: true
+  })
+  const parts = attachmentMessageParts(normalized)
+  assert.deepEqual(parts.notes, [
+    'Attached file: data.bin (saved at .smartide/attachments/data.bin) (application/octet-stream, 2 KB; binary content was not inlined)',
+    'Attached Jupyter notebook: analysis.ipynb (saved at .smartide/attachments/analysis.ipynb.txt)'
+  ])
+  assert.deepEqual(parts.inlineTexts, [
+    {
+      name: 'analysis.ipynb',
+      path: '.smartide/attachments/analysis.ipynb.txt',
+      text: '# notebook text',
+      document: true
+    }
+  ])
+})

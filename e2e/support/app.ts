@@ -67,7 +67,7 @@ export async function launchSmartIde(fake: FakeAnthropic | null, options: Launch
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue
-    if (/^(ANTHROPIC_|OPENROUTER_|GROQ_|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|GL_TOKEN|SMARTIDE_)/.test(key)) continue
+    if (/^(ANTHROPIC_|OPENROUTER_|GROQ_|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|GL_TOKEN|SMARTIDE_(?!PYTHON$))/.test(key)) continue
     if (INHERITED_GIT_CONFIG.test(key)) continue
     env[key] = value
   }
@@ -199,8 +199,8 @@ type Fixtures = {
 }
 
 export const UNSUPPORTED_PLATFORM =
-  process.platform === 'win32'
-    ? 'The E2E suite supports Linux and macOS only: it drives bash, POSIX tools (pwd, touch) and a bash fake of cloudflared.'
+  process.platform === 'win32' && process.env.SMARTIDE_E2E_WINDOWS !== '1'
+    ? 'The E2E suite supports Linux and macOS only: it drives bash, POSIX tools (pwd, touch) and a bash fake of cloudflared. Set SMARTIDE_E2E_WINDOWS=1 to run platform-neutral specs (e.g. hub.spec.ts) on Windows.'
     : ''
 
 const extended = base.extend<Fixtures>({

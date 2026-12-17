@@ -3,8 +3,11 @@ import type { ReactElement } from 'react'
 import type {
   CollabState,
   LicenseStatus,
+  McpServerConfig,
+  McpServerView,
   ModelOption,
   PhonePairing,
+  PermissionPreset,
   PhoneStatus,
   Provider,
   RuntimeKind,
@@ -12,6 +15,7 @@ import type {
   UpdateStatus,
   WslStatus
 } from '../../shared/types'
+import { describePermissionPreset } from '../../shared/sandboxCore'
 import { cleanError } from './errors'
 import { IS_MAC, IS_WIN, MOD_ALT } from './platform'
 
@@ -59,13 +63,65 @@ const PG_HINTS: Record<SettingsStatus['pgUrlSource'], string> = {
   none: 'Optional. Without PostgreSQL, plan checkpoints are kept in a local file under the app data folder.'
 }
 
+const OPENCODE_HINTS: Record<SettingsStatus['openCodeKeySource'], string> = {
+  env: 'Using OPENCODE_API_KEY from the environment. It overrides any saved key.',
+  stored: 'An OpenCode Console key is saved and encrypted for this user account.',
+  none:
+    'Add an OpenCode Console key (opencode.ai) for the OpenCode backend. Free models are listed first, but opencode.ai only serves them to OpenCode clients and OpenCode Console / Go accounts.'
+}
+
+const GEMINI_HINTS: Record<SettingsStatus['geminiKeySource'], string> = {
+  env: 'Using GEMINI_API_KEY (or GOOGLE_API_KEY) from the environment. It overrides any saved key.',
+  stored: 'A Gemini API key is saved and encrypted for this user account.',
+  none:
+    'Add a personal Gemini API key from Google AI Studio (aistudio.google.com/apikey) for the Gemini backend. Flash models have a free tier.'
+}
+
 const PROVIDER_HINTS: Record<Provider, string> = {
   anthropic:
     'Claude models are read from your Anthropic key. The key stays encrypted on this device.',
   qoder:
     'Runs through the Qoder CLI signed in on this device, using your Qoder plan. No Anthropic key is needed.',
   'claude-cli':
-    'Runs through the Claude Code CLI signed in with your Claude subscription seat. No Anthropic key is needed.'
+    'Runs through the Claude Code CLI signed in with your Claude subscription seat. No Anthropic key is needed.',
+  opencode:
+    'Runs through OpenCode (opencode.ai) with an OpenAI-compatible API key. 130+ models are listed with the free ones first; chat, planner, design docs, runs and tests all use the selected model.',
+  gemini:
+    'Runs through the Gemini API with your own Google AI Studio key. Gemini 4 / 2.5 family models are listed with the free-tier Flash models marked; chat, planner, design docs and runs all use the selected model.'
+}
+
+function parseMcpArgs(raw: string): string[] {
+  const args: string[] = []
+  let current = ''
+  let quote: '"' | "'" | null = null
+  for (const ch of raw) {
+    if (quote) {
+      if (ch === quote) quote = null
+      else current += ch
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        args.push(current)
+        current = ''
+      }
+    } else {
+      current += ch
+    }
+  }
+  if (current) args.push(current)
+  return args
+}
+
+function parseMcpEnv(raw: string): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const line of raw.split(/\r?\n/)) {
+    const index = line.indexOf('=')
+    if (index <= 0) continue
+    const key = line.slice(0, index).trim()
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) env[key] = line.slice(index + 1)
+  }
+  return env
 }
 
 function readStoredRoots(): string[] {
@@ -86,7 +142,15 @@ function formatExpiry(timestamp: number): string {
 export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElement {
   const [keyDraft, setKeyDraft] = useState('')
   const [openRouterDraft, setOpenRouterDraft] = useState('')
+  const [openCodeDraft, setOpenCodeDraft] = useState('')
+  const [geminiDraft, setGeminiDraft] = useState('')
   const [groqDraft, setGroqDraft] = useState('')
+  const [mcpServers, setMcpServers] = useState<McpServerView[]>([])
+  const [mcpBusy, setMcpBusy] = useState(false)
+  const [mcpName, setMcpName] = useState('')
+  const [mcpCommand, setMcpCommand] = useState('')
+  const [mcpArgs, setMcpArgs] = useState('')
+  const [mcpEnv, setMcpEnv] = useState('')
   const [githubDraft, setGithubDraft] = useState('')
   const [gitlabDraft, setGitlabDraft] = useState('')
   const [pgDraft, setPgDraft] = useState('')
@@ -121,6 +185,14 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [wslBusy, setWslBusy] = useState(false)
   const [clickThrough, setClickThrough] = useState(false)
   const [teamLead, setTeamLead] = useState(true)
+  const [privacyShield, setPrivacyShield] = useState(false)
+  const [permissionPreset, setPermissionPreset] = useState<PermissionPreset>('workspace')
+  const [allowlistDraft, setAllowlistDraft] = useState('')
+  const [allowlistDirty, setAllowlistDirty] = useState(false)
+  const [otelDraft, setOtelDraft] = useState('')
+  const [otelDirty, setOtelDirty] = useState(false)
+  const [diagBusy, setDiagBusy] = useState(false)
+  const [diagMessage, setDiagMessage] = useState<string | null>(null)
   const copiedTimer = useRef<number | null>(null)
 
   useEffect(() => {
@@ -195,13 +267,25 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         ? status.qoderModel
         : status.provider === 'claude-cli'
           ? status.claudeModel
-          : status.model
+          : status.provider === 'opencode'
+            ? status.openCodeModel
+            : status.provider === 'gemini'
+              ? status.geminiModel
+              : status.model
     )
     setRuntime(status.runtime)
     setDistro(status.wslDistro)
     setClickThrough(status.overlayClickThrough)
     setTeamLead(status.teamLeadReview)
   }, [status])
+
+  useEffect(() => {
+    if (!status) return
+    setPrivacyShield(status.privacyShield)
+    setPermissionPreset(status.permissionPreset)
+    if (!allowlistDirty) setAllowlistDraft(status.urlAllowlist.join('\n'))
+    if (!otelDirty) setOtelDraft(status.otelEndpoint)
+  }, [status, allowlistDirty, otelDirty])
 
   useEffect(() => window.smartide.onIgnoreMouse((ignored) => setClickThrough(ignored)), [])
 
@@ -228,6 +312,95 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       onStatus(result.status)
     } catch (error) {
       setMessage(cleanError(error))
+    }
+  }
+
+  const choosePrivacyShield = async (next: boolean): Promise<void> => {
+    if (next === privacyShield) return
+    try {
+      const result = await window.smartide.settings.savePrivacyShield(next)
+      if (!result.ok) {
+        setMessage(result.error ?? 'Could not save the privacy setting.')
+        return
+      }
+      setPrivacyShield(result.status.privacyShield)
+      onStatus(result.status)
+      setMessage(
+        next
+          ? 'Screen-share privacy shield is on: SmartIDE windows are excluded from screen capture.'
+          : 'Screen-share privacy shield is off.'
+      )
+    } catch (error) {
+      setMessage(cleanError(error))
+    }
+  }
+
+  const choosePermissionPreset = async (next: PermissionPreset): Promise<void> => {
+    if (next === permissionPreset) return
+    try {
+      const result = await window.smartide.settings.savePermissionPreset(next)
+      if (!result.ok) {
+        setMessage(result.error ?? 'Could not save the permission preset.')
+        return
+      }
+      setPermissionPreset(result.status.permissionPreset)
+      onStatus(result.status)
+      setMessage(`Permission preset set to ${next}.`)
+    } catch (error) {
+      setMessage(cleanError(error))
+    }
+  }
+
+  const saveAllowlist = async (): Promise<void> => {
+    try {
+      const entries = allowlistDraft
+        .split(/[\n,]/)
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+      const result = await window.smartide.settings.saveUrlAllowlist(entries)
+      if (!result.ok) {
+        setMessage(result.error ?? 'Could not save the URL allowlist.')
+        return
+      }
+      setAllowlistDirty(false)
+      setAllowlistDraft(result.status.urlAllowlist.join('\n'))
+      onStatus(result.status)
+      setMessage(entries.length ? 'Enterprise URL allowlist saved.' : 'Enterprise URL allowlist cleared.')
+    } catch (error) {
+      setMessage(cleanError(error))
+    }
+  }
+
+  const saveOtel = async (): Promise<void> => {
+    try {
+      const result = await window.smartide.settings.saveOtelEndpoint(otelDraft.trim())
+      if (!result.ok) {
+        setMessage(result.error ?? 'Could not save the OpenTelemetry endpoint.')
+        return
+      }
+      setOtelDirty(false)
+      setOtelDraft(result.status.otelEndpoint)
+      onStatus(result.status)
+      setMessage(result.status.otelEndpoint ? 'OpenTelemetry export endpoint saved.' : 'OpenTelemetry export disabled.')
+    } catch (error) {
+      setMessage(cleanError(error))
+    }
+  }
+
+  const exportDiagnostics = async (): Promise<void> => {
+    setDiagBusy(true)
+    setDiagMessage(null)
+    try {
+      const result = await window.smartide.settings.exportDiagnostics(true)
+      if (result.canceled || !result.path) {
+        setDiagMessage('Diagnostics export canceled.')
+        return
+      }
+      setDiagMessage(`Saved diagnostics bundle (${Math.max(1, Math.round(result.bytes / 1024))} KB) to ${result.path}`)
+    } catch (error) {
+      setDiagMessage(cleanError(error))
+    } finally {
+      setDiagBusy(false)
     }
   }
 
@@ -276,6 +449,19 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     void loadModels(activeProvider)
   }, [activeProvider, loadModels])
 
+  useEffect(() => {
+    let alive = true
+    void window.smartide.settings
+      .listMcpServers()
+      .then((servers) => {
+        if (alive) setMcpServers(servers)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+
   const saveKey = async (): Promise<void> => {
     if (!keyDraft.trim()) {
       setMessage('Paste a key first.')
@@ -310,8 +496,130 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     }
   }
 
-  const saveGroq = async (): Promise<void> => {
-    if (!groqDraft.trim()) {
+  const saveOpenCode = async (): Promise<void> => {
+    if (!openCodeDraft.trim()) {
+      setMessage('Paste an OpenCode key first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveOpenCodeKey(openCodeDraft)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setOpenCodeDraft('')
+      setMessage('OpenCode key encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the OpenCode key.')
+    }
+  }
+
+  const saveGemini = async (): Promise<void> => {
+    if (!geminiDraft.trim()) {
+      setMessage('Paste a Gemini API key first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveGeminiKey(geminiDraft)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setGeminiDraft('')
+      setMessage('Gemini API key encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the Gemini API key.')
+    }
+  }
+
+  const persistMcp = async (
+    next: McpServerConfig[],
+    okMessage: string
+  ): Promise<boolean> => {
+    setMcpBusy(true)
+    try {
+      const result = await window.smartide.settings.saveMcpServers(next)
+      if (result.ok) {
+        setMcpServers(result.servers)
+        setMessage(okMessage)
+        return true
+      }
+      setMessage(result.error ?? 'Could not save the MCP servers.')
+      return false
+    } catch (error) {
+      setMessage(cleanError(error))
+      return false
+    } finally {
+      setMcpBusy(false)
+    }
+  }
+
+  const addMcpServer = async (): Promise<void> => {
+    const name = mcpName.trim()
+    const command = mcpCommand.trim()
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) {
+      setMessage('MCP server name: letters, numbers, dashes or underscores (max 40).')
+      return
+    }
+    if (!command) {
+      setMessage('Enter the MCP server command.')
+      return
+    }
+    const saved = await persistMcp(
+      [
+        ...mcpServers.map((server) => ({
+          name: server.name,
+          command: server.command,
+          args: server.args,
+          enabled: server.enabled,
+          keepEnv: true
+        })),
+        {
+          name,
+          command,
+          args: parseMcpArgs(mcpArgs),
+          env: parseMcpEnv(mcpEnv),
+          enabled: true,
+          keepEnv: false
+        }
+      ],
+      'MCP server saved.'
+    )
+    if (saved) {
+      setMcpName('')
+      setMcpCommand('')
+      setMcpArgs('')
+      setMcpEnv('')
+    }
+  }
+
+  const toggleMcpServer = async (target: McpServerView): Promise<void> => {
+    await persistMcp(
+      mcpServers.map((server) => ({
+        name: server.name,
+        command: server.command,
+        args: server.args,
+        enabled: server.name === target.name ? !server.enabled : server.enabled,
+        keepEnv: true
+      })),
+      target.enabled ? `Disabled MCP server ${target.name}.` : `Enabled MCP server ${target.name}.`
+    )
+  }
+
+  const removeMcpServer = async (target: McpServerView): Promise<void> => {
+    await persistMcp(
+      mcpServers
+        .filter((server) => server.name !== target.name)
+        .map((server) => ({
+          name: server.name,
+          command: server.command,
+          args: server.args,
+          enabled: server.enabled,
+          keepEnv: true
+        })),
+      `Removed MCP server ${target.name}.`
+    )
+  }
+
+  const saveGroq = async (): Promise<void> => {    if (!groqDraft.trim()) {
       setMessage('Paste a Groq key first.')
       return
     }
@@ -390,7 +698,11 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           ? 'Using the Qoder CLI.'
           : next === 'claude-cli'
             ? 'Using the Claude Code CLI.'
-            : 'Using the Claude API.'
+            : next === 'opencode'
+              ? 'Using OpenCode.'
+              : next === 'gemini'
+                ? 'Using the Gemini API.'
+                : 'Using the Claude API.'
       )
     } else {
       setMessage(result.error ?? 'Could not switch providers.')
@@ -506,7 +818,11 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
             ? status.qoderModel
             : provider === 'claude-cli'
               ? status.claudeModel
-              : status.model
+              : provider === 'opencode'
+                ? status.openCodeModel
+                : provider === 'gemini'
+                  ? status.geminiModel
+                  : status.model
         )
       }
     }
@@ -743,6 +1059,104 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           fixes come along.
         </p>
 
+        <span className="field-label">Screen-share privacy shield</span>
+        <div className="segmented" role="group" aria-label="Screen-share privacy shield">
+          <button
+            type="button"
+            className={privacyShield ? 'seg on' : 'seg'}
+            aria-pressed={privacyShield}
+            onClick={() => void choosePrivacyShield(true)}
+          >
+            On
+          </button>
+          <button
+            type="button"
+            className={privacyShield ? 'seg' : 'seg on'}
+            aria-pressed={!privacyShield}
+            onClick={() => void choosePrivacyShield(false)}
+          >
+            Off
+          </button>
+        </div>
+        <p className="hint">
+          Excludes SmartIDE windows from screen capture and screen sharing (Windows and macOS
+          content protection). The floating overlay and interviewer pop-out are always excluded
+          from capture. Env override: SMARTIDE_PRIVACY_SHIELD.
+        </p>
+
+        <span className="field-label">Agent &amp; terminal permission preset</span>
+        <div className="segmented" role="group" aria-label="Permission preset">
+          {(['read-only', 'workspace', 'unrestricted'] as const).map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className={permissionPreset === preset ? 'seg on' : 'seg'}
+              aria-pressed={permissionPreset === preset}
+              onClick={() => void choosePermissionPreset(preset)}
+              title={describePermissionPreset(preset)}
+            >
+              {preset === 'read-only' ? 'Read-only' : preset === 'workspace' ? 'Workspace' : 'Unrestricted'}
+            </button>
+          ))}
+        </div>
+        <p className="hint">
+          {describePermissionPreset(permissionPreset)} Applies to agent file edits, commands, MCP calls and terminal
+          input. Env override: SMARTIDE_PERMISSION_PRESET.
+        </p>
+
+        <label className="field">
+          <span>Enterprise URL allowlist</span>
+          <textarea
+            rows={3}
+            value={allowlistDraft}
+            placeholder={'github.com\n*.your-company.com'}
+            spellCheck={false}
+            onChange={(event) => {
+              setAllowlistDraft(event.target.value)
+              setAllowlistDirty(true)
+            }}
+          />
+        </label>
+        <button className="ghost wide" onClick={() => void saveAllowlist()}>
+          Save allowlist
+        </button>
+        <p className="hint">
+          One host per line; *.example.com matches subdomains only. When set, outbound links and
+          the built-in browser can only reach listed hosts (localhost is always allowed). Env
+          override: SMARTIDE_URL_ALLOWLIST.
+        </p>
+
+        <label className="field">
+          <span>OpenTelemetry export endpoint (OTLP/HTTP JSON)</span>
+          <input
+            type="url"
+            value={otelDraft}
+            placeholder="https://collector.example.com:4318"
+            spellCheck={false}
+            onChange={(event) => {
+              setOtelDraft(event.target.value)
+              setOtelDirty(true)
+            }}
+          />
+        </label>
+        <button className="ghost wide" onClick={() => void saveOtel()}>
+          Save endpoint
+        </button>
+        <p className="hint">
+          Chat usage spans (provider, model, input/output tokens, context usage) are posted to
+          /v1/traces. Leave empty to disable. Env override: OTEL_EXPORTER_OTLP_ENDPOINT.
+        </p>
+
+        <span className="field-label">Diagnostics bundle</span>
+        <button className="ghost wide" onClick={() => void exportDiagnostics()} disabled={diagBusy}>
+          {diagBusy ? 'Packaging…' : 'Export diagnostics (.zip)'}
+        </button>
+        <p className="hint">
+          Compressed ZIP with system info, redacted settings status, conversation index and tail
+          of the logs. API keys and settings.json are never included.
+        </p>
+        {diagMessage && <p className="hint">{diagMessage}</p>}
+
         <span className="field-label">Backend</span>
         <div className="segmented" role="group" aria-label="Backend">
           <button
@@ -771,6 +1185,24 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
             disabled={saving}
           >
             Claude CLI
+          </button>
+          <button
+            type="button"
+            className={provider === 'opencode' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'opencode'}
+            onClick={() => void chooseProvider('opencode')}
+            disabled={saving}
+          >
+            OpenCode
+          </button>
+          <button
+            type="button"
+            className={provider === 'gemini' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'gemini'}
+            onClick={() => void chooseProvider('gemini')}
+            disabled={saving}
+          >
+            Gemini
           </button>
         </div>
         <p className="hint">{PROVIDER_HINTS[provider]}</p>
@@ -810,7 +1242,11 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
                 ? 'Reading your Qoder account…'
                 : provider === 'claude-cli'
                   ? 'Using Claude Code model aliases…'
-                  : 'Reading your Anthropic account…'
+                  : provider === 'opencode'
+                    ? 'Reading the OpenCode model list…'
+                    : provider === 'gemini'
+                      ? 'Reading the Gemini model list…'
+                      : 'Reading your Anthropic account…'
               : `${models.length} available`}
           </span>
         </div>
@@ -850,6 +1286,46 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         <p className="hint">{status ? OPENROUTER_HINTS[status.openRouterKeySource] : 'Checking…'}</p>
         <button className="ghost wide" onClick={saveOpenRouter} disabled={saving}>
           Save OpenRouter key
+        </button>
+
+        <label className="field">
+          <span>OpenCode API key — OpenCode backend (opencode.ai)</span>
+          <input
+            type="password"
+            value={openCodeDraft}
+            onChange={(event) => setOpenCodeDraft(event.target.value)}
+            placeholder={
+              status && status.openCodeKeySource !== 'none'
+                ? 'Paste a new key to replace the saved one'
+                : 'OpenCode Console key'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">{status ? OPENCODE_HINTS[status.openCodeKeySource] : 'Checking…'}</p>
+        <button className="ghost wide" onClick={saveOpenCode} disabled={saving}>
+          Save OpenCode key
+        </button>
+
+        <label className="field">
+          <span>Gemini API key — Gemini backend (Google AI Studio)</span>
+          <input
+            type="password"
+            value={geminiDraft}
+            onChange={(event) => setGeminiDraft(event.target.value)}
+            placeholder={
+              status && status.geminiKeySource !== 'none'
+                ? 'Paste a new key to replace the saved one'
+                : 'AIza...'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">{status ? GEMINI_HINTS[status.geminiKeySource] : 'Checking…'}</p>
+        <button className="ghost wide" onClick={saveGemini} disabled={saving}>
+          Save Gemini key
         </button>
 
         <label className="field">
@@ -930,6 +1406,81 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         <p className="hint">{status ? PG_HINTS[status.pgUrlSource] : 'Checking…'}</p>
         <button className="ghost wide" onClick={() => void savePg()} disabled={saving}>
           Save PostgreSQL URL
+        </button>
+
+        <span className="field-label">MCP servers — tools for repo chat and Claude CLI</span>
+        <p className="hint">
+          Stdio MCP servers are started on demand for chat and passed to the Claude Code CLI. Env
+          values are stored encrypted and are never shown again; leave the env box empty when
+          re-adding to keep the saved values. In chat the user approves each MCP tool call with its
+          arguments.
+        </p>
+        {mcpServers.map((server) => (
+          <div className="model-row" key={server.name}>
+            <span className="hint">
+              {`${server.name} · ${server.command}${server.args.length ? ` ${server.args.join(' ')}` : ''}${
+                server.envKeys.length ? ` · env: ${server.envKeys.join(', ')}` : ''
+              }`}
+            </span>
+            <button
+              className="ghost"
+              onClick={() => void toggleMcpServer(server)}
+              disabled={mcpBusy}
+            >
+              {server.enabled ? 'Disable' : 'Enable'}
+            </button>
+            <button
+              className="ghost"
+              onClick={() => void removeMcpServer(server)}
+              disabled={mcpBusy}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        <label className="field">
+          <span>MCP server name</span>
+          <input
+            value={mcpName}
+            onChange={(event) => setMcpName(event.target.value)}
+            placeholder="filesystem"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="field">
+          <span>Command</span>
+          <input
+            value={mcpCommand}
+            onChange={(event) => setMcpCommand(event.target.value)}
+            placeholder="npx"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="field">
+          <span>Arguments (quote paths with spaces)</span>
+          <input
+            value={mcpArgs}
+            onChange={(event) => setMcpArgs(event.target.value)}
+            placeholder="-y @modelcontextprotocol/server-filesystem &quot;C:\projects\app&quot;"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="field">
+          <span>Environment (optional, KEY=value per line)</span>
+          <input
+            type="password"
+            value={mcpEnv}
+            onChange={(event) => setMcpEnv(event.target.value)}
+            placeholder="GITHUB_TOKEN=..."
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <button className="ghost wide" onClick={() => void addMcpServer()} disabled={mcpBusy}>
+          {mcpBusy ? 'Saving MCP server…' : 'Add MCP server'}
         </button>
 
         <span className="field-label">Live sharing — internet workspace</span>

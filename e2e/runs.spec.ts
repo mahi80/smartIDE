@@ -175,6 +175,9 @@ test.describe('background runs', () => {
     await expect(panel.locator('.runs-plan .runs-status')).toHaveText('done', { timeout: 60_000 })
     await expect(panel.locator('.runs-plan-progress')).toHaveText('2/2')
 
+    // The default team lead review starts automatically once the plan completes; merging waits for it.
+    await expect(panel.locator('.runs-tab:has(.runs-lead-badge) .runs-dot.done')).toHaveCount(1, { timeout: 30_000 })
+
     smart.ide.once('dialog', (dialog) => void dialog.accept())
     await panel.locator('.runs-plan-actions').getByRole('button', { name: 'Merge to main' }).click()
     await expect(panel.locator('.runs-notice')).toContainText('Plan merged into the current branch', { timeout: 30_000 })

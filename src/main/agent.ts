@@ -21,12 +21,25 @@ import { startQoderRun, type QoderRun } from './qoder'
 import {
   resolveApiKey,
   resolveClaudeCliModel,
+  resolveClaudeMcpServers,
+  resolveGeminiKey,
+  resolveGeminiModel,
   resolveModel,
+  resolveOpenCodeKey,
+  resolveOpenCodeModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveProvider,
   resolveQoderModel
 } from './settings'
+import {
+  GEMINI_CHAT_URL,
+  OPENCODE_CHAT_URL,
+  OPENROUTER_URL,
+  compatHttpError,
+  geminiHeaders,
+  openCodeHeaders
+} from './openRouterCore'
 import { getTranscriptContext } from './transcript'
 
 type StreamRequest = Parameters<Anthropic['messages']['stream']>[0]
@@ -34,8 +47,10 @@ type MessageParam = Extract<StreamRequest['messages'][number], { role: 'user' | 
 
 const NO_KEY =
   'No Anthropic or OpenRouter API key. Add one in Settings, or set ANTHROPIC_API_KEY before launching SmartIDE.'
-
-const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
+const OPENCODE_NO_KEY =
+  'SmartIDE is set to the OpenCode backend, but no OpenCode API key is saved. Add one in Settings.'
+const GEMINI_NO_KEY =
+  'SmartIDE is set to Gemini, but no Gemini API key is saved. Add one in Settings.'
 
 interface OpenRouterChunk {
   error?: { message?: string }
@@ -113,7 +128,11 @@ export class AgentRunner {
     try {
       const provider = resolveProvider()
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
+      const openCodeKey = provider === 'opencode' ? resolveOpenCodeKey() : null
+      const geminiKey = provider === 'gemini' ? resolveGeminiKey() : null
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
+      if (provider === 'opencode' && !openCodeKey) throw new Error(OPENCODE_NO_KEY)
+      if (provider === 'gemini' && !geminiKey) throw new Error(GEMINI_NO_KEY)
 
       this.send(IPC.captureState, 'capturing')
       let data: string
@@ -125,19 +144,19 @@ export class AgentRunner {
 
       this.send(IPC.agentStarted, { kind: 'capture', mode })
       const prompt = `[MODE: ${mode}] ${CAPTURE_PROMPTS[mode]}`
+      const content: MessageParam['content'] = [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
+        { type: 'text', text: prompt }
+      ]
       if (provider === 'qoder') {
         await this.qoderTurn(prompt, data, false)
       } else if (provider === 'claude-cli') {
         await this.claudeTurn(prompt, data, false)
+      } else if (provider === 'opencode' || provider === 'gemini') {
+        if (provider === 'opencode') await this.openCodeTurn(openCodeKey!, content, false)
+        else await this.geminiTurn(geminiKey!, content, false)
       } else {
-        await this.streamTurn(
-          apiKey,
-          [
-            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
-            { type: 'text', text: prompt }
-          ],
-          false
-        )
+        await this.streamTurn(apiKey, content, false)
       }
     } catch (error) {
       this.send(IPC.agentError, friendlyError(error))
@@ -160,7 +179,11 @@ export class AgentRunner {
 
       const provider = resolveProvider()
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
+      const openCodeKey = provider === 'opencode' ? resolveOpenCodeKey() : null
+      const geminiKey = provider === 'gemini' ? resolveGeminiKey() : null
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
+      if (provider === 'opencode' && !openCodeKey) throw new Error(OPENCODE_NO_KEY)
+      if (provider === 'gemini' && !geminiKey) throw new Error(GEMINI_NO_KEY)
 
       const request = trimmed || 'Explain the highlighted selection.'
       this.send(IPC.agentStarted, { kind: 'text', mode, text: request })
@@ -172,6 +195,9 @@ export class AgentRunner {
         await this.qoderTurn(prompt)
       } else if (provider === 'claude-cli') {
         await this.claudeTurn(prompt)
+      } else if (provider === 'opencode' || provider === 'gemini') {
+        if (provider === 'opencode') await this.openCodeTurn(openCodeKey!, [{ type: 'text', text: prompt }])
+        else await this.geminiTurn(geminiKey!, [{ type: 'text', text: prompt }])
       } else {
         await this.streamTurn(apiKey!, [{ type: 'text', text: prompt }])
       }
@@ -190,7 +216,11 @@ export class AgentRunner {
 
       const provider = resolveProvider()
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
+      const openCodeKey = provider === 'opencode' ? resolveOpenCodeKey() : null
+      const geminiKey = provider === 'gemini' ? resolveGeminiKey() : null
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
+      if (provider === 'opencode' && !openCodeKey) throw new Error(OPENCODE_NO_KEY)
+      if (provider === 'gemini' && !geminiKey) throw new Error(GEMINI_NO_KEY)
 
       this.send(IPC.captureState, 'capturing')
       let data: string | null = null
@@ -226,6 +256,11 @@ export class AgentRunner {
             { type: 'text', text: prompt }
           ]
         : [{ type: 'text', text: prompt }]
+      if (provider === 'opencode' || provider === 'gemini') {
+        if (provider === 'opencode') await this.openCodeTurn(openCodeKey!, content)
+        else await this.geminiTurn(geminiKey!, content)
+        return
+      }
       await this.streamTurn(apiKey, content)
     } catch (error) {
       this.send(IPC.agentError, friendlyError(error))
@@ -290,7 +325,11 @@ export class AgentRunner {
   private async evaluateOne(question: string): Promise<EvalAnswerTiming> {
     const provider = resolveProvider()
     const apiKey = provider === 'anthropic' ? resolveApiKey() : null
+    const openCodeKey = provider === 'opencode' ? resolveOpenCodeKey() : null
+    const geminiKey = provider === 'gemini' ? resolveGeminiKey() : null
     if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
+    if (provider === 'opencode' && !openCodeKey) throw new Error(OPENCODE_NO_KEY)
+    if (provider === 'gemini' && !geminiKey) throw new Error(GEMINI_NO_KEY)
 
     const prompt = buildAnswerPrompt({ mode: 'explain', question })
     const context = await this.answerContext(true)
@@ -318,12 +357,32 @@ export class AgentRunner {
         prompt: context ? `${context}\n\n${prompt}` : prompt,
         model: resolveClaudeCliModel(),
         imagePath: null,
+        mcpServers: resolveClaudeMcpServers(),
         onText: emit
       })
       this.evalClaude = run
       const text = await run.done
       if (!text.trim() && !this.evalCancelRequested) {
         throw new Error('Claude Code returned an empty response.')
+      }
+    } else if (provider === 'opencode' || provider === 'gemini') {
+      const system = context ? `${SYSTEM_PROMPT}\n\n${context}` : SYSTEM_PROMPT
+      const controller = new AbortController()
+      this.evalAbort = controller
+      try {
+        const messages: OpenRouterMessage[] = [
+          { role: 'system', content: system },
+          { role: 'user', content: prompt }
+        ]
+        const text =
+          provider === 'opencode'
+            ? await readOpenCodeStream(openCodeKey!, messages, controller.signal, emit)
+            : await readGeminiStream(geminiKey!, messages, controller.signal, emit)
+        if (!text.trim() && !this.evalCancelRequested) {
+          throw new Error(`${provider === 'opencode' ? 'OpenCode' : 'Gemini'} returned an empty response.`)
+        }
+      } finally {
+        this.evalAbort = null
       }
     } else {
       const system = context ? `${SYSTEM_PROMPT}\n\n${context}` : SYSTEM_PROMPT
@@ -405,6 +464,7 @@ export class AgentRunner {
         prompt: fullPrompt,
         model: resolveClaudeCliModel(),
         imagePath,
+        mcpServers: resolveClaudeMcpServers(),
         onText: (text) => this.send(IPC.agentDelta, text)
       })
       this.activeClaude = run
@@ -562,6 +622,84 @@ export class AgentRunner {
     })
   }
 
+  private async openCodeTurn(
+    key: string,
+    content: MessageParam['content'],
+    includePrep = true
+  ): Promise<void> {
+    this.history = stripImages(this.history)
+    this.history.push({ role: 'user', content })
+    try {
+      const prep = await this.answerContext(includePrep)
+      const controller = new AbortController()
+      this.activeAbort = controller
+      const messages: OpenRouterMessage[] = [
+        { role: 'system', content: prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT },
+        ...toOpenRouterMessages(this.history)
+      ]
+      const text = await readOpenCodeStream(key, messages, controller.signal, (delta) => {
+        this.send(IPC.agentDelta, delta)
+      })
+      if (!text.trim() && !this.cancelRequested) {
+        throw new Error('OpenCode returned an empty response.')
+      }
+      this.maybeEmitHighlight(text)
+      this.history.push({ role: 'assistant', content: text || '(empty response)' })
+      this.trimHistory()
+      this.send(IPC.agentFinal, { aborted: this.cancelRequested })
+    } catch (error) {
+      if (this.history[this.history.length - 1]?.role === 'user') this.history.pop()
+      if (this.aborted(error)) {
+        this.send(IPC.agentFinal, { aborted: true })
+      } else {
+        this.send(IPC.agentError, friendlyError(error))
+      }
+    } finally {
+      this.activeAbort = null
+      this.busy = false
+      this.cancelRequested = false
+    }
+  }
+
+  private async geminiTurn(
+    key: string,
+    content: MessageParam['content'],
+    includePrep = true
+  ): Promise<void> {
+    this.history = stripImages(this.history)
+    this.history.push({ role: 'user', content })
+    try {
+      const prep = await this.answerContext(includePrep)
+      const controller = new AbortController()
+      this.activeAbort = controller
+      const messages: OpenRouterMessage[] = [
+        { role: 'system', content: prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT },
+        ...toOpenRouterMessages(this.history)
+      ]
+      const text = await readGeminiStream(key, messages, controller.signal, (delta) => {
+        this.send(IPC.agentDelta, delta)
+      })
+      if (!text.trim() && !this.cancelRequested) {
+        throw new Error('Gemini returned an empty response.')
+      }
+      this.maybeEmitHighlight(text)
+      this.history.push({ role: 'assistant', content: text || '(empty response)' })
+      this.trimHistory()
+      this.send(IPC.agentFinal, { aborted: this.cancelRequested })
+    } catch (error) {
+      if (this.history[this.history.length - 1]?.role === 'user') this.history.pop()
+      if (this.aborted(error)) {
+        this.send(IPC.agentFinal, { aborted: true })
+      } else {
+        this.send(IPC.agentError, friendlyError(error))
+      }
+    } finally {
+      this.activeAbort = null
+      this.busy = false
+      this.cancelRequested = false
+    }
+  }
+
   private aborted(error: unknown): boolean {
     return (
       this.cancelRequested ||
@@ -622,18 +760,84 @@ async function readOpenRouterStream(
   signal: AbortSignal,
   emit: (delta: string) => void
 ): Promise<string> {
-  let response: Awaited<ReturnType<typeof net.fetch>>
-  try {
-    response = await net.fetch(OPENROUTER_URL, {
-      method: 'POST',
+  return readCompatStream(
+    {
+      url: OPENROUTER_URL,
       headers: {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
         'HTTP-Referer': 'https://github.com/mahi80/smartIDE',
         'X-Title': 'SmartIDE'
       },
+      model: resolveOpenRouterModel(),
+      label: 'OpenRouter',
+      host: 'openrouter.ai'
+    },
+    messages,
+    signal,
+    emit
+  )
+}
+
+async function readOpenCodeStream(
+  key: string,
+  messages: OpenRouterMessage[],
+  signal: AbortSignal,
+  emit: (delta: string) => void
+): Promise<string> {
+  return readCompatStream(
+    {
+      url: OPENCODE_CHAT_URL,
+      headers: openCodeHeaders(key),
+      model: resolveOpenCodeModel(),
+      label: 'OpenCode',
+      host: 'opencode.ai'
+    },
+    messages,
+    signal,
+    emit
+  )
+}
+
+async function readGeminiStream(
+  key: string,
+  messages: OpenRouterMessage[],
+  signal: AbortSignal,
+  emit: (delta: string) => void
+): Promise<string> {
+  return readCompatStream(
+    {
+      url: GEMINI_CHAT_URL,
+      headers: geminiHeaders(key),
+      model: resolveGeminiModel(),
+      label: 'Gemini',
+      host: 'generativelanguage.googleapis.com'
+    },
+    messages,
+    signal,
+    emit
+  )
+}
+
+async function readCompatStream(
+  target: {
+    url: string
+    headers: Record<string, string>
+    model: string
+    label: string
+    host: string
+  },
+  messages: OpenRouterMessage[],
+  signal: AbortSignal,
+  emit: (delta: string) => void
+): Promise<string> {
+  let response: Awaited<ReturnType<typeof net.fetch>>
+  try {
+    response = await net.fetch(target.url, {
+      method: 'POST',
+      headers: target.headers,
       body: JSON.stringify({
-        model: resolveOpenRouterModel(),
+        model: target.model,
         max_tokens: 4096,
         stream: true,
         messages
@@ -642,16 +846,12 @@ async function readOpenRouterStream(
     })
   } catch (error) {
     if (isAbortError(error) || signal.aborted) throw error
-    throw new Error(`Could not reach openrouter.ai: ${messageOf(error)}`)
+    throw new Error(`Could not reach ${target.host}: ${messageOf(error)}`)
   }
 
   if (!response.ok || !response.body) {
     const detail = await response.text().catch(() => '')
-    const error = new Error(
-      `OpenRouter returned ${response.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`
-    ) as Error & { status?: number }
-    error.status = response.status
-    throw error
+    throw compatHttpError(target.label, response.status, detail)
   }
 
   const reader = response.body.getReader()
@@ -678,7 +878,9 @@ async function readOpenRouterStream(
         continue
       }
       const chunkError = chunk.error ?? chunk.choices?.find((choice) => choice.error)?.error
-      if (chunkError) throw new Error(chunkError.message ?? 'OpenRouter returned an error.')
+      if (chunkError) {
+        throw new Error(chunkError.message ?? `${target.label} returned an error.`)
+      }
       const delta = chunk.choices?.[0]?.delta?.content
       if (delta) {
         text += delta
@@ -707,6 +909,10 @@ function friendlyError(error: unknown): string {
   logError('agent', error)
   if (!(error instanceof Error)) return String(error)
   if (error.message === NO_KEY) return NO_KEY
+  if (error.message === OPENCODE_NO_KEY || error.message === GEMINI_NO_KEY) return error.message
+  if (/API key not valid|API_KEY_INVALID/i.test(error.message)) {
+    return 'The Gemini API key was rejected. Update it in Settings.'
+  }
   if (error instanceof FallbackError) {
     const direct = error.direct ? friendlyError(error.direct) : NO_KEY
     return `Claude failed: ${direct} OpenRouter fallback also failed: ${friendlyError(error.fallback)}`
@@ -719,6 +925,9 @@ function friendlyError(error: unknown): string {
   }
 
   const status = (error as { status?: number }).status
+  if (/FreeUsageLimit|Free usage limit/i.test(error.message)) {
+    return 'OpenCode free models only run inside OpenCode. Save an OpenCode Console key in Settings or pick another model.'
+  }
   if (status === 401) return 'The API key was rejected (401). Update it in Settings.'
   if (status === 403) return 'This key is not allowed to use the selected model (403).'
   if (status === 413) return 'The screenshot is too large for the API (413).'

@@ -23,6 +23,8 @@ import type { EditorSnapshot, HighlightTarget, PythonResult } from '../../shared
 import { aiCompletion } from './aiComplete'
 import { CsvTable } from './DataViews'
 import { MarkdownLite } from './MarkdownLite'
+import { NotebookView } from './NotebookView'
+import { PdfViewer } from './PdfViewer'
 import { MOD } from './platform'
 import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
 import { TerminalPane } from './TerminalPane'
@@ -38,6 +40,7 @@ export interface EditorLoad {
   path: string | null
   name: string
   nonce: number
+  binaryBase64?: string
 }
 
 export interface EditorRead {
@@ -56,7 +59,7 @@ interface EditorPaneProps {
   replaceRef?: MutableRefObject<((find: string, replacement: string) => boolean) | null>
 }
 
-type TabMode = 'edit' | 'preview' | 'table'
+type TabMode = 'edit' | 'preview' | 'table' | 'pdf' | 'notebook'
 
 interface TabInfo {
   id: number
@@ -64,6 +67,7 @@ interface TabInfo {
   path: string | null
   dirty: boolean
   mode: TabMode
+  binaryBase64?: string
 }
 
 const kernelCompletions: CompletionSource = async (context) => {
@@ -144,6 +148,14 @@ function isCsv(name: string): boolean {
   return /\.(csv|tsv|tab)$/i.test(name)
 }
 
+function isPdf(name: string): boolean {
+  return /\.pdf$/i.test(name)
+}
+
+function isNotebook(name: string): boolean {
+  return /\.ipynb$/i.test(name)
+}
+
 function dockerKindFor(name: string): 'dockerfile' | 'compose' | null {
   if (/^dockerfile/i.test(name) || /\.dockerfile$/i.test(name)) return 'dockerfile'
   if (/^(docker-)?compose\.ya?ml$/i.test(name)) return 'compose'
@@ -151,6 +163,8 @@ function dockerKindFor(name: string): 'dockerfile' | 'compose' | null {
 }
 
 function defaultMode(name: string): TabMode {
+  if (isPdf(name)) return 'pdf'
+  if (isNotebook(name)) return 'notebook'
   return isCsv(name) ? 'table' : 'edit'
 }
 
@@ -175,6 +189,7 @@ function languageFor(name: string): Extension {
     case 'json':
     case 'jsonc':
     case 'webmanifest':
+    case 'ipynb':
       return json()
     case 'html':
     case 'htm':
@@ -466,7 +481,13 @@ export function EditorPane({
     })
   }
 
-  const addTab = (rawName: string, path: string | null, text: string, dirty: boolean): void => {
+  const addTab = (
+    rawName: string,
+    path: string | null,
+    text: string,
+    dirty: boolean,
+    binaryBase64?: string
+  ): void => {
     let name = rawName
     if (!path) {
       const taken = new Set(tabsRef.current.map((tab) => tab.name))
@@ -481,7 +502,14 @@ export function EditorPane({
     }
     const id = nextIdRef.current
     nextIdRef.current += 1
-    const tab: TabInfo = { id, name, path, dirty, mode: defaultMode(name) }
+    const tab: TabInfo = {
+      id,
+      name,
+      path,
+      dirty,
+      mode: defaultMode(name),
+      ...(binaryBase64 ? { binaryBase64 } : {})
+    }
     statesRef.current.set(id, makeState(tab, text))
     commitTabs([...tabsRef.current, tab])
     activateTab(id)
@@ -653,7 +681,7 @@ export function EditorPane({
         activateTab(existing.id)
         return
       }
-      addTab(load.name, load.path, load.text, false)
+      addTab(load.name, load.path, load.text, false, load.binaryBase64)
       return
     }
     const active = tabsRef.current.find((tab) => tab.id === activeIdRef.current)
@@ -749,7 +777,7 @@ export function EditorPane({
         activateTab(existing.id)
         return
       }
-      addTab(file.name, file.path, file.content, false)
+      addTab(file.name, file.path, file.content, false, file.binaryBase64)
       flash(`Opened ${file.name}`)
     } catch (error) {
       flash(`Open failed: ${cleanError(error)}`)
@@ -760,6 +788,10 @@ export function EditorPane({
     const view = viewRef.current
     const tab = tabsRef.current.find((entry) => entry.id === activeIdRef.current)
     if (!view || !tab) return
+    if (tab.mode === 'pdf') {
+      flash('PDF files are shown read-only.')
+      return
+    }
     try {
       const saved = await window.smartide.saveFile(
         tab.path,
@@ -850,6 +882,8 @@ export function EditorPane({
   const dockerKind = activeTab ? dockerKindFor(activeTab.name) : null
   const csvTab = activeTab ? isCsv(activeTab.name) : false
   const markdownTab = activeTab ? isMarkdown(activeTab.name) : false
+  const notebookTab = activeTab ? isNotebook(activeTab.name) : false
+  const pdfTab = activeTab ? isPdf(activeTab.name) : false
   const mode = activeTab?.mode ?? 'edit'
   const viewText =
     activeTab && mode !== 'edit' ? viewRef.current?.state.doc.toString() ?? '' : ''
@@ -933,6 +967,16 @@ export function EditorPane({
               {mode === 'preview' ? 'Edit' : 'Preview'}
             </button>
           )}
+          {notebookTab && (
+            <button
+              className={mode === 'notebook' ? 'on' : undefined}
+              onClick={() => setTabMode(mode === 'notebook' ? 'edit' : 'notebook')}
+              title="Toggle the Jupyter notebook viewer"
+            >
+              {mode === 'notebook' ? 'Raw JSON' : 'Notebook'}
+            </button>
+          )}
+          {pdfTab && <span className="editor-badge">PDF</span>}
           {!remoteGuest && (
             <button onClick={newFile} title={`New scratch file (${MOD}+N)`}>
               New
@@ -985,6 +1029,12 @@ export function EditorPane({
         )}
         {mode === 'table' && activeTab && (
           <CsvTable text={viewText} name={activeTab.name} />
+        )}
+        {mode === 'notebook' && activeTab && (
+          <NotebookView text={viewText} name={activeTab.name} />
+        )}
+        {mode === 'pdf' && activeTab?.binaryBase64 && (
+          <PdfViewer base64={activeTab.binaryBase64} name={activeTab.name} />
         )}
       </div>
 

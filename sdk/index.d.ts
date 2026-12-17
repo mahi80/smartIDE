@@ -1,0 +1,7 @@
+export * from '../src/shared/modelSpec'
+export * from '../src/shared/sandboxCore'
+export * from '../src/shared/automationCore'
+export * from '../src/shared/pluginCore'
+export * from '../src/shared/workflowCore'
+export * from '../src/shared/remoteCore'
+export * from '../src/shared/voiceCore'

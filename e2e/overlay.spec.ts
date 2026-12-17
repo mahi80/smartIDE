@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { delimiter } from 'node:path'
 import { expect, launchSmartIde, setEditorText, test, userDataDir, type SmartIde } from './support/app'
 
 function settingsFile(smart: SmartIde): any {
@@ -199,10 +200,11 @@ test.describe('settings', () => {
 
   test('choosing the Claude CLI backend warns when the CLI is missing', async ({ fake }) => {
     // Drop any directory that has a claude executable from PATH so the CLI is "missing".
+    const names = process.platform === 'win32' ? ['claude.exe', 'claude.cmd', 'claude.bat', 'claude'] : ['claude']
     const path = (process.env.PATH ?? '')
-      .split(':')
-      .filter((dir) => dir && !existsSync(join(dir, 'claude')))
-      .join(':')
+      .split(delimiter)
+      .filter((dir) => dir && !names.some((name) => existsSync(join(dir, name))))
+      .join(delimiter)
     const smart = await launchSmartIde(fake, { env: { PATH: path } })
     try {
     await openSettings(smart)

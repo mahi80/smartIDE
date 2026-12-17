@@ -2,11 +2,16 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { IPC } from '../shared/ipc'
 import type {
   AcceptanceMatrix,
+  ArtifactDetail,
+  AutomationRecord,
+  AutomationSaveInput,
+  BrowserEvent,
   ChatApprovalRequest,
   ChatAttachment,
   ChatContext,
   ChatToolEvent,
   ChatUndoResult,
+  ChatUsageInfo,
   CloudCloneResult,
   CodeGraph,
   CloudProvider,
@@ -36,6 +41,9 @@ import type {
   InterviewerUiState,
   LicenseActivation,
   LicenseStatus,
+  McpSaveResult,
+  McpServerConfig,
+  McpServerView,
   Mode,
   ModelListResult,
   OpenedFile,
@@ -44,12 +52,18 @@ import type {
   PlanCreateRequest,
   PlanEvent,
   PlanInfo,
+  PlanStepOptionsRequest,
   PlanStoreStatus,
   PlanValidation,
+  PluginCatalogResult,
   ProjectTree,
   Provider,
   PullRequestResult,
   PythonResult,
+  RemoteBrowseResult,
+  RemoteCommandResult,
+  RemoteHostRecord,
+  RemoteHostSaveInput,
   RunCreateRequest,
   RunDiff,
   RunEvent,
@@ -61,6 +75,8 @@ import type {
   SettingsStatus,
   StartedInfo,
   SttResult,
+  SubagentDef,
+  SubagentInputPayload,
   SttStateInfo,
   SttStatus,
   TerminalExit,
@@ -68,8 +84,11 @@ import type {
   TranscriptAppendInput,
   TranscriptEntry,
   TranscriptState,
+  WorkflowSaveInput,
+  WorkflowsSnapshot,
   WslStatus
 } from '../shared/types'
+import type { PermissionPreset } from '../shared/sandboxCore'
 
 function subscribe<T extends unknown[]>(
   channel: string,
@@ -104,6 +123,10 @@ contextBridge.exposeInMainWorld('smartide', {
   },
   designDoc: () => ipcRenderer.invoke(IPC.designRead) as Promise<DesignDoc>,
   designSave: (text: string) => ipcRenderer.invoke(IPC.designSave, text) as Promise<DesignDoc>,
+  artifacts: {
+    list: (roots: string[]) =>
+      ipcRenderer.invoke(IPC.artifactsList, roots) as Promise<ArtifactDetail[]>
+  },
   designRevise: (request: DesignReviseRequest) =>
     ipcRenderer.invoke(IPC.designRevise, request) as Promise<DesignReviseResult>,
   designPlan: (prompt: string) =>
@@ -157,6 +180,8 @@ contextBridge.exposeInMainWorld('smartide', {
   },
   openFile: () => ipcRenderer.invoke(IPC.fileOpen) as Promise<OpenedFile | null>,
   readFile: (path: string) => ipcRenderer.invoke(IPC.fileRead, path) as Promise<OpenedFile | null>,
+  readFileBase64: (path: string) =>
+    ipcRenderer.invoke(IPC.fileReadBase64, path) as Promise<{ path: string; name: string; base64: string; size: number } | null>,
   openFolder: () => ipcRenderer.invoke(IPC.projectOpen) as Promise<ProjectTree | null>,
   scanProject: (path: string) =>
     ipcRenderer.invoke(IPC.projectScan, path) as Promise<ProjectTree | null>,
@@ -223,6 +248,23 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveGroqKey, key) as Promise<SaveResult>,
     saveOpenRouterKey: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveOpenRouterKey, key) as Promise<SaveResult>,
+    saveOpenCodeKey: (key: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveOpenCodeKey, key) as Promise<SaveResult>,
+    saveGeminiKey: (key: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveGeminiKey, key) as Promise<SaveResult>,
+    savePrivacyShield: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.settingsSavePrivacyShield, enabled) as Promise<SaveResult>,
+    saveUrlAllowlist: (entries: string[]) =>
+      ipcRenderer.invoke(IPC.settingsSaveUrlAllowlist, entries) as Promise<SaveResult>,
+    saveOtelEndpoint: (endpoint: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveOtelEndpoint, endpoint) as Promise<SaveResult>,
+    savePermissionPreset: (preset: PermissionPreset) =>
+      ipcRenderer.invoke(IPC.settingsSavePermissionPreset, preset) as Promise<SaveResult>,
+    exportDiagnostics: (includeLogs = true) =>
+      ipcRenderer.invoke(IPC.diagnosticsExport, includeLogs) as Promise<{ path: string | null; bytes: number; canceled?: boolean }>,
+    listMcpServers: () => ipcRenderer.invoke(IPC.settingsMcpList) as Promise<McpServerView[]>,
+    saveMcpServers: (servers: McpServerConfig[]) =>
+      ipcRenderer.invoke(IPC.settingsMcpSave, servers) as Promise<McpSaveResult>,
     saveGithubToken: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveGithubToken, key) as Promise<SaveResult>,
     saveGitlabToken: (key: string) =>
@@ -256,12 +298,59 @@ contextBridge.exposeInMainWorld('smartide', {
     reset: () => ipcRenderer.invoke(IPC.chatReset),
     undo: () => ipcRenderer.invoke(IPC.chatUndo) as Promise<ChatUndoResult>,
     approve: (id: string, allow: boolean) => ipcRenderer.invoke(IPC.chatApprove, id, allow),
+    restore: (messages: Array<{ role: 'user' | 'assistant'; content: string }>) =>
+      ipcRenderer.invoke(IPC.chatRestore, messages),
     onDelta: (callback: (text: string) => void) => subscribe(IPC.chatDelta, callback),
     onTool: (callback: (event: ChatToolEvent) => void) => subscribe(IPC.chatTool, callback),
     onApproval: (callback: (request: ChatApprovalRequest) => void) =>
       subscribe(IPC.chatApproval, callback),
     onDone: (callback: (info: { aborted: boolean }) => void) => subscribe(IPC.chatDone, callback),
-    onError: (callback: (message: string) => void) => subscribe(IPC.chatError, callback)
+    onError: (callback: (message: string) => void) => subscribe(IPC.chatError, callback),
+    onUsage: (callback: (usage: ChatUsageInfo) => void) => subscribe(IPC.chatUsage, callback)
+  },
+  browser: {
+    snapshot: () => ipcRenderer.invoke(IPC.browserSnapshot),
+    tabNew: (url?: string) => ipcRenderer.invoke(IPC.browserTabNew, url),
+    tabClose: (id: string) => ipcRenderer.invoke(IPC.browserTabClose, id),
+    tabActivate: (id: string) => ipcRenderer.invoke(IPC.browserTabActivate, id),
+    navigate: (url: string) => ipcRenderer.invoke(IPC.browserNavigate, url),
+    back: () => ipcRenderer.invoke(IPC.browserBack),
+    forward: () => ipcRenderer.invoke(IPC.browserForward),
+    reload: (hard?: boolean) => ipcRenderer.invoke(IPC.browserReload, hard === true),
+    stop: () => ipcRenderer.invoke(IPC.browserStop),
+    setBounds: (bounds: { x: number; y: number; width: number; height: number; visible: boolean }) =>
+      ipcRenderer.invoke(IPC.browserSetBounds, bounds),
+    find: (text: string, forward?: boolean, findNext?: boolean) =>
+      ipcRenderer.invoke(IPC.browserFind, text, { forward, findNext }),
+    stopFind: () => ipcRenderer.invoke(IPC.browserFindStop),
+    setMuted: (muted: boolean) => ipcRenderer.invoke(IPC.browserSetMuted, muted),
+    setZoom: (factor: number) => ipcRenderer.invoke(IPC.browserSetZoom, factor),
+    history: () => ipcRenderer.invoke(IPC.browserHistory),
+    clearHistory: () => ipcRenderer.invoke(IPC.browserHistoryClear),
+    downloads: () => ipcRenderer.invoke(IPC.browserDownloads),
+    clearDownloads: () => ipcRenderer.invoke(IPC.browserDownloadsClear),
+    revealDownload: (id: string) => ipcRenderer.invoke(IPC.browserDownloadReveal, id),
+    cookies: (url: string) => ipcRenderer.invoke(IPC.browserCookies, url),
+    clearCookies: (url?: string) => ipcRenderer.invoke(IPC.browserClearCookies, url),
+    clearCache: () => ipcRenderer.invoke(IPC.browserClearCache),
+    saveRules: (rules: { allow: string[]; deny: string[] }) =>
+      ipcRenderer.invoke(IPC.browserRulesSave, rules),
+    recordingStart: () => ipcRenderer.invoke(IPC.browserRecordingStart),
+    recordingStop: () => ipcRenderer.invoke(IPC.browserRecordingStop),
+    recordings: () => ipcRenderer.invoke(IPC.browserRecordings),
+    recordingGet: (id: string) => ipcRenderer.invoke(IPC.browserRecordingGet, id),
+    recordingDelete: (id: string) => ipcRenderer.invoke(IPC.browserRecordingDelete, id),
+    onEvent: (callback: (event: BrowserEvent) => void) => subscribe(IPC.browserEvent, callback)
+  },
+  conversations: {
+    list: () => ipcRenderer.invoke(IPC.convList),
+    get: (id: string) => ipcRenderer.invoke(IPC.convGet, id),
+    save: (input: { id?: string | null; title?: string; entries: unknown[] }) =>
+      ipcRenderer.invoke(IPC.convSave, input),
+    fork: (id: string | null, entries?: unknown[]) => ipcRenderer.invoke(IPC.convFork, id, entries),
+    delete: (id: string) => ipcRenderer.invoke(IPC.convDelete, id),
+    active: () => ipcRenderer.invoke(IPC.convActive),
+    setActive: (id: string | null) => ipcRenderer.invoke(IPC.convSetActive, id)
   },
   runs: {
     create: (request: RunCreateRequest) =>
@@ -319,7 +408,58 @@ contextBridge.exposeInMainWorld('smartide', {
     merge: (id: string) => ipcRenderer.invoke(IPC.plansMerge, id) as Promise<PlanInfo>,
     validate: (id: string) => ipcRenderer.invoke(IPC.plansValidate, id) as Promise<PlanValidation>,
     remove: (id: string) => ipcRenderer.invoke(IPC.plansRemove, id),
+    setStepOptions: (request: PlanStepOptionsRequest) =>
+      ipcRenderer.invoke(IPC.plansSetStepOptions, request) as Promise<PlanInfo>,
     onEvent: (callback: (event: PlanEvent) => void) => subscribe(IPC.plansEvent, callback)
+  },
+  subagents: {
+    list: () => ipcRenderer.invoke(IPC.subagentsList) as Promise<SubagentDef[]>,
+    save: (input: SubagentInputPayload) =>
+      ipcRenderer.invoke(IPC.subagentsSave, input) as Promise<SubagentDef[]>,
+    remove: (id: string) => ipcRenderer.invoke(IPC.subagentsRemove, id) as Promise<SubagentDef[]>
+  },
+  workflows: {
+    snapshot: () => ipcRenderer.invoke(IPC.workflowsList) as Promise<WorkflowsSnapshot>,
+    save: (input: WorkflowSaveInput) =>
+      ipcRenderer.invoke(IPC.workflowsSave, input) as Promise<WorkflowsSnapshot>,
+    remove: (id: string) => ipcRenderer.invoke(IPC.workflowsRemove, id) as Promise<WorkflowsSnapshot>,
+    run: (id: string) => ipcRenderer.invoke(IPC.workflowsRun, id) as Promise<WorkflowsSnapshot>,
+    cancelRun: (id: string) =>
+      ipcRenderer.invoke(IPC.workflowsCancelRun, id) as Promise<WorkflowsSnapshot>,
+    onEvent: (callback: (snapshot: WorkflowsSnapshot) => void) =>
+      subscribe(IPC.workflowsEvent, callback)
+  },
+  automations: {
+    list: () => ipcRenderer.invoke(IPC.automationsList) as Promise<AutomationRecord[]>,
+    save: (input: AutomationSaveInput) =>
+      ipcRenderer.invoke(IPC.automationsSave, input) as Promise<AutomationRecord[]>,
+    remove: (id: string) => ipcRenderer.invoke(IPC.automationsRemove, id) as Promise<AutomationRecord[]>,
+    setEnabled: (id: string, enabled: boolean) =>
+      ipcRenderer.invoke(IPC.automationsSetEnabled, id, enabled) as Promise<AutomationRecord[]>,
+    runNow: (id: string) => ipcRenderer.invoke(IPC.automationsRunNow, id) as Promise<AutomationRecord[]>,
+    onEvent: (callback: (list: AutomationRecord[]) => void) =>
+      subscribe(IPC.automationsEvent, callback)
+  },
+  plugins: {
+    catalog: () => ipcRenderer.invoke(IPC.pluginsCatalog) as Promise<PluginCatalogResult>,
+    refresh: (url: string) => ipcRenderer.invoke(IPC.pluginsRefresh, url) as Promise<PluginCatalogResult>,
+    install: (manifest: unknown) =>
+      ipcRenderer.invoke(IPC.pluginsInstall, manifest) as Promise<PluginCatalogResult['installed']>,
+    uninstall: (id: string) =>
+      ipcRenderer.invoke(IPC.pluginsUninstall, id) as Promise<PluginCatalogResult['installed']>,
+    setEnabled: (id: string, enabled: boolean) =>
+      ipcRenderer.invoke(IPC.pluginsSetEnabled, id, enabled) as Promise<PluginCatalogResult['installed']>
+  },
+  remote: {
+    list: () => ipcRenderer.invoke(IPC.remoteList) as Promise<RemoteHostRecord[]>,
+    save: (input: RemoteHostSaveInput) =>
+      ipcRenderer.invoke(IPC.remoteSave, input) as Promise<RemoteHostRecord[]>,
+    remove: (id: string) => ipcRenderer.invoke(IPC.remoteRemove, id) as Promise<RemoteHostRecord[]>,
+    test: (id: string) => ipcRenderer.invoke(IPC.remoteTest, id) as Promise<RemoteCommandResult>,
+    browse: (id: string, path?: string) =>
+      ipcRenderer.invoke(IPC.remoteBrowse, id, path) as Promise<RemoteBrowseResult>,
+    run: (id: string, command: string) =>
+      ipcRenderer.invoke(IPC.remoteRun, id, command) as Promise<RemoteCommandResult>
   },
   demo: {
     detect: (root: string) => ipcRenderer.invoke(IPC.demoDetect, root) as Promise<DemoRecipe | null>,

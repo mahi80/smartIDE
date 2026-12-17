@@ -1,6 +1,18 @@
+import type { AutomationRecord } from './automationCore'
+import type { PluginCatalogResult } from './pluginCore'
+import type { RemoteCommandResult, RemoteDirEntry, RemoteHostRecord } from './remoteCore'
+import type { PermissionPreset } from './sandboxCore'
+import type { SubagentDef, WorkflowSaveInput, WorkflowsSnapshot } from './workflowCore'
+
+export type { AutomationRecord } from './automationCore'
+export type { PluginCatalogResult } from './pluginCore'
+export type { RemoteCommandResult, RemoteDirEntry, RemoteHostRecord } from './remoteCore'
+export type { PermissionPreset } from './sandboxCore'
+export type { SubagentDef, WorkflowDef, WorkflowRunState, WorkflowRunStep, WorkflowSaveInput, WorkflowsSnapshot } from './workflowCore'
+
 export type Mode = 'plan' | 'solve' | 'explain'
 
-export type Provider = 'anthropic' | 'qoder' | 'claude-cli'
+export type Provider = 'anthropic' | 'qoder' | 'claude-cli' | 'opencode' | 'gemini'
 
 export type RuntimeKind = 'host' | 'wsl'
 
@@ -34,6 +46,10 @@ export interface SettingsStatus {
   qoderModel: string
   claudeModel: string
   claudeCliAvailable: boolean
+  openCodeKeySource: 'env' | 'stored' | 'none'
+  openCodeModel: string
+  geminiKeySource: 'env' | 'stored' | 'none'
+  geminiModel: string
   groqKeySource: 'env' | 'stored' | 'none'
   openRouterKeySource: 'env' | 'stored' | 'none'
   githubTokenSource: 'env' | 'stored' | 'none'
@@ -43,6 +59,10 @@ export interface SettingsStatus {
   wslDistro: string
   overlayClickThrough: boolean
   teamLeadReview: boolean
+  privacyShield: boolean
+  urlAllowlist: string[]
+  otelEndpoint: string
+  permissionPreset: PermissionPreset
 }
 
 export interface LicenseStatus {
@@ -120,6 +140,29 @@ export interface SttStateInfo {
   provider: SttProvider
 }
 
+export interface McpServerConfig {
+  name: string
+  command: string
+  args: string[]
+  env?: Record<string, string>
+  enabled: boolean
+  keepEnv?: boolean
+}
+
+export interface McpServerView {
+  name: string
+  command: string
+  args: string[]
+  envKeys: string[]
+  enabled: boolean
+}
+
+export interface McpSaveResult {
+  ok: boolean
+  servers: McpServerView[]
+  error?: string
+}
+
 export interface SaveResult {
   ok: boolean
   status: SettingsStatus
@@ -153,6 +196,7 @@ export interface OpenedFile {
   path: string
   name: string
   content: string
+  binaryBase64?: string
 }
 
 export interface SavedFile {
@@ -323,6 +367,7 @@ export interface ChatAttachment {
   text?: string
   path?: string
   size?: number
+  binary?: boolean
 }
 
 export interface ChatContext {
@@ -335,6 +380,116 @@ export interface ChatContext {
   directive?: string
   memory?: string
   attachments?: ChatAttachment[]
+  btw?: boolean
+}
+
+export interface ConversationMeta {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  entryCount: number
+  preview: string
+}
+
+export interface ConversationRecord {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  entries: import('./conversationCore').StoredConversationEntry[]
+}
+
+export interface BrowserTabState {
+  id: string
+  url: string
+  title: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+  muted: boolean
+  zoom: number
+  error?: string
+}
+
+export interface BrowserDownloadInfo {
+  id: string
+  filename: string
+  url: string
+  state: 'progressing' | 'completed' | 'cancelled' | 'interrupted'
+  receivedBytes: number
+  totalBytes: number
+  savePath: string
+  startedAt: number
+}
+
+export interface BrowserHistoryItem {
+  id: string
+  url: string
+  title: string
+  visitedAt: number
+}
+
+export interface BrowserRecordingEvent {
+  at: number
+  kind: 'navigate' | 'title' | 'download' | 'blocked' | 'tab'
+  url?: string
+  title?: string
+  detail?: string
+}
+
+export interface BrowserRecordingSummary {
+  id: string
+  startedAt: number
+  endedAt: number | null
+  eventCount: number
+  urlCount: number
+}
+
+export interface BrowserRecordingDetail extends BrowserRecordingSummary {
+  events: BrowserRecordingEvent[]
+}
+
+export interface BrowserSnapshot {
+  tabs: BrowserTabState[]
+  activeTabId: string | null
+  downloads: BrowserDownloadInfo[]
+  recording: { active: boolean; startedAt: number | null; eventCount: number }
+  rules: { allow: string[]; deny: string[] }
+  blocked: { url: string; reason: string; at: number } | null
+  enterpriseAllowlist: string[]
+}
+
+export interface BrowserFindResult {
+  requestId: number
+  activeMatchOrdinal: number
+  matches: number
+  finalUpdate: boolean
+}
+
+export interface BrowserCookieInfo {
+  url: string
+  host: string
+  count: number
+  names: string[]
+}
+
+export type BrowserEvent =
+  | { type: 'state'; snapshot: BrowserSnapshot }
+  | { type: 'find'; result: BrowserFindResult }
+  | { type: 'notice'; message: string }
+
+export type ArtifactKind = 'design' | 'plan' | 'walkthrough' | 'markdown' | 'html'
+
+export interface ArtifactDetail {
+  id: string
+  kind: ArtifactKind
+  title: string
+  source: string
+  project: string
+  updatedAt: number
+  size: number
+  text: string
 }
 
 export interface HighlightTarget {
@@ -351,6 +506,18 @@ export interface ChatToolEvent {
   label: string
   status: ChatToolStatus
   detail?: string
+}
+
+export interface ChatUsageInfo {
+  provider: string
+  model: string
+  inputTokens: number
+  outputTokens: number
+  estimated: boolean
+  contextTokens: number
+  contextWindow: number
+  percent: number
+  at: number
 }
 
 export interface ChatApprovalRequest {
@@ -568,6 +735,9 @@ export interface RunCreateRequest {
   leadReview?: boolean
   reviewOf?: string
   verify?: boolean
+  provider?: Provider | null
+  model?: string | null
+  subagent?: string | null
 }
 
 export interface RunDiff {
@@ -647,6 +817,53 @@ export interface PlanStepInfo {
   branch: string | null
   baseSha: string | null
   gate?: StepGateInfo
+  provider?: Provider | null
+  model?: string | null
+  subagent?: string | null
+}
+
+export interface PlanStepOptionsRequest {
+  planId: string
+  stepId: string
+  provider?: Provider | null
+  model?: string | null
+  subagent?: string | null
+}
+
+export interface RemoteBrowseResult {
+  path: string
+  entries: RemoteDirEntry[]
+  error?: string
+}
+
+export interface SubagentInputPayload {
+  id?: string
+  name: string
+  description?: string
+  instructions: string
+  provider?: Provider | null
+  model?: string | null
+}
+
+export interface AutomationSaveInput {
+  id?: string
+  name: string
+  prompt: string
+  root: string
+  schedule: { kind: 'interval' | 'daily' | 'once'; everyMinutes?: number; time?: string; at?: number }
+  enabled?: boolean
+  subagent?: string | null
+  model?: string | null
+}
+
+export interface RemoteHostSaveInput {
+  id?: string
+  name?: string
+  host: string
+  port?: number
+  user: string
+  identityPath?: string
+  remoteRoot?: string
 }
 
 export interface PlanInfo {
@@ -901,6 +1118,7 @@ export interface SmartIdeApi {
   aiComplete(prefix: string): Promise<string>
   openFile(): Promise<OpenedFile | null>
   readFile(path: string): Promise<OpenedFile | null>
+  readFileBase64(path: string): Promise<{ path: string; name: string; base64: string; size: number } | null>
   openFolder(): Promise<ProjectTree | null>
   scanProject(path: string): Promise<ProjectTree | null>
   saveFile(
@@ -952,6 +1170,15 @@ export interface SmartIdeApi {
     saveModel(model: string, provider: Provider): Promise<SaveResult>
     saveGroqKey(key: string): Promise<SaveResult>
     saveOpenRouterKey(key: string): Promise<SaveResult>
+    saveOpenCodeKey(key: string): Promise<SaveResult>
+    saveGeminiKey(key: string): Promise<SaveResult>
+    savePrivacyShield(enabled: boolean): Promise<SaveResult>
+    saveUrlAllowlist(entries: string[]): Promise<SaveResult>
+    saveOtelEndpoint(endpoint: string): Promise<SaveResult>
+    savePermissionPreset(preset: PermissionPreset): Promise<SaveResult>
+    exportDiagnostics(includeLogs?: boolean): Promise<{ path: string | null; bytes: number; canceled?: boolean }>
+    listMcpServers(): Promise<McpServerView[]>
+    saveMcpServers(servers: McpServerConfig[]): Promise<McpSaveResult>
     saveGithubToken(key: string): Promise<SaveResult>
     saveGitlabToken(key: string): Promise<SaveResult>
     savePgUrl(url: string): Promise<SaveResult>
@@ -974,11 +1201,56 @@ export interface SmartIdeApi {
     reset(): Promise<unknown>
     undo(): Promise<ChatUndoResult>
     approve(id: string, allow: boolean): Promise<unknown>
+    restore(messages: Array<{ role: 'user' | 'assistant'; content: string }>): Promise<unknown>
     onDelta(cb: (text: string) => void): () => void
     onTool(cb: (event: ChatToolEvent) => void): () => void
     onApproval(cb: (request: ChatApprovalRequest) => void): () => void
     onDone(cb: (info: { aborted: boolean }) => void): () => void
     onError(cb: (message: string) => void): () => void
+    onUsage(cb: (usage: ChatUsageInfo) => void): () => void
+  }
+  artifacts: {
+    list(roots: string[]): Promise<ArtifactDetail[]>
+  }
+  browser: {
+    snapshot(): Promise<BrowserSnapshot>
+    tabNew(url?: string): Promise<BrowserSnapshot>
+    tabClose(id: string): Promise<unknown>
+    tabActivate(id: string): Promise<unknown>
+    navigate(url: string): Promise<boolean>
+    back(): Promise<unknown>
+    forward(): Promise<unknown>
+    reload(hard?: boolean): Promise<unknown>
+    stop(): Promise<unknown>
+    setBounds(bounds: { x: number; y: number; width: number; height: number; visible: boolean }): Promise<unknown>
+    find(text: string, forward?: boolean, findNext?: boolean): Promise<unknown>
+    stopFind(): Promise<unknown>
+    setMuted(muted: boolean): Promise<unknown>
+    setZoom(factor: number): Promise<unknown>
+    history(): Promise<BrowserHistoryItem[]>
+    clearHistory(): Promise<unknown>
+    downloads(): Promise<BrowserDownloadInfo[]>
+    clearDownloads(): Promise<unknown>
+    revealDownload(id: string): Promise<boolean>
+    cookies(url: string): Promise<BrowserCookieInfo>
+    clearCookies(url?: string): Promise<unknown>
+    clearCache(): Promise<unknown>
+    saveRules(rules: { allow: string[]; deny: string[] }): Promise<{ allow: string[]; deny: string[] }>
+    recordingStart(): Promise<unknown>
+    recordingStop(): Promise<BrowserRecordingDetail | null>
+    recordings(): Promise<BrowserRecordingSummary[]>
+    recordingGet(id: string): Promise<BrowserRecordingDetail | null>
+    recordingDelete(id: string): Promise<unknown>
+    onEvent(cb: (event: BrowserEvent) => void): () => void
+  }
+  conversations: {
+    list(): Promise<ConversationMeta[]>
+    get(id: string): Promise<ConversationRecord | null>
+    save(input: { id?: string | null; title?: string; entries: unknown[] }): Promise<ConversationRecord>
+    fork(id: string | null, entries?: unknown[]): Promise<ConversationRecord | null>
+    delete(id: string): Promise<boolean>
+    active(): Promise<string | null>
+    setActive(id: string | null): Promise<unknown>
   }
   runs: {
     create(request: RunCreateRequest): Promise<RunInfo>
@@ -1026,7 +1298,44 @@ export interface SmartIdeApi {
     merge(id: string): Promise<PlanInfo>
     validate(id: string): Promise<PlanValidation>
     remove(id: string): Promise<unknown>
+    setStepOptions(request: PlanStepOptionsRequest): Promise<PlanInfo>
     onEvent(cb: (event: PlanEvent) => void): () => void
+  }
+  subagents: {
+    list(): Promise<SubagentDef[]>
+    save(input: SubagentInputPayload): Promise<SubagentDef[]>
+    remove(id: string): Promise<SubagentDef[]>
+  }
+  workflows: {
+    snapshot(): Promise<WorkflowsSnapshot>
+    save(input: WorkflowSaveInput): Promise<WorkflowsSnapshot>
+    remove(id: string): Promise<WorkflowsSnapshot>
+    run(id: string): Promise<WorkflowsSnapshot>
+    cancelRun(id: string): Promise<WorkflowsSnapshot>
+    onEvent(cb: (snapshot: WorkflowsSnapshot) => void): () => void
+  }
+  automations: {
+    list(): Promise<AutomationRecord[]>
+    save(input: AutomationSaveInput): Promise<AutomationRecord[]>
+    remove(id: string): Promise<AutomationRecord[]>
+    setEnabled(id: string, enabled: boolean): Promise<AutomationRecord[]>
+    runNow(id: string): Promise<AutomationRecord[]>
+    onEvent(cb: (list: AutomationRecord[]) => void): () => void
+  }
+  plugins: {
+    catalog(): Promise<PluginCatalogResult>
+    refresh(url: string): Promise<PluginCatalogResult>
+    install(manifest: unknown): Promise<PluginCatalogResult['installed']>
+    uninstall(id: string): Promise<PluginCatalogResult['installed']>
+    setEnabled(id: string, enabled: boolean): Promise<PluginCatalogResult['installed']>
+  }
+  remote: {
+    list(): Promise<RemoteHostRecord[]>
+    save(input: RemoteHostSaveInput): Promise<RemoteHostRecord[]>
+    remove(id: string): Promise<RemoteHostRecord[]>
+    test(id: string): Promise<RemoteCommandResult>
+    browse(id: string, path?: string): Promise<RemoteBrowseResult>
+    run(id: string, command: string): Promise<RemoteCommandResult>
   }
   demo: {
     detect(root: string): Promise<DemoRecipe | null>

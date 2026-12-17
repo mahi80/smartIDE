@@ -19,6 +19,7 @@ import { basename, join } from 'node:path'
 import { IPC } from '../shared/ipc'
 import type {
   ChatContext,
+  ChatUsageInfo,
   CloudCloneResult,
   CloudProvider,
   CloudPublishResult,
@@ -30,6 +31,7 @@ import type {
   GitStatusInfo,
   InterviewerCommand,
   InterviewerUiState,
+  McpServerConfig,
   Mode,
   ModelListResult,
   OpenedFile,
@@ -52,8 +54,22 @@ import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from
 import { buildAcceptanceMatrix, formatAcceptanceSummary } from './acceptanceCore'
 import { exportAcceptancePdf } from './acceptance'
 import { pickChatAttachments } from './chatAttachments'
+import { listArtifacts } from './artifacts'
+import { exportDiagnosticsBundle } from './diagnostics'
+import { recordChatUsage } from './telemetry'
 import { buildCodeGraphView } from './codeGraph'
 import { normalizeChatAttachments } from '../shared/chatAttachments'
+import { checkExternalUrl } from '../shared/urlPolicy'
+import { BrowserController } from './browser'
+import {
+  deleteConversation,
+  forkConversation,
+  getActiveConversationId,
+  getConversation,
+  listConversations,
+  saveConversation,
+  setActiveConversation
+} from './conversations'
 import { LinuxSystemAudio } from './linuxAudio'
 import { buildBuildSummary, buildRunMemory } from './designBriefCore'
 import { DemoRunner } from './demoRun'
@@ -77,7 +93,14 @@ import {
   gitStatus
 } from './git'
 import { logError, logLine, logsDir } from './log'
-import { listAnthropicModels } from './models'
+import {
+  GEMINI_CHAT_URL,
+  OPENCODE_CHAT_URL,
+  geminiHeaders,
+  openCodeHeaders,
+  openRouterCompletionText
+} from './openRouterCore'
+import { listAnthropicModels, listGeminiModels, listOpenCodeModels } from './models'
 import { listClaudeCliModels } from './claudeCli'
 import { PhoneBridge } from './phone/bridge'
 import {
@@ -94,28 +117,50 @@ import { PythonKernel } from './python'
 import { listQoderModels } from './qoder'
 import {
   getSettingsStatus,
+  listMcpServers,
   resolveApiKey,
   resolveClaudeCliModel,
+  resolveGeminiKey,
+  resolveGeminiModel,
   resolveModel,
+  resolveOpenCodeKey,
+  resolveOpenCodeModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveOverlayClickThrough,
+  resolveOtelEndpoint,
+  resolvePrivacyShield,
   resolveProvider,
   resolveQoderModel,
   resolveRuntime,
   resolveTeamLeadReview,
+  resolveUrlAllowlist,
   saveApiKey,
+  saveGeminiKey,
   saveGithubToken,
   saveGitlabToken,
   saveGroqKey,
+  saveMcpServers,
   saveModel,
+  saveOpenCodeKey,
   saveOpenRouterKey,
+  saveOtelEndpoint,
   saveOverlayClickThrough,
   savePgUrl,
+  savePermissionPreset,
+  savePrivacyShield,
   saveProvider,
   saveRuntime,
-  saveTeamLeadReview
+  saveTeamLeadReview,
+  saveUrlAllowlist
 } from './settings'
+import type { SubagentInput } from '../shared/workflowCore'
+import type { AutomationSaveInput, RemoteHostSaveInput, WorkflowSaveInput } from '../shared/types'
+import { AutomationManager } from './automations'
+import { installPlugin, listMarketplace, refreshMarketplace, setPluginEnabled, uninstallPlugin } from './plugins'
+import { browseRemoteHost, listRemoteHosts, removeRemoteHost, runRemoteHostCommand, saveRemoteHost, testRemoteHost } from './remote'
+import { listSubagents, removeSubagent, saveSubagent } from './subagents'
+import { WorkflowManager } from './workflows'
 import { SttService } from './stt'
 import {
   disposeTerminals,
@@ -133,6 +178,7 @@ import {
 import { getWslStatus, wslExecArgs, WSL_EXE } from './wsl'
 
 let mainWindow: BrowserWindow | null = null
+let browserController: BrowserController | null = null
 let overlayWindow: BrowserWindow | null = null
 let runsWindow: BrowserWindow | null = null
 let interviewerWindow: BrowserWindow | null = null
@@ -142,6 +188,8 @@ let chat: IdeChatAgent | null = null
 let runManager: RunManager | null = null
 let planManager: PlanManager | null = null
 let demoManager: DemoRunner | null = null
+let workflowManager: WorkflowManager | null = null
+let automationManager: AutomationManager | null = null
 let appVerifier: AppVerifier | null = null
 let stt: SttService | null = null
 let phone: PhoneBridge | null = null
@@ -266,6 +314,18 @@ if (!gotLock) {
       sendIde(channel, ...args)
       sendRuns(channel, ...args)
     })
+    if (!workflowManager) {
+      workflowManager = new WorkflowManager(runManager, (channel, ...args) => {
+        sendIde(channel, ...args)
+        sendRuns(channel, ...args)
+      })
+    }
+    if (!automationManager) {
+      automationManager = new AutomationManager((channel, ...args) => {
+        sendIde(channel, ...args)
+        sendRuns(channel, ...args)
+      })
+    }
     registerIpc()
     registerShortcuts()
     initUpdater((next) => {
@@ -284,6 +344,8 @@ if (!gotLock) {
     runManager?.dispose()
     appVerifier?.dispose()
     demoManager?.dispose()
+    workflowManager?.dispose()
+    automationManager?.dispose()
     linuxAudio.dispose()
     void planManager?.dispose()
     phone?.stop()
@@ -300,6 +362,9 @@ function sendOverlay(channel: string, ...args: unknown[]): void {
 }
 
 function sendIde(channel: string, ...args: unknown[]): void {
+  if (channel === IPC.chatUsage && args[0]) {
+    recordChatUsage(args[0] as ChatUsageInfo, typeof args[1] === 'number' ? args[1] : undefined)
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, ...args)
   }
@@ -455,8 +520,14 @@ function createMainWindow(): void {
     }
   })
 
+  browserController = new BrowserController(() => mainWindow)
+  browserController.subscribe()
+  if (resolvePrivacyShield()) mainWindow.setContentProtection(true)
+
   mainWindow.once('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => {
+    browserController?.dispose()
+    browserController = null
     mainWindow = null
     app.quit()
   })
@@ -550,6 +621,7 @@ function createRunsWindow(): void {
   })
 
   runsWindow.setAlwaysOnTop(true, 'screen-saver')
+  if (resolvePrivacyShield()) runsWindow.setContentProtection(true)
   runsWindow.on('closed', () => {
     runsWindow = null
   })
@@ -788,6 +860,77 @@ function registerIpc(): void {
     )
   })
 
+  ipcMain.handle(IPC.chatRestore, (_event, messages: unknown) => {
+    const list = Array.isArray(messages) ? messages : []
+    chat?.restoreHistory(
+      list.filter(
+        (item): item is { role: 'user' | 'assistant'; content: string } =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          ((item as { role?: unknown }).role === 'user' ||
+            (item as { role?: unknown }).role === 'assistant') &&
+          typeof (item as { content?: unknown }).content === 'string'
+      )
+    )
+  })
+
+  ipcMain.handle(IPC.convList, () => listConversations())
+  ipcMain.handle(IPC.convGet, (_event, id: unknown) => getConversation(id))
+  ipcMain.handle(IPC.convSave, (_event, input: unknown) => {
+    const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+    return saveConversation({ id: record.id, title: record.title, entries: record.entries })
+  })
+  ipcMain.handle(IPC.convFork, (_event, id: unknown, entries: unknown) =>
+    forkConversation(id, entries)
+  )
+  ipcMain.handle(IPC.convDelete, (_event, id: unknown) => deleteConversation(id))
+  ipcMain.handle(IPC.convActive, () => getActiveConversationId())
+  ipcMain.handle(IPC.convSetActive, (_event, id: unknown) =>
+    setActiveConversation(typeof id === 'string' ? id : null)
+  )
+
+
+  const browser = (): BrowserController => {
+    if (!browserController) throw new Error('The browser side panel is not available right now.')
+    return browserController
+  }
+  ipcMain.handle(IPC.browserSnapshot, () => browser().snapshot())
+  ipcMain.handle(IPC.browserTabNew, (_event, url: unknown) => browser().newTab(url))
+  ipcMain.handle(IPC.browserTabClose, (_event, id: unknown) => browser().closeTab(String(id ?? '')))
+  ipcMain.handle(IPC.browserTabActivate, (_event, id: unknown) => browser().activateTab(String(id ?? '')))
+  ipcMain.handle(IPC.browserNavigate, (_event, url: unknown, tabId: unknown) =>
+    browser().navigate(url, tabId)
+  )
+  ipcMain.handle(IPC.browserBack, () => browser().back())
+  ipcMain.handle(IPC.browserForward, () => browser().forward())
+  ipcMain.handle(IPC.browserReload, (_event, hard: unknown) => browser().reload(hard))
+  ipcMain.handle(IPC.browserStop, () => browser().stop())
+  ipcMain.handle(IPC.browserSetBounds, (_event, bounds: unknown) => browser().setBounds(bounds))
+  ipcMain.handle(IPC.browserFind, (_event, text: unknown, options: unknown, findNext: unknown) => {
+    const opts =
+      options && typeof options === 'object'
+        ? (options as { forward?: unknown; findNext?: unknown })
+        : { forward: options, findNext }
+    browser().find(text, opts)
+  })
+  ipcMain.handle(IPC.browserFindStop, () => browser().stopFind())
+  ipcMain.handle(IPC.browserSetMuted, (_event, muted: unknown) => browser().setMuted(muted))
+  ipcMain.handle(IPC.browserSetZoom, (_event, factor: unknown) => browser().setZoom(factor))
+  ipcMain.handle(IPC.browserHistory, () => browser().getHistory())
+  ipcMain.handle(IPC.browserHistoryClear, () => browser().clearHistory())
+  ipcMain.handle(IPC.browserDownloads, () => browser().getDownloads())
+  ipcMain.handle(IPC.browserDownloadsClear, () => browser().clearDownloads())
+  ipcMain.handle(IPC.browserDownloadReveal, (_event, id: unknown) => browser().revealDownload(id))
+  ipcMain.handle(IPC.browserCookies, (_event, url: unknown) => browser().cookies(url))
+  ipcMain.handle(IPC.browserClearCookies, (_event, url: unknown) => browser().clearCookies(url))
+  ipcMain.handle(IPC.browserClearCache, () => browser().clearCache())
+  ipcMain.handle(IPC.browserRulesSave, (_event, rules: unknown) => browser().saveRules(rules))
+  ipcMain.handle(IPC.browserRecordingStart, () => browser().startRecording())
+  ipcMain.handle(IPC.browserRecordingStop, () => browser().stopRecording())
+  ipcMain.handle(IPC.browserRecordings, () => browser().listRecordings())
+  ipcMain.handle(IPC.browserRecordingGet, (_event, id: unknown) => browser().getRecording(id))
+  ipcMain.handle(IPC.browserRecordingDelete, (_event, id: unknown) => browser().deleteRecording(id))
+
   ipcMain.handle(IPC.chatPickAttachment, async (_event, root: unknown) => {
     const blocked = blockedMessage()
     if (blocked) throw new Error(blocked)
@@ -911,6 +1054,14 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.plansList, () => planManager?.list() ?? [])
+  ipcMain.handle(IPC.artifactsList, async (_event, roots: unknown) => {
+    const safeRoots = Array.isArray(roots)
+      ? roots.filter((root): root is string => typeof root === 'string' && root.length > 0).slice(0, 20)
+      : []
+    const plans = planManager ? await planManager.list().catch(() => []) : []
+    const design = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    return listArtifacts(safeRoots, plans, design)
+  })
 
   ipcMain.handle(IPC.plansCreate, async (_event, request: unknown) => {
     if (!planManager) throw new Error('Plans are not ready.')
@@ -963,6 +1114,133 @@ function registerIpc(): void {
   ipcMain.handle(IPC.plansRemove, (_event, id: unknown) => {
     if (collabGuest?.isActive) throw new Error('Planning is host-only.')
     return planManager?.remove(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.plansSetStepOptions, (_event, request: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Planning is host-only.')
+    if (!planManager) throw new Error('Plans are not ready.')
+    const payload = (request ?? {}) as {
+      planId?: unknown
+      stepId?: unknown
+      provider?: unknown
+      model?: unknown
+      subagent?: unknown
+    }
+    return planManager.setStepOptions(String(payload.planId ?? ''), String(payload.stepId ?? ''), {
+      provider: payload.provider,
+      model: payload.model,
+      subagent: payload.subagent
+    })
+  })
+
+  ipcMain.handle(IPC.subagentsList, () => listSubagents())
+
+  ipcMain.handle(IPC.subagentsSave, (_event, input: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Subagents are host-only.')
+    return saveSubagent((input ?? {}) as SubagentInput)
+  })
+
+  ipcMain.handle(IPC.subagentsRemove, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Subagents are host-only.')
+    return removeSubagent(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.workflowsList, () => workflowManager?.snapshot() ?? { workflows: [], runs: [] })
+
+  ipcMain.handle(IPC.workflowsSave, (_event, input: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Workflows are host-only.')
+    if (!workflowManager) throw new Error('Workflows are not ready.')
+    return workflowManager.save((input ?? {}) as WorkflowSaveInput)
+  })
+
+  ipcMain.handle(IPC.workflowsRemove, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Workflows are host-only.')
+    if (!workflowManager) throw new Error('Workflows are not ready.')
+    return workflowManager.remove(id)
+  })
+
+  ipcMain.handle(IPC.workflowsRun, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Workflows are host-only.')
+    if (!workflowManager) throw new Error('Workflows are not ready.')
+    if (isLicenseBlocked()) throw new Error('The trial has ended. Enter a licence key before running workflows.')
+    return workflowManager.run(id)
+  })
+
+  ipcMain.handle(IPC.workflowsCancelRun, (_event, id: unknown) => {
+    if (!workflowManager) throw new Error('Workflows are not ready.')
+    return workflowManager.cancelRun(id)
+  })
+
+  ipcMain.handle(IPC.automationsList, () => automationManager?.list() ?? [])
+
+  ipcMain.handle(IPC.automationsSave, (_event, input: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Automations are host-only.')
+    if (!automationManager) throw new Error('Automations are not ready.')
+    return automationManager.save((input ?? {}) as AutomationSaveInput)
+  })
+
+  ipcMain.handle(IPC.automationsRemove, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Automations are host-only.')
+    if (!automationManager) throw new Error('Automations are not ready.')
+    return automationManager.remove(id)
+  })
+
+  ipcMain.handle(IPC.automationsSetEnabled, (_event, id: unknown, enabled: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Automations are host-only.')
+    if (!automationManager) throw new Error('Automations are not ready.')
+    return automationManager.setEnabled(id, enabled)
+  })
+
+  ipcMain.handle(IPC.automationsRunNow, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Automations are host-only.')
+    if (!automationManager) throw new Error('Automations are not ready.')
+    return automationManager.runNow(id)
+  })
+
+  ipcMain.handle(IPC.pluginsCatalog, () => listMarketplace())
+
+  ipcMain.handle(IPC.pluginsRefresh, (_event, url: unknown) => refreshMarketplace(url))
+
+  ipcMain.handle(IPC.pluginsInstall, (_event, manifest: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Plugins are host-only.')
+    return installPlugin(manifest)
+  })
+
+  ipcMain.handle(IPC.pluginsUninstall, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Plugins are host-only.')
+    return uninstallPlugin(id)
+  })
+
+  ipcMain.handle(IPC.pluginsSetEnabled, (_event, id: unknown, enabled: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Plugins are host-only.')
+    return setPluginEnabled(id, enabled)
+  })
+
+  ipcMain.handle(IPC.remoteList, () => listRemoteHosts())
+
+  ipcMain.handle(IPC.remoteSave, (_event, input: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Remote hosts are host-only.')
+    return saveRemoteHost((input ?? {}) as RemoteHostSaveInput)
+  })
+
+  ipcMain.handle(IPC.remoteRemove, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Remote hosts are host-only.')
+    return removeRemoteHost(id)
+  })
+
+  ipcMain.handle(IPC.remoteTest, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Remote hosts are host-only.')
+    return testRemoteHost(id)
+  })
+
+  ipcMain.handle(IPC.remoteBrowse, (_event, id: unknown, path: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Remote hosts are host-only.')
+    return browseRemoteHost(id, path)
+  })
+
+  ipcMain.handle(IPC.remoteRun, (_event, id: unknown, command: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Remote hosts are host-only.')
+    return runRemoteHostCommand(id, command)
   })
 
   ipcMain.handle(IPC.demoDetect, async (_event, root: unknown) => {
@@ -1336,6 +1614,60 @@ function registerIpc(): void {
     }
   })
 
+
+  ipcMain.handle(IPC.settingsSavePrivacyShield, (_event, enabled: unknown): SaveResult => {
+    try {
+      const status = savePrivacyShield(enabled === true)
+      for (const win of [mainWindow, runsWindow]) {
+        if (!win || win.isDestroyed()) continue
+        try {
+          win.setContentProtection(status.privacyShield)
+        } catch (error) {
+          logLine('settings', `could not update screen-share protection: ${errorText(error)}`)
+        }
+      }
+      return { ok: true, status }
+    } catch (error) {
+      return { ok: false, status: getSettingsStatus(), error: errorText(error) }
+    }
+  })
+
+  ipcMain.handle(IPC.settingsSaveUrlAllowlist, (_event, entries: unknown): SaveResult => {
+    try {
+      const list = Array.isArray(entries)
+        ? entries.map((entry) => String(entry ?? ''))
+        : String(entries ?? '').split(/[\n,]/)
+      return { ok: true, status: saveUrlAllowlist(list) }
+    } catch (error) {
+      return { ok: false, status: getSettingsStatus(), error: errorText(error) }
+    }
+  })
+
+  ipcMain.handle(IPC.settingsSaveOtelEndpoint, (_event, endpoint: unknown): SaveResult => {
+    try {
+      return { ok: true, status: saveOtelEndpoint(String(endpoint ?? '')) }
+    } catch (error) {
+      return { ok: false, status: getSettingsStatus(), error: errorText(error) }
+    }
+  })
+
+  ipcMain.handle(IPC.settingsSavePermissionPreset, (_event, preset: unknown): SaveResult => {
+    if (collabGuest?.isActive) {
+      return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+    }
+    try {
+      return { ok: true, status: savePermissionPreset(preset) }
+    } catch (error) {
+      return { ok: false, status: getSettingsStatus(), error: errorText(error) }
+    }
+  })
+
+  ipcMain.handle(IPC.diagnosticsExport, async (_event, includeLogs: unknown) => {
+    const bundle = await exportDiagnosticsBundle(includeLogs !== false, dialogParent())
+    if (bundle.path) logLine('diagnostics', `exported diagnostics bundle (${bundle.bytes} bytes)`)
+    return bundle
+  })
+
   ipcMain.handle(IPC.logsOpen, async () => {
     logLine('app', 'opening logs folder')
     return shell.openPath(logsDir())
@@ -1398,12 +1730,44 @@ function registerIpc(): void {
   )
 
   ipcMain.handle(IPC.aiComplete, async (_event, prefix: unknown): Promise<string> => {
-    if (resolveProvider() !== 'anthropic') return ''
-    const apiKey = resolveApiKey()
+    const provider = resolveProvider()
+    if (provider !== 'anthropic' && provider !== 'opencode' && provider !== 'gemini') return ''
+    const apiKey =
+      provider === 'anthropic'
+        ? resolveApiKey()
+        : provider === 'opencode'
+          ? resolveOpenCodeKey()
+          : resolveGeminiKey()
     if (!apiKey) return ''
     const code = String(prefix ?? '').slice(-6000)
     if (!code.trim()) return ''
     try {
+      if (provider === 'opencode' || provider === 'gemini') {
+        const endpoint = provider === 'opencode' ? OPENCODE_CHAT_URL : GEMINI_CHAT_URL
+        const headers = provider === 'opencode' ? openCodeHeaders(apiKey) : geminiHeaders(apiKey)
+        const model = provider === 'opencode' ? resolveOpenCodeModel() : resolveGeminiModel()
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model,
+            max_tokens: 90,
+            messages: [
+              { role: 'system', content: AI_COMPLETE_PROMPT },
+              { role: 'user', content: `Code before the cursor:\n\n${code}` }
+            ]
+          }),
+          signal: AbortSignal.timeout(20_000)
+        })
+        if (!response.ok) return ''
+        const body = await response.json().catch(() => null)
+        if (!body) return ''
+        try {
+          return cleanCompletion(openRouterCompletionText(body))
+        } catch {
+          return ''
+        }
+      }
       const client = new Anthropic({ apiKey })
       const response = await client.messages.create({
         model: resolveModel(),
@@ -1426,18 +1790,21 @@ function registerIpc(): void {
     saveDesignDoc(String(text ?? ''))
   )
 
+  const sendDesignDelta = (delta: string): void => {
+    sendOverlay(IPC.designReviseDelta, delta)
+    sendIde(IPC.designReviseDelta, delta)
+  }
+
   ipcMain.handle(IPC.designRevise, (_event, request: unknown) => {
     const input = (request ?? {}) as { instruction?: unknown; doc?: unknown }
     return reviseDesignDocument(
       { instruction: String(input.instruction ?? ''), doc: String(input.doc ?? '') },
-      (delta) => sendOverlay(IPC.designReviseDelta, delta)
+      sendDesignDelta
     )
   })
 
   ipcMain.handle(IPC.designPlan, async (_event, prompt: unknown) => {
-    const result = await generateDesignFromPlan(String(prompt ?? ''), (delta) =>
-      sendOverlay(IPC.designReviseDelta, delta)
-    )
+    const result = await generateDesignFromPlan(String(prompt ?? ''), sendDesignDelta)
     if (result.ok) await backupDesignDoc()
     return result
   })
@@ -1487,7 +1854,11 @@ function registerIpc(): void {
           : resolveModel()
         : provider === 'qoder'
           ? resolveQoderModel()
-          : resolveClaudeCliModel()
+          : provider === 'opencode'
+            ? resolveOpenCodeModel()
+            : provider === 'gemini'
+              ? resolveGeminiModel()
+              : resolveClaudeCliModel()
     const prep = await readPrepDoc().catch(() => ({ path: '', text: '' }))
     const design = await readDesignDoc().catch(() => ({ path: '', text: '' }))
     const plans = planManager ? await planManager.list() : []
@@ -1504,7 +1875,10 @@ function registerIpc(): void {
         model,
         maxQuestions: limit,
         generate: (questions, onProgress) => target.evaluateInterview(questions, onProgress),
-        onProgress: (progress) => sendOverlay(IPC.evalInterviewProgress, progress)
+        onProgress: (progress) => {
+          sendOverlay(IPC.evalInterviewProgress, progress)
+          sendIde(IPC.evalInterviewProgress, progress)
+        }
       })
     } finally {
       evalActive = false
@@ -1566,13 +1940,37 @@ function registerIpc(): void {
             'xml', 'gradle'
           ]
         },
+        { name: 'PDF and notebooks', extensions: ['pdf', 'ipynb'] },
         { name: 'All files', extensions: ['*'] }
       ]
     })
     const path = picked.filePaths[0]
     if (picked.canceled || !path) return null
+    if (/\.pdf$/i.test(path)) {
+      const buffer = await readFile(path)
+      if (buffer.length > 40 * 1024 * 1024) throw new Error('PDF is larger than 40 MB.')
+      return { path, name: basename(path), content: '', binaryBase64: buffer.toString('base64') }
+    }
     return { path, name: basename(path), content: await readFile(path, 'utf8') }
   })
+
+  ipcMain.handle(
+    IPC.fileReadBase64,
+    async (
+      _event,
+      filePath: unknown
+    ): Promise<{ path: string; name: string; base64: string; size: number } | null> => {
+      if (typeof filePath !== 'string' || !filePath) return null
+      const buffer = await readFile(filePath)
+      if (buffer.length > 40 * 1024 * 1024) throw new Error('File is larger than 40 MB.')
+      return {
+        path: filePath,
+        name: basename(filePath),
+        base64: buffer.toString('base64'),
+        size: buffer.length
+      }
+    }
+  )
 
   ipcMain.handle(IPC.fileRead, async (_event, filePath: unknown): Promise<OpenedFile | null> => {
     if (typeof filePath !== 'string' || !filePath) return null
@@ -1818,6 +2216,8 @@ function registerIpc(): void {
   ipcMain.handle(IPC.cloudOpenUrl, async (_event, url: unknown) => {
     const value = String(url ?? '')
     if (!/^https:\/\//i.test(value)) throw new Error('Only https links can be opened.')
+    const decision = checkExternalUrl(value, resolveUrlAllowlist())
+    if (!decision.allowed) throw new Error(decision.reason ?? 'That link is blocked by policy.')
     await shell.openExternal(value)
   })
 
@@ -1861,7 +2261,9 @@ function registerIpc(): void {
       if (
         requestedProvider !== 'anthropic' &&
         requestedProvider !== 'qoder' &&
-        requestedProvider !== 'claude-cli'
+        requestedProvider !== 'claude-cli' &&
+        requestedProvider !== 'opencode' &&
+        requestedProvider !== 'gemini'
       ) {
         return { ok: false, status: getSettingsStatus(), error: 'Unknown provider.' }
       }
@@ -1885,7 +2287,11 @@ function registerIpc(): void {
           ? 'qoder'
           : requestedProvider === 'claude-cli'
             ? 'claude-cli'
-            : 'anthropic'
+            : requestedProvider === 'opencode'
+              ? 'opencode'
+              : requestedProvider === 'gemini'
+                ? 'gemini'
+                : 'anthropic'
       try {
         return { ok: true, status: saveModel(String(modelName ?? ''), provider) }
       } catch (error) {
@@ -1906,21 +2312,33 @@ function registerIpc(): void {
           ? 'qoder'
           : requestedProvider === 'claude-cli'
             ? 'claude-cli'
-            : 'anthropic'
+            : requestedProvider === 'opencode'
+              ? 'opencode'
+              : requestedProvider === 'gemini'
+                ? 'gemini'
+                : 'anthropic'
       const status = getSettingsStatus()
       const current =
         provider === 'qoder'
           ? status.qoderModel
           : provider === 'claude-cli'
             ? status.claudeModel
-            : status.model
+            : provider === 'opencode'
+              ? status.openCodeModel
+              : provider === 'gemini'
+                ? status.geminiModel
+                : status.model
       try {
         const models =
           provider === 'qoder'
             ? await listQoderModels(Boolean(refresh))
             : provider === 'claude-cli'
               ? listClaudeCliModels()
-              : await listAnthropicModels()
+              : provider === 'opencode'
+                ? await listOpenCodeModels()
+                : provider === 'gemini'
+                  ? await listGeminiModels()
+                  : await listAnthropicModels()
         const options = models.some((model) => model.id === current)
           ? models
           : [{ id: current, displayName: `${current} (current)` }, ...models]
@@ -1950,6 +2368,51 @@ function registerIpc(): void {
       }
     }
   )
+
+  ipcMain.handle(
+    IPC.settingsSaveOpenCodeKey,
+    (_event, key: string): SaveResult => {
+      try {
+        return { ok: true, status: saveOpenCodeKey(String(key ?? '')) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveGeminiKey,
+    (_event, key: string): SaveResult => {
+      try {
+        return { ok: true, status: saveGeminiKey(String(key ?? '')) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(IPC.settingsMcpList, () => listMcpServers())
+
+  ipcMain.handle(IPC.settingsMcpSave, (_event, rawServers: unknown) => {
+    try {
+      const servers = Array.isArray(rawServers) ? (rawServers as McpServerConfig[]) : []
+      return { ok: true, servers: saveMcpServers(servers) }
+    } catch (error) {
+      return {
+        ok: false,
+        servers: listMcpServers(),
+        error: error instanceof Error ? error.message : String(error)
+      }
+    }
+  })
 
   ipcMain.handle(
     IPC.settingsSaveGroqKey,

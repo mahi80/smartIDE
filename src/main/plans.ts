@@ -22,6 +22,7 @@ import type {
   RunInfo
 } from '../shared/types'
 import { validatePlanDraft } from '../shared/planValidation'
+import { normalizeModelOption } from '../shared/modelSpec'
 import { parseDesignRequirements } from './acceptanceCore'
 import {
   gateFailureSummary,
@@ -126,6 +127,9 @@ export class PlanManager {
         requirements: [...step.requirements],
         owns: [...step.owns],
         dependsOn: step.dependsOn,
+        provider: step.provider ?? null,
+        model: step.model ?? null,
+        subagent: step.subagent ?? null,
         status: 'pending',
         runId: null,
         worktree: null,
@@ -226,7 +230,10 @@ export class PlanManager {
           worktree: step.worktree,
           branch: step.branch,
           baseSha: step.baseSha ?? undefined,
-          verify: true
+          verify: true,
+          provider: step.provider ?? undefined,
+          model: step.model ?? undefined,
+          subagent: step.subagent ?? undefined
         })
         step.runId = run.id
         step.worktree = run.worktree
@@ -485,6 +492,31 @@ export class PlanManager {
     }
   }
 
+  async setStepOptions(
+    id: string,
+    stepId: string,
+    options: { provider?: unknown; model?: unknown; subagent?: unknown }
+  ): Promise<PlanInfo> {
+    await this.ready
+    const plan = this.require(id)
+    const step = plan.steps.find((candidate) => candidate.id === stepId)
+    if (!step) throw new Error('Plan step not found.')
+    if (step.status !== 'pending' || step.runId) {
+      throw new Error('Model and subagent can only be changed for steps that have not started.')
+    }
+    const normalized = normalizeModelOption(options?.provider, options?.model)
+    step.provider = normalized.provider
+    step.model = normalized.model
+    const subagent = typeof options?.subagent === 'string' ? options.subagent.trim().slice(0, 60) : ''
+    step.subagent = subagent || null
+    plan.updatedAt = Date.now()
+    plan.revision += 1
+    await this.persist(plan)
+    logLine('plans', `step options ${plan.id}/${step.id} provider=${step.provider ?? '-'} model=${step.model ?? '-'} subagent=${step.subagent ?? '-'}`)
+    this.emit(plan)
+    return clonePlan(plan)
+  }
+
   private require(id: string): PlanInfo {
     const plan = this.records.get(id)
     if (!plan) throw new Error('Plan not found.')
@@ -542,7 +574,10 @@ export class PlanManager {
               autoApprove: plan.autoApprove,
               maxIterations: PLAN_RUN_ITERATIONS,
               directive: await this.directive(plan, step, deps, false),
-              verify: true
+              verify: true,
+              provider: step.provider ?? undefined,
+              model: step.model ?? undefined,
+              subagent: step.subagent ?? undefined
             })
             step.runId = run.id
             step.worktree = run.worktree
@@ -869,8 +904,17 @@ export class PlanManager {
 }
 
 function normalizeStep(step: PlanStepInfo, index: number): PlanStepInfo {
+  const modelOptions = normalizeModelOption(step.provider, step.model)
   return {
     ...step,
+    provider: modelOptions.provider,
+    model: modelOptions.model,
+    subagent: typeof step.subagent === 'string' && step.subagent.trim() ? step.subagent.trim().slice(0, 60) : null,
+    status: step.status ?? 'pending',
+    runId: step.runId ?? null,
+    worktree: step.worktree ?? null,
+    branch: step.branch ?? null,
+    baseSha: step.baseSha ?? null,
     label: step.label || stepLabel(index),
     designRef: typeof step.designRef === 'string' ? step.designRef : '',
     requirements: normalizeRequirementIds(step.requirements),

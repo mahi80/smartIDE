@@ -39,13 +39,18 @@ function skillDirs(roots: string[]): string[] {
   return [...new Set(dirs)]
 }
 
-export async function discoverSkills(roots: string[]): Promise<SkillEntry[]> {
-  const key = roots.join('|')
+export function clearSkillsCache(): void {
+  cache = null
+}
+
+export async function discoverSkills(roots: string[], extraDirs: string[] = []): Promise<SkillEntry[]> {
+  const extras = extraDirs.filter((dir) => typeof dir === 'string' && dir.trim().length > 0)
+  const key = `${roots.join('|')}::${extras.join('|')}`
   if (cache && cache.key === key && Date.now() - cache.at < CACHE_MS) return cache.skills
 
   const skills: SkillEntry[] = []
   const seen = new Set<string>()
-  for (const dir of skillDirs(roots)) {
+  for (const dir of [...skillDirs(roots), ...extras]) {
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
@@ -228,7 +233,7 @@ export function formatSkillsForPrompt(skills: SkillEntry[]): string {
   )
 }
 
-export async function resolveSkillsForPrompt(roots: string[], query: string): Promise<SkillEntry[]> {
-  const skills = await discoverSkills(roots)
+export async function resolveSkillsForPrompt(roots: string[], query: string, extraDirs: string[] = []): Promise<SkillEntry[]> {
+  const skills = await discoverSkills(roots, extraDirs)
   return matchSkills(skills, query)
 }

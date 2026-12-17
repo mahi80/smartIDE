@@ -1,0 +1,56 @@
+{
+  "name": "smartide-vscode",
+  "displayName": "SmartIDE",
+  "description": "Open the current workspace in SmartIDE, browse SmartIDE artifacts and validate Hub definitions with the SmartIDE CLI",
+  "version": "0.1.0",
+  "publisher": "smartide",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "smartide.openProject",
+        "title": "SmartIDE: Open Workspace in SmartIDE"
+      },
+      {
+        "command": "smartide.showArtifacts",
+        "title": "SmartIDE: Browse Artifacts"
+      },
+      {
+        "command": "smartide.validateDefinition",
+        "title": "SmartIDE: Validate Hub Definition (Plugin / Workflow / Subagent / Automation / Remote Host)"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "smartide.openProject",
+          "when": "explorerViewletVisible",
+          "group": "navigation@90"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "SmartIDE",
+      "properties": {
+        "smartide.executablePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the SmartIDE executable. Leave empty to use SmartIDE.exe (Windows) or smartide on PATH."
+        },
+        "smartide.nodePath": {
+          "type": "string",
+          "default": "node",
+          "description": "Node.js 24+ executable used to run the SmartIDE CLI for validation commands."
+        }
+      }
+    }
+  }
+}

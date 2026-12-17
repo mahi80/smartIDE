@@ -1,4 +1,12 @@
+import type { ModelOption } from '../shared/types'
+
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
+export const OPENCODE_BASE_URL = 'https://opencode.ai/inference/openai/v1'
+export const OPENCODE_CHAT_URL = `${OPENCODE_BASE_URL}/chat/completions`
+export const OPENCODE_MODELS_URL = 'https://opencode.ai/inference/v1/models'
+export const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai'
+export const GEMINI_CHAT_URL = `${GEMINI_BASE_URL}/chat/completions`
+export const GEMINI_MODELS_URL = `${GEMINI_BASE_URL}/models`
 
 export function openRouterHeaders(key: string): Record<string, string> {
   return {
@@ -9,9 +17,114 @@ export function openRouterHeaders(key: string): Record<string, string> {
   }
 }
 
+export function openCodeHeaders(key: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${key}`,
+    'Content-Type': 'application/json',
+    'X-Title': 'SmartIDE'
+  }
+}
+
+interface OpenCodeModelRecord {
+  id?: unknown
+  name?: unknown
+  type?: unknown
+  cost?: { text?: { input?: { price?: unknown }; output?: { price?: unknown } } }
+}
+
+function isFreeOpenCodeModel(record: OpenCodeModelRecord, id: string): boolean {
+  if (/-free$/i.test(id)) return true
+  const input = record.cost?.text?.input?.price
+  const output = record.cost?.text?.output?.price
+  return input === 0 && output === 0
+}
+
+export function parseOpenCodeModels(body: unknown): ModelOption[] {
+  const data = (body as { data?: unknown })?.data
+  if (!Array.isArray(data)) return []
+  const models: Array<ModelOption & { free: boolean }> = []
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as OpenCodeModelRecord
+    const id = typeof record.id === 'string' ? record.id.trim() : ''
+    if (!id) continue
+    if (typeof record.type === 'string' && record.type !== 'chat') continue
+    const name = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : id
+    const free = isFreeOpenCodeModel(record, id)
+    models.push({ id, displayName: free ? `${name} · Free` : name, free })
+  }
+  return models
+    .sort((a, b) => {
+      if (a.free !== b.free) return a.free ? -1 : 1
+      return a.displayName.localeCompare(b.displayName)
+    })
+    .map(({ id, displayName }) => ({ id, displayName }))
+}
+
+export function geminiHeaders(key: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${key}`,
+    'Content-Type': 'application/json',
+    'X-Title': 'SmartIDE'
+  }
+}
+
+const GEMINI_EXCLUDE =
+  /(embedding|aqa|tts|image|imagen|veo|live|audio|native|robotics|computer-use|learnlm|gemma)/i
+
+function prettifyGeminiId(id: string): string {
+  return id
+    .split('-')
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : part))
+    .join(' ')
+}
+
+export function parseGeminiModels(body: unknown): ModelOption[] {
+  const data = (body as { data?: unknown })?.data
+  if (!Array.isArray(data)) return []
+  const seen = new Set<string>()
+  const models: Array<ModelOption & { free: boolean }> = []
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as {
+      id?: unknown
+      name?: unknown
+      displayName?: unknown
+      supportedGenerationMethods?: unknown
+    }
+    const rawId =
+      typeof record.id === 'string' ? record.id : typeof record.name === 'string' ? record.name : ''
+    const id = rawId.replace(/^models\//, '').trim()
+    if (!id || seen.has(id) || !/^gemini/i.test(id) || GEMINI_EXCLUDE.test(id)) continue
+    const methods = record.supportedGenerationMethods
+    if (Array.isArray(methods) && methods.length && !methods.includes('generateContent')) continue
+    seen.add(id)
+    const base =
+      typeof record.displayName === 'string' && record.displayName.trim()
+        ? record.displayName.trim()
+        : prettifyGeminiId(id)
+    const free = /flash/i.test(id) && !/pro/i.test(id)
+    models.push({ id, displayName: free ? `${base} · Free tier` : base, free })
+  }
+  return models
+    .sort((a, b) => {
+      if (a.free !== b.free) return a.free ? -1 : 1
+      return a.id.localeCompare(b.id)
+    })
+    .map(({ id, displayName }) => ({ id, displayName }))
+}
+
 export function openRouterHttpError(status: number, detail: string): Error & { status?: number } {
+  return compatHttpError('OpenRouter', status, detail)
+}
+
+export function compatHttpError(
+  label: string,
+  status: number,
+  detail: string
+): Error & { status?: number } {
   const error = new Error(
-    `OpenRouter returned ${status}${detail ? `: ${detail.slice(0, 200)}` : ''}`
+    `${label} returned ${status}${detail ? `: ${detail.slice(0, 200)}` : ''}`
   ) as Error & { status?: number }
   error.status = status
   return error
@@ -189,8 +302,15 @@ export function toOpenRouterMessages(
   return messages
 }
 
+export interface OpenRouterUsage {
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
+}
+
 export interface OpenRouterStreamChunk {
   error?: { message?: string } | null
+  usage?: OpenRouterUsage | null
   choices?: Array<{
     index?: number
     delta?: {
@@ -232,6 +352,8 @@ export class OpenRouterStreamAccumulator {
   private text = ''
   private readonly calls = new Map<number, PendingCall>()
   private finish: string | null = null
+  inputTokens: number | null = null
+  outputTokens: number | null = null
 
   get finishReason(): string | null {
     return this.finish
@@ -244,6 +366,12 @@ export class OpenRouterStreamAccumulator {
   push(chunk: OpenRouterStreamChunk): string {
     const chunkError = chunk.error ?? chunk.choices?.find((choice) => choice?.error)?.error
     if (chunkError) throw new Error(chunkError.message || 'OpenRouter returned an error.')
+    if (chunk.usage) {
+      if (typeof chunk.usage.prompt_tokens === 'number') this.inputTokens = chunk.usage.prompt_tokens
+      if (typeof chunk.usage.completion_tokens === 'number') {
+        this.outputTokens = chunk.usage.completion_tokens
+      }
+    }
     const choice = chunk.choices?.[0]
     if (!choice) return ''
     if (choice.finish_reason) this.finish = choice.finish_reason

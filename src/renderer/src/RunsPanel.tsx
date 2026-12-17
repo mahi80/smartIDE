@@ -4,16 +4,20 @@ import type {
   ChatApprovalRequest,
   ChatToolEvent,
   PlanInfo,
+  PlanStepInfo,
   PlanStoreStatus,
   PlanValidation,
   ProjectTree,
+  Provider,
   RunDiff,
   RunEvent,
   RunInfo,
+  SubagentDef,
   VerifyReport,
   VerifyStatus
 } from '../../shared/types'
 import { planLayers, planProgress } from '../../shared/plan'
+import { OVERRIDE_PROVIDERS } from '../../shared/modelSpec'
 import { DemoPanel } from './DemoPanel'
 import { MarkdownLite } from './MarkdownLite'
 
@@ -181,6 +185,12 @@ export function RunsPanel({
   const [planBusy, setPlanBusy] = useState(false)
   const [validation, setValidation] = useState<PlanValidation | null>(null)
   const [validationNonce, setValidationNonce] = useState(0)
+  const [stepModelsOpen, setStepModelsOpen] = useState(false)
+  const [stepDrafts, setStepDrafts] = useState<
+    Record<string, { provider: string; model: string; subagent: string }>
+  >({})
+  const [stepOptionsBusy, setStepOptionsBusy] = useState<string | null>(null)
+  const [subagents, setSubagents] = useState<SubagentDef[]>([])
   const [composeMode, setComposeMode] = useState<'run' | 'plan'>('run')
   const [verifyOn, setVerifyOn] = useState(false)
   const [verifyBusy, setVerifyBusy] = useState<string | null>(null)
@@ -389,6 +399,52 @@ export function RunsPanel({
   const layers = currentPlan ? planLayers(currentPlan.steps) : []
   const planLabel = (id: string): string =>
     currentPlan?.steps.find((step) => step.id === id)?.label || id
+  const pendingSteps = currentPlan
+    ? currentPlan.steps.filter((step) => step.status === 'pending' && !step.runId)
+    : []
+
+  useEffect(() => {
+    void window.smartide.subagents
+      .list()
+      .then(setSubagents)
+      .catch(() => undefined)
+  }, [])
+
+  const stepDraftFor = (
+    step: PlanStepInfo
+  ): { provider: string; model: string; subagent: string } =>
+    stepDrafts[step.id] ?? {
+      provider: step.provider ?? '',
+      model: step.model ?? '',
+      subagent: step.subagent ?? ''
+    }
+
+  const saveStepOptions = async (step: PlanStepInfo): Promise<void> => {
+    if (!currentPlan) return
+    const draft = stepDraftFor(step)
+    setStepOptionsBusy(step.id)
+    setNotice(null)
+    try {
+      const next = await window.smartide.plans.setStepOptions({
+        planId: currentPlan.id,
+        stepId: step.id,
+        provider: draft.provider ? (draft.provider as Provider) : null,
+        model: draft.model.trim() || null,
+        subagent: draft.subagent || null
+      })
+      setPlans((previous) => upsertPlan(previous, next))
+      setStepDrafts((previous) => {
+        const copy = { ...previous }
+        delete copy[step.id]
+        return copy
+      })
+      setNotice(`Step ${step.label || step.id} options saved.`)
+    } catch (error) {
+      setNotice(cleanError(error))
+    } finally {
+      setStepOptionsBusy(null)
+    }
+  }
 
   useEffect(() => {
     if (!currentPlan?.id) {
@@ -806,6 +862,83 @@ export function RunsPanel({
                   ))}
                 </ul>
               )}
+            </div>
+          )}
+          {pendingSteps.length > 0 && (
+            <div className="plan-step-models">
+              <div className="plan-step-models-head">
+                <button
+                  className="ide-mini"
+                  onClick={() => setStepModelsOpen((value) => !value)}
+                  title="Override provider, model or subagent per pending step"
+                >
+                  {stepModelsOpen ? 'Hide step models' : `Step models (${pendingSteps.length})`}
+                </button>
+                <span className="hint">
+                  Per-step provider, model and subagent for pending steps
+                </span>
+              </div>
+              {stepModelsOpen &&
+                pendingSteps.map((step) => {
+                  const draft = stepDraftFor(step)
+                  return (
+                    <div className="plan-step-model-row" key={step.id}>
+                      <span className="plan-step-model-name">{step.label || step.id}</span>
+                      <select
+                        value={draft.provider}
+                        aria-label={`Provider for ${step.label || step.id}`}
+                        onChange={(event) =>
+                          setStepDrafts((previous) => ({
+                            ...previous,
+                            [step.id]: { ...draft, provider: event.target.value }
+                          }))
+                        }
+                      >
+                        <option value="">Default provider</option>
+                        {OVERRIDE_PROVIDERS.map((provider) => (
+                          <option key={provider} value={provider}>
+                            {provider}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        value={draft.model}
+                        placeholder="model (optional)"
+                        aria-label={`Model for ${step.label || step.id}`}
+                        onChange={(event) =>
+                          setStepDrafts((previous) => ({
+                            ...previous,
+                            [step.id]: { ...draft, model: event.target.value }
+                          }))
+                        }
+                      />
+                      <select
+                        value={draft.subagent}
+                        aria-label={`Subagent for ${step.label || step.id}`}
+                        onChange={(event) =>
+                          setStepDrafts((previous) => ({
+                            ...previous,
+                            [step.id]: { ...draft, subagent: event.target.value }
+                          }))
+                        }
+                      >
+                        <option value="">No subagent</option>
+                        {subagents.map((agent) => (
+                          <option key={agent.id} value={agent.id}>
+                            {agent.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        className="ide-mini"
+                        disabled={stepOptionsBusy === step.id}
+                        onClick={() => void saveStepOptions(step)}
+                      >
+                        {stepOptionsBusy === step.id ? 'Saving…' : 'Save'}
+                      </button>
+                    </div>
+                  )
+                })}
             </div>
           )}
           <div className="plan-layers">

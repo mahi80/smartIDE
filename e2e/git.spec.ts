@@ -319,7 +319,7 @@ test.describe('Clone dialog', () => {
     try {
       writeFileSync(
         join(smart.home, '.gitconfig'),
-        `[user]\n\tname = E2E\n\temail = e2e@example.invalid\n[url "file://${mirror}/"]\n\tinsteadOf = https://github.com/e2e/\n`
+        `[user]\n\tname = E2E\n\temail = e2e@example.invalid\n[url "file:///${mirror.replace(/\\/g, '/')}/"]\n\tinsteadOf = https://github.com/e2e/\n`
       )
       const dest = mkdtempSync(join(tmpdir(), 'smartide-e2e-dest-'))
       await smart.ide.getByRole('button', { name: 'Clone', exact: true }).click()

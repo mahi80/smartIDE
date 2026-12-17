@@ -1,4 +1,5 @@
-import type { PlanContract, PlanStatus, PlanStepInfo } from './types'
+import type { PlanContract, PlanStatus, PlanStepInfo, Provider } from './types.ts'
+import { parseModelSpec } from './modelSpec.ts'
 
 export const MAX_PLAN_AGENTS = 10
 export const MAX_PLAN_CONTRACTS = 6
@@ -12,6 +13,9 @@ export interface PlanDraftStep {
   requirements: string[]
   owns: string[]
   dependsOn: string[]
+  provider?: Provider | null
+  model?: string | null
+  subagent?: string | null
 }
 
 export interface PlanDraft {
@@ -249,6 +253,12 @@ export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
     if (!label || labels.has(label)) label = nextFreeLabel(labels, steps.length)
     seen.add(id)
     labels.add(label)
+    const modelSpec = parseModelSpec(typeof step.model === 'string' ? step.model : null)
+    const rawProvider = typeof step.provider === 'string' ? step.provider.trim().toLowerCase() : ''
+    const provider: Provider | null =
+      rawProvider === 'anthropic' || rawProvider === 'opencode' || rawProvider === 'gemini'
+        ? rawProvider
+        : modelSpec.provider
     steps.push({
       id,
       label,
@@ -259,7 +269,10 @@ export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
         step.requirements ?? step.requirementIds ?? step.requirement_ids ?? step.reqIds
       ),
       owns: parseOwns(step.owns ?? step.files ?? step.ownership),
-      dependsOn
+      dependsOn,
+      provider,
+      model: modelSpec.model,
+      subagent: cleanText(step.subagent ?? step.agentRole ?? step.agent_role, 60).toLowerCase() || null
     })
   }
   if (steps.length < 2) {

@@ -12,9 +12,21 @@ import { logError } from './log'
 import { readDesignTemplate } from './prep'
 import { startQoderRun } from './qoder'
 import {
+  GEMINI_CHAT_URL,
+  OPENCODE_CHAT_URL,
+  OPENROUTER_URL,
+  compatHttpError,
+  geminiHeaders,
+  openCodeHeaders
+} from './openRouterCore'
+import {
   resolveApiKey,
   resolveClaudeCliModel,
+  resolveGeminiKey,
+  resolveGeminiModel,
   resolveModel,
+  resolveOpenCodeKey,
+  resolveOpenCodeModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveProvider,
@@ -23,7 +35,6 @@ import {
 
 const MAX_TOKENS = 24000
 const CLI_TIMEOUT_MS = 600_000
-const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const NO_KEY =
   'No Anthropic or OpenRouter API key. Add one in Settings, or set ANTHROPIC_API_KEY before launching SmartIDE.'
 
@@ -128,6 +139,42 @@ async function runDesignGeneration(
       })
       state.stop = () => run.cancel()
       raw = await run.done
+    } else if (provider === 'opencode') {
+      const key = resolveOpenCodeKey()
+      if (!key) {
+        throw new Error('SmartIDE is set to the OpenCode backend, but no OpenCode API key is saved. Add one in Settings.')
+      }
+      raw = await compatRevise(
+        {
+          url: OPENCODE_CHAT_URL,
+          headers: openCodeHeaders(key),
+          model: resolveOpenCodeModel(),
+          label: 'OpenCode',
+          host: 'opencode.ai'
+        },
+        system,
+        prompt,
+        emit,
+        state
+      )
+    } else if (provider === 'gemini') {
+      const key = resolveGeminiKey()
+      if (!key) {
+        throw new Error('SmartIDE is set to the Gemini backend, but no Gemini API key is saved. Add one in Settings.')
+      }
+      raw = await compatRevise(
+        {
+          url: GEMINI_CHAT_URL,
+          headers: geminiHeaders(key),
+          model: resolveGeminiModel(),
+          label: 'Gemini',
+          host: 'generativelanguage.googleapis.com'
+        },
+        system,
+        prompt,
+        emit,
+        state
+      )
     } else {
       raw = await anthropicOrOpenRouter(system, prompt, emit, state)
     }
@@ -216,21 +263,49 @@ async function openRouterRevise(
   emit: (delta: string) => void,
   state: ReviseState
 ): Promise<string> {
-  const controller = new AbortController()
-  state.stop = () => controller.abort()
-
-  let response: Awaited<ReturnType<typeof net.fetch>>
-  try {
-    response = await net.fetch(OPENROUTER_URL, {
-      method: 'POST',
+  return compatRevise(
+    {
+      url: OPENROUTER_URL,
       headers: {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
         'HTTP-Referer': 'https://github.com/mahi80/smartIDE',
         'X-Title': 'SmartIDE'
       },
+      model: resolveOpenRouterModel(),
+      label: 'OpenRouter',
+      host: 'openrouter.ai'
+    },
+    system,
+    prompt,
+    emit,
+    state
+  )
+}
+
+async function compatRevise(
+  target: {
+    url: string
+    headers: Record<string, string>
+    model: string
+    label: string
+    host: string
+  },
+  system: string,
+  prompt: string,
+  emit: (delta: string) => void,
+  state: ReviseState
+): Promise<string> {
+  const controller = new AbortController()
+  state.stop = () => controller.abort()
+
+  let response: Awaited<ReturnType<typeof net.fetch>>
+  try {
+    response = await net.fetch(target.url, {
+      method: 'POST',
+      headers: target.headers,
       body: JSON.stringify({
-        model: resolveOpenRouterModel(),
+        model: target.model,
         max_tokens: MAX_TOKENS,
         stream: true,
         messages: [
@@ -241,16 +316,12 @@ async function openRouterRevise(
       signal: controller.signal
     })
   } catch (error) {
-    throw new Error(`Could not reach openrouter.ai: ${messageOf(error)}`)
+    throw new Error(`Could not reach ${target.host}: ${messageOf(error)}`)
   }
 
   if (!response.ok || !response.body) {
     const detail = await response.text().catch(() => '')
-    const error = new Error(
-      `OpenRouter returned ${response.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`
-    ) as Error & { status?: number }
-    error.status = response.status
-    throw error
+    throw compatHttpError(target.label, response.status, detail)
   }
 
   const reader = response.body.getReader()
@@ -277,7 +348,7 @@ async function openRouterRevise(
         continue
       }
       const chunkError = chunk.error ?? chunk.choices?.find((choice) => choice.error)?.error
-      if (chunkError) throw new Error(chunkError.message ?? 'OpenRouter returned an error.')
+      if (chunkError) throw new Error(chunkError.message ?? `${target.label} returned an error.`)
       const choice = chunk.choices?.[0]
       if (choice?.finish_reason === 'length') truncated = true
       const piece = choice?.delta?.content
@@ -305,6 +376,12 @@ function friendlyError(error: unknown): string {
     return error.message
   }
   const status = (error as { status?: number }).status
+  if (/API key not valid|API_KEY_INVALID/i.test(error.message)) {
+    return 'The Gemini API key was rejected. Update it in Settings.'
+  }
+  if (/FreeUsageLimit|Free usage limit/i.test(error.message)) {
+    return 'OpenCode free models only run inside OpenCode. Save an OpenCode Console key in Settings or pick another model.'
+  }
   if (status === 401) return 'The API key was rejected (401). Update it in Settings.'
   if (status === 403) return 'This key is not allowed to use the selected model (403).'
   if (status === 429) return 'Rate limited or out of credit (429). Try again shortly.'

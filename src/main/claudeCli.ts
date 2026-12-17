@@ -84,7 +84,33 @@ export function claudeFailureMessage(detail: string): string {
   return text.slice(-500)
 }
 
-export function buildClaudeCliArgs(model: string, imagePath?: string | null): string[] {
+export interface ClaudeMcpServer {
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+}
+
+export function buildMcpConfigJson(servers?: Record<string, ClaudeMcpServer>): string {
+  const mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }> =
+    {}
+  for (const [name, server] of Object.entries(servers ?? {})) {
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(name) || !server?.command) continue
+    mcpServers[name] = {
+      command: server.command,
+      args: Array.isArray(server.args) ? server.args.filter((arg) => typeof arg === 'string') : [],
+      env: server.env && typeof server.env === 'object' ? server.env : {}
+    }
+  }
+  return JSON.stringify({ mcpServers })
+}
+
+export function buildClaudeCliArgs(
+  model: string,
+  imagePath?: string | null,
+  mcpServers?: Record<string, ClaudeMcpServer>
+): string[] {
+  const mcpJson = buildMcpConfigJson(mcpServers)
+  const mcpNames = Object.keys((JSON.parse(mcpJson) as { mcpServers: object }).mcpServers)
   const args = [
     '-p',
     '--output-format',
@@ -97,13 +123,16 @@ export function buildClaudeCliArgs(model: string, imagePath?: string | null): st
     '--no-session-persistence',
     '--strict-mcp-config',
     '--mcp-config',
-    '{"mcpServers":{}}',
+    mcpJson,
     '--permission-prompts',
     'none',
     '--disallowedTools',
     'Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task'
   ]
-  if (imagePath) args.push('--allowedTools', 'Read')
+  const allowed: string[] = []
+  if (imagePath) allowed.push('Read')
+  for (const name of mcpNames) allowed.push(`mcp__${name}`)
+  if (allowed.length) args.push('--allowedTools', allowed.join(','))
   return args
 }
 
@@ -111,6 +140,7 @@ export interface ClaudeCliRunOptions {
   prompt: string
   model: string
   imagePath?: string | null
+  mcpServers?: Record<string, ClaudeMcpServer>
   onText?: (text: string) => void
   timeoutMs?: number
 }
@@ -130,7 +160,7 @@ export function startClaudeCliRun(options: ClaudeCliRunOptions): ClaudeCliRun {
     ? `A screenshot is attached at ${options.imagePath}. Use the Read tool to view it before answering.\n\n${options.prompt}`
     : options.prompt
 
-  const args = buildClaudeCliArgs(options.model, options.imagePath)
+  const args = buildClaudeCliArgs(options.model, options.imagePath, options.mcpServers)
 
   let child: ChildProcessByStdio<Writable, Readable, Readable>
   try {

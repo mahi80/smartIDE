@@ -3,12 +3,15 @@ import { homedir } from 'node:os'
 import { spawn, type IPty } from 'node-pty'
 import type { TerminalExit, TerminalSessionInfo } from '../shared/types'
 import { logError, logLine } from './log'
-import { resolveRuntime, resolveWslDistro } from './settings'
+import { resolvePermissionPreset, resolveRuntime, resolveWslDistro } from './settings'
+import { screenTerminalInput } from '../shared/sandboxCore'
 import { toWslPath } from './wslCore'
 import { WSL_EXE } from './wsl'
 
 interface Session {
   pty: IPty
+  emit: (id: string, data: string) => void
+  line: string
 }
 
 interface ShellSpec {
@@ -65,7 +68,7 @@ export function startTerminal(
     cwd: dir,
     env: { ...process.env, TERM: 'xterm-256color', WSL_UTF8: '1' }
   })
-  sessions.set(id, { pty })
+  sessions.set(id, { pty, emit: emitData, line: '' })
   logLine('terminal', `start ${id} pid=${pty.pid} shell=${spec.label} cwd=${dir}`)
   pty.onData((data) => emitData(id, data))
   pty.onExit(({ exitCode, signal }) => {
@@ -81,6 +84,18 @@ export function writeTerminal(id: unknown, data: unknown): void {
   const session = sessions.get(id)
   if (!session) return
   try {
+    const preset = resolvePermissionPreset()
+    if (preset === 'read-only') {
+      const screened = screenTerminalInput(preset, session.line, data.slice(0, 1_000_000))
+      session.line = screened.buffer
+      if (screened.blockedLine) {
+        logLine('terminal', `read-only preset blocked: ${screened.blockedLine.slice(0, 120)}`)
+        session.emit(id, `\r\n\x1b[33m[read-only permission preset] blocked: ${screened.blockedLine.slice(0, 160)}\x1b[0m\r\n`)
+      }
+      session.pty.write(screened.forward)
+      return
+    }
+    session.line = ''
     session.pty.write(data.slice(0, 1_000_000))
   } catch (error) {
     logError('terminal', error)

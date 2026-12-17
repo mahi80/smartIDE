@@ -12,6 +12,9 @@ import type {
   UpdateStatus
 } from '../../shared/types'
 import { ChatPanel } from './ChatPanel'
+import { BrowserPanel } from './BrowserPanel'
+import { ArtifactsDialog } from './ArtifactsPanel'
+import { HubDialog } from './HubDialog'
 import { CloneDialog } from './CloneDialog'
 import { CodeGraphDialog } from './CodeGraphDialog'
 import { CollabDialog } from './CollabDialog'
@@ -45,6 +48,9 @@ export function IdeApp(): ReactElement {
   const [gitOpen, setGitOpen] = useState<string | null>(null)
   const [graphOpen, setGraphOpen] = useState<string | null>(null)
   const [chatOpen, setChatOpen] = useState(true)
+  const [browserOpen, setBrowserOpen] = useState(false)
+  const [artifactsOpen, setArtifactsOpen] = useState(false)
+  const [hubOpen, setHubOpen] = useState(false)
   const [runsOpen, setRunsOpen] = useState(false)
   const [runsExpanded, setRunsExpanded] = useState(false)
   const [focusRun, setFocusRun] = useState<{ id: string; at: number } | null>(null)
@@ -56,6 +62,7 @@ export function IdeApp(): ReactElement {
   const isGuest = collab.role === 'guest'
   const [sideWidth, setSideWidth] = useState(() => loadLayoutNumber('smartide.layout.side', 260))
   const [chatWidth, setChatWidth] = useState(() => loadLayoutNumber('smartide.layout.chat', 384))
+  const [browserWidth, setBrowserWidth] = useState(() => loadLayoutNumber('smartide.layout.browser', 520))
   const [version, setVersion] = useState('')
   const [license, setLicense] = useState<LicenseStatus | null>(null)
   const [licenseOpen, setLicenseOpen] = useState(false)
@@ -155,6 +162,7 @@ export function IdeApp(): ReactElement {
 
   useEffect(() => {
     saveLayoutNumber('smartide.layout.chat', chatWidth)
+    saveLayoutNumber('smartide.layout.browser', browserWidth)
   }, [chatWidth])
 
   const resizeSide = (delta: number): void => {
@@ -165,6 +173,10 @@ export function IdeApp(): ReactElement {
   const resizeChat = (delta: number): void => {
     const maxChat = Math.max(280, Math.min(800, window.innerWidth - (sideOpen ? sideWidth : 0) - 360))
     setChatWidth((width) => Math.min(maxChat, Math.max(280, width - delta)))
+  }
+  const resizeBrowser = (delta: number): void => {
+    const maxBrowser = Math.max(360, Math.min(1100, window.innerWidth - (sideOpen ? sideWidth : 0) - 360))
+    setBrowserWidth((width) => Math.min(maxBrowser, Math.max(360, width - delta)))
   }
   const loadNonceRef = useRef(0)
   const readCodeRef = useRef<(() => EditorRead) | null>(null)
@@ -423,11 +435,26 @@ export function IdeApp(): ReactElement {
     if (busy) return
     setBusy(true)
     try {
-      const file = await window.smartide.readFile(entry.path)
-      if (file) {
-        loadNonceRef.current += 1
-        setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current })
-        setNotice(null)
+      if (/\.pdf$/i.test(entry.path)) {
+        const binary = await window.smartide.readFileBase64(entry.path)
+        if (binary) {
+          loadNonceRef.current += 1
+          setLoad({
+            text: '',
+            binaryBase64: binary.base64,
+            path: binary.path,
+            name: binary.name,
+            nonce: loadNonceRef.current
+          })
+          setNotice(null)
+        }
+      } else {
+        const file = await window.smartide.readFile(entry.path)
+        if (file) {
+          loadNonceRef.current += 1
+          setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current })
+          setNotice(null)
+        }
       }
     } catch (error) {
       setNotice(`Could not open ${entry.relative}: ${cleanError(error)}`)
@@ -529,6 +556,28 @@ export function IdeApp(): ReactElement {
                   : 'Guest'
                 : 'Share'}
           </button>
+          <button
+            onClick={() => setArtifactsOpen(true)}
+            title="Artifacts — design doc, implementation plans, walkthroughs and HTML/markdown files with search"
+          >
+            Artifacts
+          </button>
+          <button
+            className={hubOpen ? 'on' : undefined}
+            onClick={() => setHubOpen(true)}
+            title="Hub — subagents, workflows, scheduled automations, plugin marketplace and remote SSH hosts"
+          >
+            Hub
+          </button>
+          {!isGuest && (
+            <button
+              className={browserOpen ? 'on' : undefined}
+              onClick={() => setBrowserOpen((value) => !value)}
+              title="Built-in browser — tabs, history, downloads, find in page, site rules and session recordings"
+            >
+              Browser
+            </button>
+          )}
           <button
             className={chatOpen ? 'on' : undefined}
             onClick={() => setChatOpen((value) => !value)}
@@ -805,6 +854,13 @@ export function IdeApp(): ReactElement {
             onClose={() => setChatOpen(false)}
           />
         )}
+
+        {!isGuest && browserOpen && (
+          <SplitGrip axis="x" onDelta={resizeBrowser} label="Resize the browser" />
+        )}
+        {!isGuest && (
+          <BrowserPanel open={browserOpen} width={browserWidth} onClose={() => setBrowserOpen(false)} />
+        )}
       </div>
 
       <footer className="ide-foot">
@@ -833,6 +889,29 @@ export function IdeApp(): ReactElement {
           projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
           initialRoot={gitOpen}
           onClose={() => setGitOpen(null)}
+        />
+      )}
+      {hubOpen && (
+        <HubDialog
+          projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
+          onClose={() => setHubOpen(false)}
+        />
+      )}
+      {artifactsOpen && (
+        <ArtifactsDialog
+          projects={projects}
+          onClose={() => setArtifactsOpen(false)}
+          onOpenFile={(path) => {
+            void window.smartide
+              .readFile(path)
+              .then((file) => {
+                if (!file) return
+                loadNonceRef.current += 1
+                setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current })
+                setNotice(null)
+              })
+              .catch((err: unknown) => setNotice(cleanError(err)))
+          }}
         />
       )}
       {graphOpen && (
