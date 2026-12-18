@@ -6,11 +6,14 @@ test.describe('overlay guide', () => {
     await expect(toggle).toBeVisible()
     await expect(smart.overlay.getByRole('dialog', { name: 'SmartIDE guide' })).toHaveCount(0)
 
+    await expect(smart.overlay.locator('.titlebar').getByRole('button', { name: 'Design', exact: true })).toHaveCount(0)
+
     await toggle.click()
     const guide = smart.overlay.getByRole('dialog', { name: 'SmartIDE guide' })
     await expect(guide).toBeVisible()
     await expect(guide.locator('.guide-heading')).toContainText('SmartIDE guide')
-    await expect(guide.locator('.guide-progress-text')).toHaveText('1 of 6 steps done')
+    await expect(guide.locator('[data-step="design"]')).toHaveCount(0)
+    await expect(guide.locator('.guide-progress-text')).toHaveText('1 of 5 steps done')
     await expect(guide.locator('[data-step="model"]')).toHaveClass(/done/)
 
     // The avatar's eyes follow pointer events from the main process.
@@ -28,14 +31,6 @@ test.describe('overlay guide', () => {
     await expect(smart.overlay.getByRole('heading', { name: 'Settings' })).toBeVisible()
     await smart.overlay.keyboard.press('Escape')
     await expect(guide.locator('.guide-intro')).toContainText('Settings is open')
-
-    // Opening Design from the guide ticks that step once the sheet closes.
-    await guide.getByRole('button', { name: 'Open Design' }).click()
-    await expect(smart.overlay.locator('.design-sheet')).toBeVisible()
-    await smart.overlay.keyboard.press('Escape')
-    await expect(smart.overlay.locator('.design-sheet')).toHaveCount(0)
-    await expect(guide.locator('[data-step="design"]')).toHaveClass(/done/)
-    await expect(guide.locator('.guide-progress-text')).toHaveText('2 of 6 steps done')
 
     // Asking the overlay a question completes the ask step.
     fake.reply('The guide works.')
@@ -65,18 +60,18 @@ test.describe('overlay guide', () => {
     // Clicking the real IDE titlebar button advances the matching step.
     await titlebar.getByRole('button', { name: 'IDE', exact: true }).click()
     await expect(guide.locator('[data-step="ide"]')).toHaveClass(/done/)
-    await expect(guide.locator('.guide-progress-text')).toHaveText('6 of 6 steps done')
+    await expect(guide.locator('.guide-progress-text')).toHaveText('5 of 5 steps done')
     await expect(guide.locator('.guide-intro')).toContainText('All steps done.')
 
     // Closing and reopening keeps the progress.
     await guide.getByRole('button', { name: 'Close guide' }).click()
     await expect(smart.overlay.getByRole('dialog', { name: 'SmartIDE guide' })).toHaveCount(0)
     await toggle.click()
-    await expect(guide.locator('.guide-progress-text')).toHaveText('6 of 6 steps done')
+    await expect(guide.locator('.guide-progress-text')).toHaveText('5 of 5 steps done')
 
     await guide.getByRole('button', { name: 'Reset progress' }).click()
-    await expect(guide.locator('.guide-progress-text')).toHaveText('0 of 6 steps done')
+    await expect(guide.locator('.guide-progress-text')).toHaveText('0 of 5 steps done')
     await guide.getByRole('button', { name: 'Mark Open the IDE done' }).click()
-    await expect(guide.locator('.guide-progress-text')).toHaveText('1 of 6 steps done')
+    await expect(guide.locator('.guide-progress-text')).toHaveText('1 of 5 steps done')
   })
 })

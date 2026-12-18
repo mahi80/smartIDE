@@ -197,23 +197,25 @@ test.describe('background runs', () => {
     expect(readFileSync(join(root, 'bye.py'), 'utf8')).toContain('def bye')
     expect(gitOut(root, 'status', '--porcelain')).toBe('')
 
-    await smart.overlay.locator('.titlebar').getByRole('button', { name: 'Design' }).click()
-    await smart.overlay.getByRole('button', { name: 'Acceptance' }).click()
-    const nfrRow = smart.overlay.locator('.acceptance-row[data-requirement="NFR-1"]')
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByRole('tablist', { name: 'Assistant view' }).getByRole('tab', { name: 'Design' }).click()
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Acceptance', exact: true }).click()
+    const acceptance = dock.locator('.acceptance-panel')
+    const nfrRow = acceptance.locator('.acceptance-row[data-requirement="NFR-1"]')
     await expect(nfrRow).toBeVisible({ timeout: 20_000 })
     await expect(nfrRow.locator('.acceptance-citation')).toContainText(
       /Design §\S+ NFR-1, implemented in step #1/
     )
-    await expect(smart.overlay.locator('.acceptance-row[data-requirement="SEC-1"]')).toBeVisible()
-    const evalRow = smart.overlay.locator('.acceptance-row[data-requirement="EVAL-1"]')
+    await expect(acceptance.locator('.acceptance-row[data-requirement="SEC-1"]')).toBeVisible()
+    const evalRow = acceptance.locator('.acceptance-row[data-requirement="EVAL-1"]')
     await expect(evalRow.locator('.acceptance-citation')).toContainText(
       /Design §\S+ EVAL-1, implemented in step #2/
     )
 
     const pdfPath = join(smart.home, 'acceptance-matrix.pdf')
     await smart.pickSave(pdfPath)
-    await smart.overlay.getByRole('button', { name: 'Export PDF' }).click()
-    await expect(smart.overlay.locator('.acceptance-panel')).toContainText('Saved acceptance-matrix.pdf', {
+    await acceptance.getByRole('button', { name: 'Export PDF' }).click()
+    await expect(acceptance).toContainText('Saved acceptance-matrix.pdf', {
       timeout: 30_000
     })
     expect(existsSync(pdfPath)).toBe(true)

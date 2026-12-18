@@ -7,19 +7,17 @@ const GUIDE_KEY = 'smartide.guide.v1'
 
 const HOVER_HINTS: Record<string, string> = {
   settings: 'Settings is where you pick a Backend and save its key or credentials.',
-  design: 'Design turns a prompt into requirements, a project plan, an acceptance matrix and an eval.',
   ide: 'The IDE holds your project tree, editor, terminal and Hub.',
   ask: 'Type a question here and press Send or Enter.'
 }
 
 const CLICK_REACTIONS: Record<string, string> = {
   settings: 'Settings is open. Choose a Backend and save its key or credentials.',
-  design: 'Opening Design. Write a prompt or edit the document on the right.',
   ide: 'Opening the IDE. Click Add Project to pick a folder.',
   ask: 'Type a question and press Enter. I will tick this step when the answer arrives.'
 }
 
-const CLICK_STEPS: Record<string, string> = { ide: 'ide', design: 'design' }
+const CLICK_STEPS: Record<string, string> = { ide: 'ide' }
 
 interface GuideStep {
   id: string
@@ -33,10 +31,8 @@ interface GuideAvatarProps {
   onToggle: () => void
   status: SettingsStatus | null
   asked: boolean
-  designVisited: boolean
   onOpenIde: () => void
   onOpenSettings: () => void
-  onOpenDesign: () => void
 }
 
 function providerReady(status: SettingsStatus): boolean {
@@ -114,10 +110,8 @@ export function GuideAvatar({
   onToggle,
   status,
   asked,
-  designVisited,
   onOpenIde,
-  onOpenSettings,
-  onOpenDesign
+  onOpenSettings
 }: GuideAvatarProps): ReactElement {
   const [done, setDone] = useState<string[]>(readDone)
   const [hasProjects, setHasProjects] = useState(hasStoredProjects)
@@ -186,9 +180,6 @@ export function GuideAvatar({
     if (asked) mark('ask')
   }, [asked, mark])
   useEffect(() => {
-    if (designVisited) mark('design')
-  }, [designVisited, mark])
-  useEffect(() => {
     if (hasProjects) mark('project')
   }, [hasProjects, mark])
   useEffect(() => {
@@ -243,18 +234,6 @@ export function GuideAvatar({
       id: 'ask',
       title: 'Ask your first question',
       body: 'Type a question in the box below and press Enter, or highlight code and use P, S or E.'
-    },
-    {
-      id: 'design',
-      title: 'Plan with Design',
-      body: 'Design turns a short prompt into requirements, a project plan, an acceptance matrix and an eval.',
-      action: {
-        label: 'Open Design',
-        run: () => {
-          mark('design')
-          onOpenDesign()
-        }
-      }
     },
     {
       id: 'hub',

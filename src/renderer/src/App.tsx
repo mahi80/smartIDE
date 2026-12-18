@@ -18,7 +18,6 @@ import { stripHighlightTag } from '../../shared/highlightTag'
 import { isCodeQuestion, isCodingTask } from '../../shared/interviewIntent'
 import { SystemAudioListener } from './audio'
 import { CollabDialog } from './CollabDialog'
-import { DesignWorkspace } from './DesignWorkspace'
 import { GuideAvatar } from './GuideAvatar'
 import { highlightToHtml } from './highlight'
 import { InterviewerPanel } from './InterviewerPanel'
@@ -90,8 +89,6 @@ export default function App(): ReactElement {
   const [capturing, setCapturing] = useState(false)
   const [status, setStatus] = useState<SettingsStatus | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [designOpen, setDesignOpen] = useState(false)
-  const [designVisited, setDesignVisited] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
   const [collabOpen, setCollabOpen] = useState(false)
   const [meetOpen, setMeetOpen] = useState(false)
@@ -256,14 +253,13 @@ export default function App(): ReactElement {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
-      if (designOpen) setDesignOpen(false)
-      else if (settingsOpen) setSettingsOpen(false)
+      if (settingsOpen) setSettingsOpen(false)
       else if (guideOpen) setGuideOpen(false)
       else void window.smartide.hide()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [settingsOpen, designOpen, guideOpen])
+  }, [settingsOpen, guideOpen])
 
   const changeMode = (next: Mode): void => {
     setMode(next)
@@ -313,11 +309,6 @@ export default function App(): ReactElement {
   const openSettings = (): void => {
     setSettingsOpen(true)
     void window.smartide.settings.status().then(setStatus)
-  }
-
-  const openDesign = (): void => {
-    setDesignVisited(true)
-    setDesignOpen(true)
   }
 
   const openInIde = (code: string): void => {
@@ -635,10 +626,8 @@ export default function App(): ReactElement {
             onToggle={() => setGuideOpen((value) => !value)}
             status={status}
             asked={items.some((item) => item.role === 'assistant' && !item.error)}
-            designVisited={designVisited}
             onOpenIde={() => void window.smartide.showIde()}
             onOpenSettings={openSettings}
-            onOpenDesign={openDesign}
           />
           <button
             className={collab.role !== 'none' ? 'on' : 'ghost'}
@@ -669,14 +658,6 @@ export default function App(): ReactElement {
             title={maxed ? 'Restore the overlay size' : 'Maximize the overlay'}
           >
             {maxed ? 'Restore' : 'Max'}
-          </button>
-          <button
-            className="ghost"
-            onClick={openDesign}
-            data-guide-target="design"
-            title="Open the design sheet: plan a new design from a prompt or edit the document (overlay only, excluded from screen capture)"
-          >
-            Design
           </button>
           <button
             className="ghost"
@@ -862,14 +843,6 @@ export default function App(): ReactElement {
           </div>
         )}
       </div>
-
-      {designOpen && (
-        <div className="scrim" onMouseDown={() => setDesignOpen(false)}>
-          <div className="sheet design-sheet" onMouseDown={(event) => event.stopPropagation()}>
-            <DesignWorkspace variant="sheet" onClose={() => setDesignOpen(false)} />
-          </div>
-        </div>
-      )}
 
       {settingsOpen && (
         <SettingsPanel

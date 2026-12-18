@@ -94,7 +94,7 @@ export function DesignWorkspace({
   const [designChat, setDesignChat] = useState<DesignChatItem[]>([])
   const [designAsk, setDesignAsk] = useState('')
   const [designBusy, setDesignBusy] = useState(false)
-  const [designTab, setDesignTab] = useState<'design' | 'plan' | 'acceptance' | 'eval'>('design')
+  const [designTab, setDesignTab] = useState<'design' | 'plan' | 'acceptance' | 'eval'>('plan')
   const [matrix, setMatrix] = useState<AcceptanceMatrix | null>(null)
   const [matrixLoading, setMatrixLoading] = useState(false)
   const [matrixError, setMatrixError] = useState<string | null>(null)
@@ -389,21 +389,21 @@ export function DesignWorkspace({
       <div className="segmented design-tabs" role="group" aria-label="Design sheet mode">
         <button
           type="button"
-          className={designTab === 'design' ? 'seg on' : 'seg'}
-          aria-pressed={designTab === 'design'}
-          onClick={() => selectDesignTab('design')}
-          disabled={designBusy}
-        >
-          Design
-        </button>
-        <button
-          type="button"
           className={designTab === 'plan' ? 'seg on' : 'seg'}
           aria-pressed={designTab === 'plan'}
           onClick={() => selectDesignTab('plan')}
           disabled={designBusy}
         >
           Plan
+        </button>
+        <button
+          type="button"
+          className={designTab === 'design' ? 'seg on' : 'seg'}
+          aria-pressed={designTab === 'design'}
+          onClick={() => selectDesignTab('design')}
+          disabled={designBusy}
+        >
+          Design
         </button>
         <button
           type="button"

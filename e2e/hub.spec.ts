@@ -836,6 +836,13 @@ test.describe('Design tab in the assistant', () => {
     await expect(viewTabs.getByRole('tab', { name: 'Design' })).toHaveAttribute('aria-selected', 'true')
     await expect(dock.locator('.chat-compose')).toHaveCount(0)
 
+    // Plan is the first tab and the default; Design comes next.
+    const designTabs = dock.locator('.design-tabs').getByRole('button')
+    await expect(designTabs).toHaveText(['Plan', 'Design', 'Acceptance', 'Eval'])
+    await expect(designTabs.first()).toHaveAttribute('aria-pressed', 'true')
+    await expect(dock.getByLabel('Plan prompt')).toBeVisible()
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+
     const editor = dock.getByLabel('Design document')
     await expect(editor).toBeVisible()
     await editor.fill('# Design\n\n## 1. Requirements\n- FR-1 Users can create tasks.\n')
