@@ -39,6 +39,13 @@ import {
   type CompatTarget
 } from './providerCompat'
 import { runPostToolHooks, runPreToolHooks } from './hooks'
+import {
+  DecisionReuseCache,
+  formatDecisionReuseStats,
+  isDecisionReuseEnabled,
+  isReusableTool,
+  type FileGuard
+} from './decisionReuse'
 import { logError, logLine } from './log'
 import { PauseGate } from './pauseGate'
 import { AUTO_APPROVE_COVERS, isCommandAutoApproved } from './commandPolicy'
@@ -612,6 +619,7 @@ export class IdeChatAgent {
   private activeProvider: Provider | null = null
   private allowDelegate = true
   private childAgents = new Set<IdeChatAgent>()
+  private decisionReuse: DecisionReuseCache | null = null
 
   constructor(
     private readonly send: (channel: string, ...args: unknown[]) => void,
@@ -814,6 +822,7 @@ export class IdeChatAgent {
     }
 
     this.cancelRequested = false
+    this.decisionReuse = new DecisionReuseCache(isDecisionReuseEnabled())
     this.chatSink = sink ?? null
     this.compatTarget = compatTarget
     this.bedrockConfig = bedrockConfig
@@ -945,6 +954,13 @@ export class IdeChatAgent {
         this.chatEmit(IPC.chatError, friendlyChatError(error))
       }
     } finally {
+      if (this.decisionReuse?.isEnabled) {
+        const stats = this.decisionReuse.stats()
+        if (stats.hits || stats.guardFailures) {
+          logLine('chat', formatDecisionReuseStats(stats))
+        }
+      }
+      this.decisionReuse = null
       if (btwMode) this.history = this.history.slice(0, mark)
       this.closeMcp()
       this.activeStream = null
@@ -1365,6 +1381,36 @@ export class IdeChatAgent {
   }
 
   private async executeTool(
+    name: string,
+    input: Record<string, unknown>,
+    callId?: string
+  ): Promise<ToolResult> {
+    const reuse = this.decisionReuse
+    if (!reuse?.isEnabled) return this.dispatchTool(name, input, callId)
+    if (!isReusableTool(name)) {
+      reuse.taint()
+      return this.dispatchTool(name, input, callId)
+    }
+    const guard = name === 'read_file' ? await this.readFileGuard(input) : undefined
+    const cached = reuse.lookup(name, input, guard)
+    if (cached) return cached
+    const result = await this.dispatchTool(name, input, callId)
+    reuse.store(name, input, result, guard)
+    return result
+  }
+
+  private async readFileGuard(input: Record<string, unknown>): Promise<FileGuard | undefined> {
+    try {
+      const target = this.resolveTarget(input.path)
+      const info = await stat(target.abs)
+      if (!info.isFile()) return undefined
+      return { path: target.abs, mtimeMs: info.mtimeMs, size: info.size }
+    } catch {
+      return undefined
+    }
+  }
+
+  private async dispatchTool(
     name: string,
     input: Record<string, unknown>,
     callId?: string

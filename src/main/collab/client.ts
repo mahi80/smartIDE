@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws'
-import { IPC } from '../../shared/ipc'
+import { IPC } from '../../shared/ipc.ts'
 import type {
   ChatContext,
   ChatUndoResult,
@@ -8,9 +8,16 @@ import type {
   CollabUpdate,
   ProjectTree
 } from '../../shared/types'
-import type { CollabServerMessage } from './protocol'
-import { MAX_DRAFT_CHARS } from './protocol'
+import type { CollabServerMessage } from './protocol.ts'
+import { MAX_DRAFT_CHARS } from './protocol.ts'
 import { MAX_ZIP_BYTES } from './zip.ts'
+import {
+  sanitizeMeetChat,
+  sanitizeMeetInput,
+  sanitizeMeetSignal,
+  sanitizeMeetState
+} from '../../shared/meetingCore.ts'
+import type { MeetSignalPayload, MeetStateUpdate } from '../../shared/types'
 
 const RECONNECT_BASE_MS = 1_000
 const RECONNECT_MAX_MS = 15_000
@@ -58,11 +65,17 @@ export class CollabClient {
   private heartbeatTimeout: NodeJS.Timeout | null = null
   private zipTransfers = new Map<string, { chunks: Buffer[]; received: number; total: number }>()
   private zipProgress: ((received: number, total: number) => void) | null = null
+  private meetWanted: { audio: boolean; muted: boolean; sharing: boolean } | null = null
+  private readonly sendIde: (channel: string, ...args: unknown[]) => void
+  private readonly notify: (update: CollabUpdate) => void
 
   constructor(
-    private readonly sendIde: (channel: string, ...args: unknown[]) => void,
-    private readonly notify: (update: CollabUpdate) => void
-  ) {}
+    sendIde: (channel: string, ...args: unknown[]) => void,
+    notify: (update: CollabUpdate) => void
+  ) {
+    this.sendIde = sendIde
+    this.notify = notify
+  }
 
   get isActive(): boolean {
     return this.active
@@ -95,6 +108,7 @@ export class CollabClient {
     this.reconnecting = false
     this.reconnectAttempts = 0
     this.cancelReconnect()
+    this.meetWanted = null
 
     const socket = new WebSocket(parsed.wsUrl, {
       handshakeTimeout: 15_000,
@@ -165,6 +179,8 @@ export class CollabClient {
     }
     this.notify({ state: { role: 'none' }, notice: 'Left the shared session.' })
     this.settleChat()
+    this.meetWanted = null
+    this.sendIde(IPC.meetEvent, { type: 'meet.reset' })
     return { role: 'none' }
   }
 
@@ -209,6 +225,53 @@ export class CollabClient {
     return this.request<ChatUndoResult>({ type: 'chat.undo' })
   }
 
+  sendMeetJoin(audio: boolean, muted: boolean): void {
+    const cleanAudio = audio === true
+    const cleanMuted = cleanAudio && muted === true
+    this.meetWanted = {
+      audio: cleanAudio,
+      muted: cleanMuted,
+      sharing: this.meetWanted?.sharing === true
+    }
+    this.fire({ type: 'meet.join', audio: cleanAudio, muted: cleanMuted })
+  }
+
+  sendMeetLeave(): void {
+    this.meetWanted = null
+    this.fire({ type: 'meet.leave' })
+  }
+
+  sendMeetState(state: MeetStateUpdate): void {
+    const clean = sanitizeMeetState(state)
+    if (this.meetWanted) {
+      this.meetWanted = { audio: clean.audio, muted: clean.muted, sharing: clean.sharing }
+    }
+    this.fire({ type: 'meet.state', ...clean })
+  }
+
+  sendMeetSignal(to: string, data: MeetSignalPayload): void {
+    const clean = sanitizeMeetSignal(data)
+    if (!clean || !to) return
+    this.fire({ type: 'meet.signal', to, data: clean })
+  }
+
+  sendMeetChat(text: string): void {
+    const clean = sanitizeMeetChat(text)
+    if (!clean) return
+    this.fire({ type: 'meet.chat', text: clean })
+  }
+
+  sendMeetControl(action: 'request' | 'release'): void {
+    if (action !== 'request' && action !== 'release') return
+    this.fire({ type: 'meet.control', action })
+  }
+
+  sendMeetInput(raw: unknown): void {
+    const event = sanitizeMeetInput(raw)
+    if (!event) return
+    this.fire({ type: 'meet.input', event })
+  }
+
   async downloadProject(
     onProgress?: (received: number, total: number) => void
   ): Promise<{ data: Buffer; name: string }> {
@@ -250,6 +313,11 @@ export class CollabClient {
       return
     }
     if (!message || typeof message !== 'object') return
+
+    if (typeof message.type === 'string' && message.type.startsWith('meet.')) {
+      this.sendIde(IPC.meetEvent, message)
+      return
+    }
 
     if (message.type === 'pong') {
       this.clearHeartbeatTimeout()
@@ -433,6 +501,7 @@ export class CollabClient {
     }
     this.reconnecting = true
     this.settleChat()
+    // The meeting stays up through the retry so the guest rejoins the same room automatically.
     this.notify({ state: this.state, notice: 'Connection lost — reconnecting…' })
     this.scheduleReconnect()
   }
@@ -452,7 +521,9 @@ export class CollabClient {
     this.failPending(new Error(notice))
     this.clearWelcome(new Error(notice))
     this.socket = null
+    this.meetWanted = null
     if (wasActive) this.settleChat()
+    if (wasActive) this.sendIde(IPC.meetEvent, { type: 'meet.reset' })
     if (wasActive) this.notify({ state: { role: 'none' }, notice })
   }
 
@@ -520,12 +591,27 @@ export class CollabClient {
       this.reconnectAttempts = 0
       this.startHeartbeat(socket)
       this.notify({ state: this.state, projects, notice: 'Reconnected to the shared workspace.' })
+      this.rejoinMeet()
     } catch {
       if (this.socket === socket) {
         this.socket = null
         socket.close()
       }
       this.handleReconnectFailure()
+    }
+  }
+
+  private rejoinMeet(): void {
+    const wanted = this.meetWanted
+    if (!wanted) return
+    this.fire({ type: 'meet.join', audio: wanted.audio, muted: wanted.muted })
+    if (wanted.sharing) {
+      this.fire({
+        type: 'meet.state',
+        audio: wanted.audio,
+        muted: wanted.muted,
+        sharing: true
+      })
     }
   }
 

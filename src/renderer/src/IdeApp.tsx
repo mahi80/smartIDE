@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactElement } from 'react'
 import type {
   CollabState,
@@ -18,6 +18,8 @@ import { HubDialog } from './HubDialog'
 import { CloneDialog } from './CloneDialog'
 import { CodeGraphDialog } from './CodeGraphDialog'
 import { CollabDialog } from './CollabDialog'
+import { MeetDialog } from './MeetDialog'
+import { meeting } from './meeting'
 import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 import { GitPanel } from './GitPanel'
@@ -57,7 +59,9 @@ export function IdeApp(): ReactElement {
   const [activeRuns, setActiveRuns] = useState(0)
   const [runTrees, setRunTrees] = useState<Array<{ id: string; title: string; tree: ProjectTree }>>([])
   const [collabOpen, setCollabOpen] = useState(false)
+  const [meetOpen, setMeetOpen] = useState(false)
   const [collab, setCollab] = useState<CollabState>({ role: 'none' })
+  const meetView = useSyncExternalStore(meeting.subscribe, meeting.getSnapshot)
   const collabRoleRef = useRef<CollabState['role']>('none')
   const isGuest = collab.role === 'guest'
   const [sideWidth, setSideWidth] = useState(() => loadLayoutNumber('smartide.layout.side', 260))
@@ -557,6 +561,13 @@ export function IdeApp(): ReactElement {
                 : 'Share'}
           </button>
           <button
+            className={meetOpen || meetView.joined ? 'on' : undefined}
+            onClick={() => setMeetOpen(true)}
+            title="Meeting room — microphone, screen share and editor-style chat for the live session"
+          >
+            Meet
+          </button>
+          <button
             onClick={() => setArtifactsOpen(true)}
             title="Artifacts — design doc, implementation plans, walkthroughs and HTML/markdown files with search"
           >
@@ -929,7 +940,21 @@ export function IdeApp(): ReactElement {
             collabRoleRef.current = state.role
             setCollab(state)
           }}
+          onOpenMeet={() => {
+            setCollabOpen(false)
+            setMeetOpen(true)
+          }}
           onClose={() => setCollabOpen(false)}
+        />
+      )}
+      {meetOpen && (
+        <MeetDialog
+          state={collab}
+          onOpenSession={() => {
+            setMeetOpen(false)
+            void openCollab()
+          }}
+          onClose={() => setMeetOpen(false)}
         />
       )}
       {licenseOpen && (

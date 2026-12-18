@@ -17,6 +17,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { unwatchFile, watchFile } from 'node:fs'
 import { basename, join } from 'node:path'
 import { IPC } from '../shared/ipc'
+import { MAX_MEET_SOURCES } from '../shared/meetingCore'
 import type {
   ChatContext,
   ChatUsageInfo,
@@ -33,6 +34,11 @@ import type {
   InterviewerCommand,
   InterviewerUiState,
   McpServerConfig,
+  MeetInputEvent,
+  MeetServerEvent,
+  MeetSignalPayload,
+  MeetSource,
+  MeetStateUpdate,
   Mode,
   ModelListResult,
   OpenedFile,
@@ -51,6 +57,7 @@ import { controlAgents } from './agentControl'
 import { cloneCloudRepo, createCloudRepo, listCloudRepos } from './cloud'
 import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
+import { RemoteInput } from './collab/remoteInput'
 import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from './designChat'
 import { buildAcceptanceMatrix, formatAcceptanceSummary } from './acceptanceCore'
 import { exportAcceptancePdf } from './acceptance'
@@ -209,6 +216,7 @@ let stt: SttService | null = null
 let phone: PhoneBridge | null = null
 let collabHost: CollabHost | null = null
 let collabGuest: CollabClient | null = null
+let remoteInput: RemoteInput | null = null
 let mode: Mode = 'explain'
 let ignoringMouse = false
 let injectNonce = 0
@@ -224,6 +232,11 @@ const linuxAudio = new LinuxSystemAudio()
 // which leaves the overlay invisible to remote operators and steals their clicks.
 // Remote users are the ones driving the machine, so the overlay must stay capturable.
 app.commandLine.appendSwitch('disable-features', 'AllowWindowCaptureExclusionInRemoteSessions')
+
+if (process.env.SMARTIDE_E2E_FAKE_MEDIA === '1') {
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream')
+  app.commandLine.appendSwitch('use-fake-ui-for-media-stream')
+}
 
 process.on('uncaughtExceptionMonitor', (error) => logError('uncaught', error))
 
@@ -376,6 +389,7 @@ if (!gotLock) {
     linuxAudio.dispose()
     void planManager?.dispose()
     phone?.stop()
+    remoteInput?.stop()
     void collabHost?.stop()
     void collabGuest?.leave()
     if (watchedEditorPath) unwatchFile(watchedEditorPath)
@@ -412,6 +426,42 @@ function sendInterviewer(channel: string, ...args: unknown[]): void {
 function sendTranscript(channel: string, ...args: unknown[]): void {
   sendOverlay(channel, ...args)
   sendInterviewer(channel, ...args)
+}
+
+function getRemoteInput(): RemoteInput {
+  remoteInput ??= new RemoteInput({
+    fake: process.env.SMARTIDE_E2E_FAKE_INPUT === '1',
+    writeClipboard: (text) => clipboard.writeText(text),
+    screenSize: () => {
+      const display = screen.getPrimaryDisplay()
+      return { width: display.size.width, height: display.size.height }
+    },
+    reportError: (message) => failRemoteControl(message)
+  })
+  return remoteInput
+}
+
+function failRemoteControl(message: string): void {
+  remoteInput?.stop()
+  if (collabHost?.active) collabHost.hostMeetControlStop()
+  sendIde(IPC.meetEvent, { type: 'meet.error', message })
+}
+
+function meetHostSink(event: MeetServerEvent): void {
+  if (event.type === 'meet.control') {
+    if (event.state.controllerId) {
+      void getRemoteInput()
+        .start()
+        .catch((error) => {
+          failRemoteControl(errorText(error))
+        })
+    } else {
+      remoteInput?.stop()
+    }
+  } else if (event.type === 'meet.reset') {
+    remoteInput?.stop()
+  }
+  sendIde(IPC.meetEvent, event)
 }
 
 function isInterviewerCommand(value: unknown): value is InterviewerCommand {
@@ -1463,7 +1513,9 @@ function registerIpc(): void {
             reset: () => chat?.reset(),
             undo: async () => chat?.undo() ?? { ok: false, error: 'The chat agent is not ready.' },
             approve: (id, allow) => chat?.approve(id, allow)
-          }
+          },
+          meetHostSink,
+          (event) => getRemoteInput().send(event)
         )
         const state = await collabHost.start(list)
         pushCollab({ state })
@@ -1480,6 +1532,7 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.collabStop, async (): Promise<CollabActionResult> => {
     try {
+      remoteInput?.stop()
       if (!collabHost) return { ok: true, state: { role: 'none' } }
       const state = await collabHost.stop()
       collabHost = null
@@ -1510,6 +1563,7 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.collabLeave, async (): Promise<CollabActionResult> => {
     try {
+      remoteInput?.stop()
       if (!collabGuest) return { ok: true, state: { role: 'none' } }
       const state = await collabGuest.leave()
       collabGuest = null
@@ -1518,6 +1572,93 @@ function registerIpc(): void {
       collabGuest = null
       return { ok: false, state: { role: 'none' }, error: errorText(error) }
     }
+  })
+
+  ipcMain.handle(IPC.meetJoin, (_event, raw: unknown) => {
+    const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+    const audio = source.audio === true
+    const muted = audio && source.muted === true
+    if (collabHost?.active) {
+      collabHost.hostJoinMeet(audio, muted)
+      return
+    }
+    if (collabGuest?.isActive) {
+      collabGuest.sendMeetJoin(audio, muted)
+      return
+    }
+    throw new Error('Start or join a live session before opening the meeting room.')
+  })
+
+  ipcMain.handle(IPC.meetLeave, () => {
+    if (collabHost?.active) collabHost.hostLeaveMeet()
+    else if (collabGuest?.isActive) collabGuest.sendMeetLeave()
+  })
+
+  ipcMain.on(IPC.meetState, (_event, raw: unknown) => {
+    if (collabHost?.active) collabHost.hostMeetState(raw)
+    else if (collabGuest?.isActive) collabGuest.sendMeetState(raw as MeetStateUpdate)
+  })
+
+  ipcMain.on(IPC.meetSignal, (_event, to: unknown, data: unknown) => {
+    if (typeof to !== 'string' || !to) return
+    if (collabHost?.active) collabHost.hostMeetSignal(to, data)
+    else if (collabGuest?.isActive) collabGuest.sendMeetSignal(to, data as MeetSignalPayload)
+  })
+
+  ipcMain.on(IPC.meetChat, (_event, text: unknown) => {
+    if (typeof text !== 'string') return
+    if (collabHost?.active) collabHost.hostMeetChat(text)
+    else if (collabGuest?.isActive) collabGuest.sendMeetChat(text)
+  })
+
+  ipcMain.on(IPC.meetControlRequest, () => {
+    if (collabGuest?.isActive) collabGuest.sendMeetControl('request')
+  })
+
+  ipcMain.on(IPC.meetControlRelease, () => {
+    if (collabHost?.active) collabHost.hostMeetControlStop()
+    else if (collabGuest?.isActive) collabGuest.sendMeetControl('release')
+  })
+
+  ipcMain.on(IPC.meetControlAllow, (_event, guestId: unknown) => {
+    if (typeof guestId !== 'string' || !guestId) return
+    if (collabHost?.active) collabHost.hostMeetControlAllow(guestId)
+  })
+
+  ipcMain.on(IPC.meetControlDeny, (_event, guestId: unknown) => {
+    if (typeof guestId !== 'string' || !guestId) return
+    if (collabHost?.active) collabHost.hostMeetControlDeny(guestId)
+  })
+
+  ipcMain.on(IPC.meetInput, (_event, raw: unknown) => {
+    if (!collabGuest?.isActive || !raw || typeof raw !== 'object') return
+    collabGuest.sendMeetInput(raw as MeetInputEvent)
+  })
+
+  ipcMain.handle(IPC.meetSources, async (): Promise<MeetSource[]> => {
+    if (process.env.SMARTIDE_E2E_FAKE_MEDIA === '1') {
+      return [
+        { id: 'fake:screen', name: 'Test screen', kind: 'screen', thumbnail: '' },
+        { id: 'fake:window', name: 'Test window', kind: 'window', thumbnail: '' }
+      ]
+    }
+    const sources = await desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      thumbnailSize: { width: 160, height: 90 },
+      fetchWindowIcons: false
+    })
+    const primary = String(screen.getPrimaryDisplay().id)
+    const ordered = [...sources].sort((left, right) => {
+      const leftPrimary = left.id.startsWith('screen:') && left.display_id === primary ? 0 : 1
+      const rightPrimary = right.id.startsWith('screen:') && right.display_id === primary ? 0 : 1
+      return leftPrimary - rightPrimary
+    })
+    return ordered.slice(0, MAX_MEET_SOURCES).map((source) => ({
+      id: source.id,
+      name: source.name.slice(0, 120),
+      kind: source.id.startsWith('window:') ? 'window' : 'screen',
+      thumbnail: source.thumbnail.isEmpty() ? '' : source.thumbnail.toDataURL()
+    }))
   })
 
   ipcMain.handle(IPC.collabDownloadZip, async (): Promise<SavedFile | null> => {

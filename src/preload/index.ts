@@ -26,6 +26,11 @@ import type {
   CollabState,
   CollabUpdate,
   CollabZipProgress,
+  MeetInputEvent,
+  MeetServerEvent,
+  MeetSignalPayload,
+  MeetSource,
+  MeetStateUpdate,
   DesignDoc,
   DesignReviseRequest,
   DesignReviseResult,
@@ -513,6 +518,21 @@ contextBridge.exposeInMainWorld('smartide', {
     onUpdate: (callback: (update: CollabUpdate) => void) => subscribe(IPC.collabUpdate, callback),
     onZipProgress: (callback: (progress: CollabZipProgress) => void) =>
       subscribe(IPC.collabZipProgress, callback)
+  },
+  meet: {
+    join: (audio: boolean, muted: boolean) =>
+      ipcRenderer.invoke(IPC.meetJoin, { audio, muted }) as Promise<void>,
+    leave: () => ipcRenderer.invoke(IPC.meetLeave) as Promise<void>,
+    updateState: (state: MeetStateUpdate) => ipcRenderer.send(IPC.meetState, state),
+    signal: (to: string, data: MeetSignalPayload) => ipcRenderer.send(IPC.meetSignal, to, data),
+    chat: (text: string) => ipcRenderer.send(IPC.meetChat, text),
+    controlRequest: () => ipcRenderer.send(IPC.meetControlRequest),
+    controlRelease: () => ipcRenderer.send(IPC.meetControlRelease),
+    controlAllow: (guestId: string) => ipcRenderer.send(IPC.meetControlAllow, guestId),
+    controlDeny: (guestId: string) => ipcRenderer.send(IPC.meetControlDeny, guestId),
+    input: (event: MeetInputEvent) => ipcRenderer.send(IPC.meetInput, event),
+    sources: () => ipcRenderer.invoke(IPC.meetSources) as Promise<MeetSource[]>,
+    onEvent: (callback: (event: MeetServerEvent) => void) => subscribe(IPC.meetEvent, callback)
   },
   onStarted: (callback: (info: StartedInfo) => void) =>
     subscribe(IPC.agentStarted, callback),

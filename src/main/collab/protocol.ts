@@ -4,6 +4,13 @@ import type {
   ChatToolEvent,
   ChatUndoResult,
   CollabGuest,
+  MeetChatMessage,
+  MeetControlReason,
+  MeetControlState,
+  MeetInputEvent,
+  MeetParticipant,
+  MeetSignalPayload,
+  MeetStateUpdate,
   ProjectTree
 } from '../../shared/types'
 
@@ -36,6 +43,13 @@ export type CollabClientMessage =
   | { type: 'chat.undo'; id: string }
   | { type: 'chat.approve'; approvalId: string; allow: boolean }
   | { type: 'project.zip'; id: string }
+  | { type: 'meet.join'; audio: boolean; muted: boolean }
+  | { type: 'meet.leave' }
+  | { type: 'meet.state'; audio: boolean; muted: boolean; sharing: boolean }
+  | { type: 'meet.signal'; to: string; data: MeetSignalPayload }
+  | { type: 'meet.chat'; text: string }
+  | { type: 'meet.control'; action: 'request' | 'release' }
+  | { type: 'meet.input'; event: MeetInputEvent }
 
 export type CollabServerMessage =
   | { type: 'welcome'; projects: ProjectTree[] }
@@ -56,5 +70,20 @@ export type CollabServerMessage =
   | { type: 'project.zip.begin'; id: string; name: string; total: number }
   | { type: 'project.zip.chunk'; id: string; data: string }
   | { type: 'project.zip.done'; id: string; name: string }
+  | {
+      type: 'meet.joined'
+      self: MeetParticipant
+      peers: MeetParticipant[]
+      history: MeetChatMessage[]
+      control: MeetControlState
+    }
+  | { type: 'meet.peerJoined'; peer: MeetParticipant }
+  | { type: 'meet.peerLeft'; id: string }
+  | { type: 'meet.peerState'; id: string; state: MeetStateUpdate }
+  | { type: 'meet.signal'; from: string; data: MeetSignalPayload }
+  | { type: 'meet.chat'; message: MeetChatMessage }
+  | { type: 'meet.control'; state: MeetControlState; reason?: MeetControlReason }
+  | { type: 'meet.controlRequest'; from: string; name: string }
+  | { type: 'meet.error'; message: string }
   | { type: 'pong' }
   | { type: 'bye'; reason?: string }

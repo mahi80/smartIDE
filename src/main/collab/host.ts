@@ -14,8 +14,24 @@ import type {
   CollabState,
   CollabUpdate,
   EditorSnapshot,
+  MeetChatMessage,
+  MeetControlReason,
+  MeetControlState,
+  MeetInputEvent,
+  MeetParticipant,
+  MeetServerEvent,
+  MeetSignalPayload,
+  MeetStateUpdate,
   ProjectTree
 } from '../../shared/types'
+import {
+  appendMeetChat,
+  buildMeetMessage,
+  cleanMeetName,
+  sanitizeMeetInput,
+  sanitizeMeetSignal,
+  sanitizeMeetState
+} from '../../shared/meetingCore'
 import { isSecretName, scanProject, SKIP_DIRS } from '../project'
 import {
   AUTH_TIMEOUT_MS,
@@ -30,6 +46,10 @@ import {
 } from './protocol'
 import { startQuickTunnel, type QuickTunnel } from './tunnel'
 import { buildProjectZip, MAX_ZIP_CHUNK } from './zip'
+
+const HOST_ID = 'host'
+const HOST_NAME = 'Host'
+const MAX_MEET_INPUT_EVENTS_PER_SEC = 600
 
 interface GuestConnection {
   socket: WebSocket
@@ -59,11 +79,18 @@ export class CollabHost {
   private lastSent = new Map<string, string>()
   private treeTimer: NodeJS.Timeout | null = null
   private rootsChain: Promise<void> = Promise.resolve()
+  private meet = new Map<string, MeetParticipant>()
+  private meetHistory: MeetChatMessage[] = []
+  private controller: { id: string; name: string } | null = null
+  private inputWindowStart = 0
+  private inputCount = 0
 
   constructor(
     private readonly notify: (update: CollabUpdate) => void,
     private readonly applyDraft: (filePath: string, content: string) => void,
-    private readonly chatBridge: GuestChatBridge
+    private readonly chatBridge: GuestChatBridge,
+    private readonly meetSink: (event: MeetServerEvent) => void = () => undefined,
+    private readonly inputSink: (event: MeetInputEvent) => void = () => undefined
   ) {}
 
   get active(): boolean {
@@ -94,6 +121,11 @@ export class CollabHost {
     this.sessionId = randomToken(9)
     this.inviteToken = randomToken(24)
     this.expiresAt = Date.now() + INVITE_TTL_MS
+    this.meet.clear()
+    this.meetHistory = []
+    this.controller = null
+    this.inputWindowStart = 0
+    this.inputCount = 0
 
     const server = createServer((_request, response) => {
       response.writeHead(200, {
@@ -172,6 +204,9 @@ export class CollabHost {
       }
     }
     this.guests.clear()
+    this.controller = null
+    this.inputWindowStart = 0
+    this.inputCount = 0
     for (const watcher of this.watchers) {
       try {
         watcher.close()
@@ -197,7 +232,12 @@ export class CollabHost {
     this.inviteToken = ''
     this.expiresAt = 0
     this.port = 0
-    if (wasActive) this.notify({ state: { role: 'none' }, notice: 'Sharing stopped.' })
+    if (wasActive) {
+      this.meet.clear()
+      this.meetHistory = []
+      this.meetSink({ type: 'meet.reset' })
+      this.notify({ state: { role: 'none' }, notice: 'Sharing stopped.' })
+    }
     return { role: 'none' }
   }
 
@@ -217,6 +257,11 @@ export class CollabHost {
       if (!departed) return
       this.guests.delete(departed.id)
       if (!this.active) return
+      if (this.meet.delete(departed.id)) {
+        this.broadcast({ type: 'meet.peerLeft', id: departed.id })
+        this.meetSink({ type: 'meet.peerLeft', id: departed.id })
+      }
+      if (this.controller?.id === departed.id) this.clearControl('ended')
       this.broadcastGuests()
       this.notify({ state: this.state, notice: `${departed.name} left the live session.` })
     })
@@ -249,6 +294,68 @@ export class CollabHost {
     try {
       if (message.type === 'ping') {
         this.send(connection, { type: 'pong' })
+        return
+      }
+      if (message.type === 'meet.join') {
+        this.guestMeetJoin(connection, message)
+        return
+      }
+      if (message.type === 'meet.leave') {
+        this.guestMeetLeave(connection)
+        return
+      }
+      if (message.type === 'meet.state') {
+        if (!connection.info) return
+        const participant = this.meet.get(connection.info.id)
+        if (!participant) return
+        const state = sanitizeMeetState(message)
+        Object.assign(participant, state)
+        this.broadcast({ type: 'meet.peerState', id: participant.id, state })
+        this.meetSink({ type: 'meet.peerState', id: participant.id, state })
+        return
+      }
+      if (message.type === 'meet.control') {
+        this.guestMeetControl(connection, message)
+        return
+      }
+      if (message.type === 'meet.input') {
+        this.guestMeetInput(connection, message.event)
+        return
+      }
+      if (message.type === 'meet.signal') {
+        if (!connection.info || !this.meet.has(connection.info.id)) return
+        const data = sanitizeMeetSignal(message.data)
+        const to = typeof message.to === 'string' ? message.to : ''
+        if (!data || !to || to === connection.info.id) return
+        if (to === HOST_ID) {
+          if (this.meet.has(HOST_ID)) this.meetSink({ type: 'meet.signal', from: connection.info.id, data })
+          return
+        }
+        const target = this.guests.get(to)
+        if (!target || !this.meet.has(to)) return
+        this.send(target, { type: 'meet.signal', from: connection.info.id, data })
+        return
+      }
+      if (message.type === 'meet.chat') {
+        const guest = connection.info
+        const participant = guest ? this.meet.get(guest.id) : null
+        if (!guest || !participant) {
+          this.send(connection, { type: 'meet.error', message: 'Join the meeting before sending messages.' })
+          return
+        }
+        const built = buildMeetMessage({
+          id: randomToken(8),
+          from: guest.id,
+          name: participant.name,
+          text: String(message.text ?? '')
+        })
+        if (!built) {
+          this.send(connection, { type: 'meet.error', message: 'Write a message first.' })
+          return
+        }
+        this.meetHistory = appendMeetChat(this.meetHistory, built)
+        this.broadcast({ type: 'meet.chat', message: built })
+        this.meetSink({ type: 'meet.chat', message: built })
         return
       }
       if (message.type === 'file.read') {
@@ -336,6 +443,221 @@ export class CollabHost {
         message: error instanceof Error ? error.message : String(error)
       })
     }
+  }
+
+  hostJoinMeet(audio: boolean, muted: boolean): void {
+    if (!this.active) throw new Error('Start sharing before opening the meeting room.')
+    const existing = this.meet.get(HOST_ID)
+    if (existing) {
+      existing.audio = audio
+      existing.muted = audio && muted
+      this.sendMeToHost()
+      return
+    }
+    const host: MeetParticipant = {
+      id: HOST_ID,
+      name: HOST_NAME,
+      audio,
+      muted: audio && muted,
+      sharing: false
+    }
+    this.meet.set(HOST_ID, host)
+    this.sendMeToHost()
+    this.broadcast({ type: 'meet.peerJoined', peer: { ...host } })
+  }
+
+  hostLeaveMeet(): void {
+    if (!this.meet.delete(HOST_ID)) {
+      this.clearControl('ended')
+      return
+    }
+    this.broadcast({ type: 'meet.peerLeft', id: HOST_ID })
+    if (this.controller) this.clearControl('ended')
+  }
+
+  hostMeetControlAllow(guestId: string): void {
+    if (!this.active || !this.meet.has(HOST_ID) || !guestId || guestId === HOST_ID) return
+    const participant = this.meet.get(guestId)
+    if (!participant || !this.guests.has(guestId)) return
+    if (this.controller?.id === guestId) {
+      this.publishControl()
+      return
+    }
+    this.controller = { id: participant.id, name: participant.name }
+    this.inputWindowStart = 0
+    this.inputCount = 0
+    this.publishControl()
+  }
+
+  hostMeetControlDeny(guestId: string): void {
+    if (!this.active || !guestId || guestId === HOST_ID) return
+    const target = this.guests.get(guestId)
+    if (!target || !this.meet.has(guestId)) return
+    this.send(target, { type: 'meet.control', state: this.controlState(), reason: 'denied' })
+  }
+
+  hostMeetControlStop(): void {
+    this.clearControl('revoked')
+  }
+
+  hostMeetState(raw: unknown): void {
+    const host = this.meet.get(HOST_ID)
+    if (!host) return
+    const state = sanitizeMeetState(raw)
+    Object.assign(host, state)
+    this.broadcast({ type: 'meet.peerState', id: HOST_ID, state })
+  }
+
+  hostMeetSignal(to: string, raw: unknown): void {
+    if (!this.meet.has(HOST_ID) || !to || to === HOST_ID) return
+    const data = sanitizeMeetSignal(raw)
+    if (!data) return
+    const target = this.guests.get(to)
+    if (!target || !this.meet.has(to)) return
+    this.send(target, { type: 'meet.signal', from: HOST_ID, data })
+  }
+
+  hostMeetChat(rawText: unknown): void {
+    const host = this.meet.get(HOST_ID)
+    if (!host) {
+      this.meetSink({ type: 'meet.error', message: 'Join the meeting before sending messages.' })
+      return
+    }
+    const built = buildMeetMessage({
+      id: randomToken(8),
+      from: HOST_ID,
+      name: host.name,
+      text: String(rawText ?? '')
+    })
+    if (!built) {
+      this.meetSink({ type: 'meet.error', message: 'Write a message first.' })
+      return
+    }
+    this.meetHistory = appendMeetChat(this.meetHistory, built)
+    this.broadcast({ type: 'meet.chat', message: built })
+    this.meetSink({ type: 'meet.chat', message: built })
+  }
+
+  private sendMeToHost(): void {
+    const host = this.meet.get(HOST_ID)
+    if (!host) return
+    this.meetSink({
+      type: 'meet.joined',
+      self: { ...host },
+      peers: [...this.meet.values()].filter((peer) => peer.id !== HOST_ID).map((peer) => ({ ...peer })),
+      history: [...this.meetHistory],
+      control: this.controlState()
+    })
+  }
+
+  private controlState(): MeetControlState {
+    return this.controller
+      ? { controllerId: this.controller.id, controllerName: this.controller.name }
+      : { controllerId: null, controllerName: null }
+  }
+
+  private publishControl(reason?: MeetControlReason): void {
+    const state = this.controlState()
+    const event: MeetServerEvent = reason
+      ? { type: 'meet.control', state, reason }
+      : { type: 'meet.control', state }
+    this.broadcast(event)
+    this.meetSink(event)
+  }
+
+  private clearControl(reason: MeetControlReason): void {
+    if (!this.controller) return
+    this.controller = null
+    this.publishControl(reason)
+  }
+
+  private guestMeetControl(connection: GuestConnection, message: Record<string, unknown>): void {
+    const guest = connection.info
+    const participant = guest ? this.meet.get(guest.id) : null
+    if (!guest || !participant) return
+    const action =
+      message.action === 'request' ? 'request' : message.action === 'release' ? 'release' : null
+    if (!action) return
+    if (action === 'release') {
+      if (this.controller?.id === guest.id) this.clearControl('released')
+      return
+    }
+    if (!this.meet.has(HOST_ID)) {
+      this.send(connection, {
+        type: 'meet.control',
+        state: this.controlState(),
+        reason: 'denied'
+      })
+      return
+    }
+    if (this.controller?.id === guest.id) {
+      this.send(connection, { type: 'meet.control', state: this.controlState() })
+      return
+    }
+    this.meetSink({ type: 'meet.controlRequest', from: guest.id, name: participant.name })
+  }
+
+  private guestMeetInput(connection: GuestConnection, raw: unknown): void {
+    const guest = connection.info
+    if (!guest || !this.controller || this.controller.id !== guest.id) return
+    if (!this.meet.has(guest.id)) return
+    const event = sanitizeMeetInput(raw)
+    if (!event) return
+    const now = Date.now()
+    if (now - this.inputWindowStart >= 1000) {
+      this.inputWindowStart = now
+      this.inputCount = 0
+    }
+    this.inputCount += 1
+    if (this.inputCount > MAX_MEET_INPUT_EVENTS_PER_SEC) return
+    this.inputSink(event)
+  }
+
+  private guestMeetJoin(connection: GuestConnection, message: Record<string, unknown>): void {
+    const guest = connection.info
+    if (!guest) return
+    const audio = message.audio === true
+    const muted = audio && message.muted === true
+    const existing = this.meet.get(guest.id)
+    if (existing) {
+      existing.audio = audio
+      existing.muted = muted
+      this.send(connection, {
+        type: 'meet.joined',
+        self: { ...existing },
+        peers: [...this.meet.values()].filter((peer) => peer.id !== existing.id).map((peer) => ({ ...peer })),
+        history: [...this.meetHistory],
+        control: this.controlState()
+      })
+      return
+    }
+    const peer: MeetParticipant = {
+      id: guest.id,
+      name: cleanMeetName(guest.name),
+      audio,
+      muted,
+      sharing: false
+    }
+    this.meet.set(peer.id, peer)
+    this.send(connection, {
+      type: 'meet.joined',
+      self: { ...peer },
+      peers: [...this.meet.values()].filter((item) => item.id !== peer.id).map((item) => ({ ...item })),
+      history: [...this.meetHistory],
+      control: this.controlState()
+    })
+    this.broadcastExcept(peer.id, { type: 'meet.peerJoined', peer: { ...peer } })
+    this.meetSink({ type: 'meet.peerJoined', peer: { ...peer } })
+  }
+
+  private guestMeetLeave(connection: GuestConnection): void {
+    const guest = connection.info
+    if (!guest) return
+    const wasController = this.controller?.id === guest.id
+    if (!this.meet.delete(guest.id)) return
+    this.broadcast({ type: 'meet.peerLeft', id: guest.id })
+    this.meetSink({ type: 'meet.peerLeft', id: guest.id })
+    if (wasController) this.clearControl('ended')
   }
 
   private async admit(connection: GuestConnection, message: Record<string, unknown>): Promise<void> {
@@ -478,6 +800,14 @@ export class CollabHost {
   private broadcast(message: CollabServerMessage): void {
     const payload = JSON.stringify(message)
     for (const connection of this.guests.values()) {
+      if (connection.socket.readyState === WebSocket.OPEN) connection.socket.send(payload)
+    }
+  }
+
+  private broadcastExcept(exceptId: string, message: CollabServerMessage): void {
+    const payload = JSON.stringify(message)
+    for (const connection of this.guests.values()) {
+      if (connection.info?.id === exceptId) continue
       if (connection.socket.readyState === WebSocket.OPEN) connection.socket.send(payload)
     }
   }

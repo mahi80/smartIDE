@@ -1069,6 +1069,87 @@ export interface CollabZipProgress {
   total: number
 }
 
+export interface MeetParticipant {
+  id: string
+  name: string
+  audio: boolean
+  muted: boolean
+  sharing: boolean
+}
+
+export interface MeetStateUpdate {
+  audio: boolean
+  muted: boolean
+  sharing: boolean
+}
+
+export interface MeetChatMessage {
+  id: string
+  from: string
+  name: string
+  text: string
+  at: number
+}
+
+export interface MeetSignalDescription {
+  type: 'offer' | 'answer' | 'pranswer' | 'rollback'
+  sdp?: string
+}
+
+export interface MeetSignalCandidate {
+  candidate: string
+  sdpMid?: string | null
+  sdpMLineIndex?: number | null
+  usernameFragment?: string | null
+}
+
+export interface MeetSignalPayload {
+  description?: MeetSignalDescription | null
+  candidate?: MeetSignalCandidate | null
+}
+
+export interface MeetSource {
+  id: string
+  name: string
+  kind: 'screen' | 'window'
+  thumbnail: string
+}
+
+export interface MeetControlState {
+  controllerId: string | null
+  controllerName: string | null
+}
+
+export type MeetControlReason = 'denied' | 'released' | 'revoked' | 'ended'
+
+export type MeetMouseButton = 'left' | 'right' | 'middle'
+
+export type MeetInputEvent =
+  | { type: 'mouseMove'; x: number; y: number }
+  | { type: 'mouseButton'; button: MeetMouseButton; down: boolean; x: number; y: number }
+  | { type: 'wheel'; x: number; y: number; deltaY: number }
+  | { type: 'text'; text: string }
+  | { type: 'key'; key: string; down: boolean }
+  | { type: 'paste'; text: string }
+
+export type MeetServerEvent =
+  | {
+      type: 'meet.joined'
+      self: MeetParticipant
+      peers: MeetParticipant[]
+      history: MeetChatMessage[]
+      control: MeetControlState
+    }
+  | { type: 'meet.peerJoined'; peer: MeetParticipant }
+  | { type: 'meet.peerLeft'; id: string }
+  | { type: 'meet.peerState'; id: string; state: MeetStateUpdate }
+  | { type: 'meet.signal'; from: string; data: MeetSignalPayload }
+  | { type: 'meet.chat'; message: MeetChatMessage }
+  | { type: 'meet.control'; state: MeetControlState; reason?: MeetControlReason }
+  | { type: 'meet.controlRequest'; from: string; name: string }
+  | { type: 'meet.error'; message: string }
+  | { type: 'meet.reset' }
+
 export type DemoKind = 'compose' | 'docker' | 'node' | 'python'
 
 export interface DemoRecipe {
@@ -1423,6 +1504,20 @@ export interface SmartIdeApi {
     downloadZip(): Promise<SavedFile | null>
     onUpdate(cb: (update: CollabUpdate) => void): () => void
     onZipProgress(cb: (progress: CollabZipProgress) => void): () => void
+  }
+  meet: {
+    join(audio: boolean, muted: boolean): Promise<void>
+    leave(): Promise<void>
+    updateState(state: MeetStateUpdate): void
+    signal(to: string, data: MeetSignalPayload): void
+    chat(text: string): void
+    controlRequest(): void
+    controlRelease(): void
+    controlAllow(guestId: string): void
+    controlDeny(guestId: string): void
+    input(event: MeetInputEvent): void
+    sources(): Promise<MeetSource[]>
+    onEvent(cb: (event: MeetServerEvent) => void): () => void
   }
   onStarted(cb: (info: StartedInfo) => void): () => void
   onDelta(cb: (text: string) => void): () => void

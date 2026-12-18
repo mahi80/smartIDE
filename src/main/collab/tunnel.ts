@@ -204,11 +204,13 @@ async function ensureCloudflared(): Promise<string> {
 
 export async function startQuickTunnel(port: number, timeoutMs = 25_000): Promise<QuickTunnel> {
   const binary = await ensureCloudflared()
+  const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binary)
+  const command = useShell && /\s/.test(binary) ? `"${binary}"` : binary
   return new Promise((resolve, reject) => {
     const child = spawn(
-      binary,
+      command,
       ['tunnel', '--url', `http://127.0.0.1:${port}`, '--no-autoupdate'],
-      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], shell: useShell }
     )
 
     let output = ''

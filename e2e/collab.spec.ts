@@ -1,5 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import {
   editor,
@@ -13,29 +12,7 @@ import {
   type SmartIde,
   MOD
 } from './support/app'
-
-/**
- * A stand-in for cloudflared: prints a quick-tunnel URL like the real binary
- * and writes the local port it was asked to expose, so the guest can connect
- * straight to the host over loopback.
- */
-function fakeCloudflared(): { binary: string; portFile: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'smartide-e2e-cf-'))
-  const portFile = join(dir, 'port')
-  const binary = join(dir, 'cloudflared')
-  writeFileSync(
-    binary,
-    [
-      '#!/bin/bash',
-      'for arg in "$@"; do case "$arg" in http://127.0.0.1:*) echo "${arg##*:}" > ' + JSON.stringify(portFile) + ';; esac; done',
-      'echo "INF |  https://e2e-tunnel.trycloudflare.com  |" >&2',
-      'exec sleep 3600',
-      ''
-    ].join('\n')
-  )
-  chmodSync(binary, 0o755)
-  return { binary, portFile }
-}
+import { fakeCloudflared } from './support/fakeCloudflared'
 
 async function openShare(smart: SmartIde) {
   await smart.ide.locator('.ide-actions').getByRole('button', { name: /^(Share|Live|L=\d+|Guest|Reconnecting)$/ }).click()

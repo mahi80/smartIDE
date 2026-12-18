@@ -96,6 +96,10 @@ module.exports = {
     ],
     category: 'public.app-category.developer-tools',
     artifactName: 'SmartIDE-${version}-${arch}.${ext}',
+    extendInfo: {
+      NSMicrophoneUsageDescription:
+        'SmartIDE uses the microphone so you can talk in live session meetings.'
+    },
     ...(macCert
       ? {
           hardenedRuntime: true,

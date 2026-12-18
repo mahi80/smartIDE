@@ -8,13 +8,14 @@ interface Props {
   state: CollabState
   onState: (state: CollabState) => void
   onClose: () => void
+  onOpenMeet?: () => void
 }
 
 function formatExpiry(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
-export function CollabDialog({ roots, state, onState, onClose }: Props): ReactElement {
+export function CollabDialog({ roots, state, onState, onClose, onOpenMeet }: Props): ReactElement {
   const [tab, setTab] = useState<'host' | 'join'>(state.role === 'guest' ? 'join' : 'host')
   const [invite, setInvite] = useState('')
   const [name, setName] = useState('Guest')
@@ -229,6 +230,11 @@ export function CollabDialog({ roots, state, onState, onClose }: Props): ReactEl
             {error && <p className="hint warn">{error}</p>}
             <div className="sheet-foot">
               <span className="hint">Stopping ends the tunnel immediately.</span>
+              {onOpenMeet && (
+                <button className="primary" onClick={onOpenMeet} disabled={busy}>
+                  Open meeting
+                </button>
+              )}
               <button className="ghost" onClick={() => void stopShare()} disabled={busy}>
                 {busy ? 'Stopping…' : 'Stop sharing'}
               </button>
@@ -251,6 +257,11 @@ export function CollabDialog({ roots, state, onState, onClose }: Props): ReactEl
             {error && <p className="hint warn">{error}</p>}
             <div className="sheet-foot">
               <span className="hint">Leaving keeps the files you already saved.</span>
+              {onOpenMeet && (
+                <button className="primary" onClick={onOpenMeet} disabled={busy || zipBusy}>
+                  Open meeting
+                </button>
+              )}
               <button
                 className="ghost"
                 onClick={() => void downloadZip()}
