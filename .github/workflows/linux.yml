@@ -11,7 +11,10 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Pin 22.04 so the bundled node-pty native module links against an older
+    # glibc than the distros users install on (ubuntu-latest moved to a newer
+    # glibc and pty.node failed to load on Ubuntu 24.04).
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
