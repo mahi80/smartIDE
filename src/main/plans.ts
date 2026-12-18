@@ -106,7 +106,7 @@ export class PlanManager {
     if (this.records.size >= MAX_PLANS) {
       throw new Error('Too many plans. Dismiss an old plan first.')
     }
-    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const doc = await readDesignDoc(project).catch(() => ({ path: '', text: '' }))
     const savedDesign = doc.text.trim() ? trimDesignDoc(doc.text, DESIGN_DOC_CAP) : ''
     const draft = await requestPlan(text, project, savedDesign, doc.text)
     const plan: PlanInfo = {
@@ -156,7 +156,7 @@ export class PlanManager {
   async validate(id: string): Promise<PlanValidation> {
     await this.ready
     const plan = this.require(id)
-    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const doc = await readDesignDoc(plan.root).catch(() => ({ path: '', text: '' }))
     const catalog = parseDesignRequirements(doc.text).map((requirement) => requirement.id)
     return validatePlanDraft(clonePlan(plan), doc.text, catalog)
   }
@@ -848,7 +848,7 @@ export class PlanManager {
     const label = step.label || stepLabel(index)
     const number = label.replace(/^#/, '')
     const owns = step.owns.length ? step.owns.join(', ') : 'the files your task requires'
-    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const doc = await readDesignDoc(plan.root).catch(() => ({ path: '', text: '' }))
     const excerpt = doc.text
       ? designSectionExcerpt(doc.text, step.designRef, `${step.title} ${step.task}`)
       : ''

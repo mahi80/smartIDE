@@ -4,7 +4,11 @@ import App from './App'
 import { IdeApp } from './IdeApp'
 import { InterviewerPopout } from './InterviewerPopout'
 import { RunsMonitor } from './RunsMonitor'
+import { initTheme } from './theme'
 import './styles.css'
+import './light-theme.css'
+
+initTheme()
 
 const hash = window.location.hash
 const page = hash.startsWith('#ide')

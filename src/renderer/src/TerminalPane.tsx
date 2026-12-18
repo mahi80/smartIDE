@@ -3,6 +3,62 @@ import type { ReactElement } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
+import { readTheme, subscribeTheme, type ThemeMode } from './theme'
+
+function terminalTheme(mode: ThemeMode) {
+  if (mode === 'light') {
+    return {
+      background: '#ffffff',
+      foreground: '#1f2328',
+      cursor: '#2563eb',
+      selectionBackground: 'rgba(37, 99, 235, 0.22)',
+      black: '#24292f',
+      red: '#cf222e',
+      green: '#116329',
+      yellow: '#9a6700',
+      blue: '#0550ae',
+      magenta: '#8250df',
+      cyan: '#1b7c83',
+      white: '#6e7781',
+      brightBlack: '#57606a',
+      brightRed: '#a40e26',
+      brightGreen: '#1a7f37',
+      brightYellow: '#7d4e00',
+      brightBlue: '#0969da',
+      brightMagenta: '#6639ba',
+      brightCyan: '#0e6f73',
+      brightWhite: '#24292f',
+      scrollbarSliderBackground: 'rgba(31, 35, 40, 0.24)',
+      scrollbarSliderHoverBackground: 'rgba(31, 35, 40, 0.36)',
+      scrollbarSliderActiveBackground: 'rgba(31, 35, 40, 0.46)'
+    }
+  }
+  return {
+    background: '#07090d',
+    foreground: '#d6dbe7',
+    cursor: '#8ea4ff',
+    selectionBackground: 'rgba(95, 124, 247, 0.35)',
+    black: '#1b1f27',
+    red: '#e06c75',
+    green: '#98c379',
+    yellow: '#e5c07b',
+    blue: '#61afef',
+    magenta: '#c678dd',
+    cyan: '#56b6c2',
+    white: '#abb2bf',
+    brightBlack: '#4a5263',
+    brightRed: '#ff7b86',
+    brightGreen: '#b6e3a0',
+    brightYellow: '#ffd79a',
+    brightBlue: '#8cc8ff',
+    brightMagenta: '#e0a6f0',
+    brightCyan: '#7fd6e0',
+    brightWhite: '#ffffff',
+    scrollbarSliderBackground: 'rgba(160, 174, 204, 0.25)',
+    scrollbarSliderHoverBackground: 'rgba(160, 174, 204, 0.4)',
+    scrollbarSliderActiveBackground: 'rgba(160, 174, 204, 0.55)'
+  }
+}
 
 interface TerminalPaneProps {
   workspace: string | null
@@ -34,34 +90,16 @@ export function TerminalPane({
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 6000,
-      theme: {
-        background: '#07090d',
-        foreground: '#d6dbe7',
-        cursor: '#8ea4ff',
-        selectionBackground: 'rgba(95, 124, 247, 0.35)',
-        black: '#1b1f27',
-        red: '#e06c75',
-        green: '#98c379',
-        yellow: '#e5c07b',
-        blue: '#61afef',
-        magenta: '#c678dd',
-        cyan: '#56b6c2',
-        white: '#abb2bf',
-        brightBlack: '#4a5263',
-        brightRed: '#ff7b86',
-        brightGreen: '#b6e3a0',
-        brightYellow: '#ffd79a',
-        brightBlue: '#8cc8ff',
-        brightMagenta: '#e0a6f0',
-        brightCyan: '#7fd6e0',
-        brightWhite: '#ffffff'
-      }
+      theme: terminalTheme(readTheme())
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(host)
     termRef.current = term
     fitRef.current = fit
+    const offTheme = subscribeTheme((mode) => {
+      term.options.theme = terminalTheme(mode)
+    })
 
     let swallowEnter = false
     const copySelection = (clear: boolean): boolean => {
@@ -174,6 +212,7 @@ export function TerminalPane({
       typed.dispose()
       offData()
       offExit()
+      offTheme()
       const id = idRef.current
       idRef.current = null
       if (id) void window.smartide.terminal.kill(id)

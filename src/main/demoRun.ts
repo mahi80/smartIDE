@@ -85,7 +85,7 @@ export class DemoRunner {
       return null
     }
     const files = await readDemoFiles(dir)
-    const design = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const design = await readDesignDoc(dir).catch(() => ({ path: '', text: '' }))
     return detectDemoRecipe(files, design.text)
   }
 

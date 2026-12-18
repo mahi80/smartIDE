@@ -16,7 +16,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { execFile, execFileSync } from 'node:child_process'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { unwatchFile, watchFile } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { IPC } from '../shared/ipc'
 import { MAX_MEET_SOURCES } from '../shared/meetingCore'
 import type {
@@ -81,7 +81,9 @@ import {
 import { buildAcceptanceMatrix, formatAcceptanceSummary } from './acceptanceCore'
 import { exportAcceptancePdf } from './acceptance'
 import { pickChatAttachments } from './chatAttachments'
-import { listArtifacts } from './artifacts'
+import { imageDataUrlForPath, listArtifacts } from './artifacts'
+import { CheckpointManager } from './checkpoints'
+import { listProjectMemory, rememberProject, removeProjectMemory } from './projectKnowledge'
 import { exportDiagnosticsBundle } from './diagnostics'
 import { recordChatUsage } from './telemetry'
 import { buildCodeGraphView } from './codeGraph'
@@ -137,14 +139,7 @@ import {
 } from './models'
 import { listClaudeCliModels } from './claudeCli'
 import { PhoneBridge } from './phone/bridge'
-import {
-  backupDesignDoc,
-  ensureDesignDoc,
-  ensurePrep,
-  readDesignDoc,
-  readPrepDoc,
-  saveDesignDoc
-} from './prep'
+import { backupDesignDoc, ensurePrep, readDesignDoc, readPrepDoc, saveDesignDoc } from './prep'
 import { runInterviewEval } from './interviewEval'
 import { scanProject } from './project'
 import { PythonKernel } from './python'
@@ -219,6 +214,8 @@ import { getWslStatus, wslExecArgs, WSL_EXE } from './wsl'
 
 let mainWindow: BrowserWindow | null = null
 let browserController: BrowserController | null = null
+let checkpointManager: CheckpointManager | null = null
+let projectMemoryDir = ''
 let overlayWindow: BrowserWindow | null = null
 let runsWindow: BrowserWindow | null = null
 let interviewerWindow: BrowserWindow | null = null
@@ -282,10 +279,11 @@ if (!gotLock) {
     configureMenu()
     registerDisplayMedia()
     await ensurePrep()
-    await ensureDesignDoc()
     ignoringMouse = resolveOverlayClickThrough()
     stt = new SttService(sendOverlay)
     createMainWindow()
+    checkpointManager = new CheckpointManager(join(app.getPath('userData'), 'checkpoints'))
+    projectMemoryDir = join(app.getPath('userData'), 'project-memory')
     createOverlayWindow()
     startGuidePointerTracking()
     phone = new PhoneBridge({
@@ -343,8 +341,46 @@ if (!gotLock) {
           return browserController.chatRead()
         },
         snapshot: () =>
-          browserController ? JSON.stringify(browserController.snapshot()) : '{"tabs":[]}'
-      }
+          browserController ? JSON.stringify(browserController.snapshot()) : '{"tabs":[]}',
+        click: async (input) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatClick(input)
+        },
+        type: async (input) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatType(input)
+        },
+        press: async (input) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatPress(input)
+        },
+        scroll: async (input) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatScroll(input)
+        },
+        select: async (input) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatSelect(input)
+        },
+        downloads: (input) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatDownloads(input)
+        },
+        console: (input) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatConsole(input)
+        },
+        network: (input) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatNetwork(input)
+        },
+        screenshot: async (input) => {
+          if (!browserController) throw new Error('The browser panel is not available yet.')
+          return browserController.chatScreenshot(input.root, input)
+        }
+      },
+      undefined,
+      projectMemoryDir
     )
     appVerifier = new AppVerifier()
     const verifier = appVerifier
@@ -1033,10 +1069,38 @@ function registerIpc(): void {
     const plans = planManager ? await planManager.list().catch(() => []) : []
     const runs = runManager ? runManager.list() : []
     const memory = buildRunMemory(plans, runs)
-    void chat?.sendMessage(
-      textValue,
-      memory ? { ...effectiveContext, memory } : effectiveContext
-    )
+    const activeChat = chat
+    if (!activeChat) return
+    const payloadContext = memory ? { ...effectiveContext, memory } : effectiveContext
+    const skipCheckpoint = effectiveContext.btw === true || effectiveContext.grill === true
+    if (!skipCheckpoint && !activeChat.isBusy && checkpointManager) {
+      void (async () => {
+        let checkpointId: string | null = null
+        try {
+          const created = await checkpointManager!.capture(
+            normalized.roots,
+            textValue.replace(/^\/\w+\s*/, '').slice(0, 90) || 'Agent turn',
+            textValue
+          )
+          checkpointId = created.id
+          sendIde(IPC.checkpointsChanged)
+        } catch (error) {
+          logLine('checkpoints', `capture failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        try {
+          await activeChat.sendMessage(textValue, payloadContext)
+        } catch (error) {
+          logError('chat', error)
+        } finally {
+          if (checkpointId) {
+            await checkpointManager!.finalize(checkpointId).catch(() => null)
+            sendIde(IPC.checkpointsChanged)
+          }
+        }
+      })()
+      return
+    }
+    void activeChat.sendMessage(textValue, payloadContext)
   })
 
   ipcMain.handle(IPC.chatRestore, (_event, messages: unknown) => {
@@ -1053,19 +1117,31 @@ function registerIpc(): void {
     )
   })
 
-  ipcMain.handle(IPC.convList, () => listConversations())
+  ipcMain.handle(IPC.convList, (_event, root: unknown) =>
+    listConversations(typeof root === 'string' ? root : null)
+  )
   ipcMain.handle(IPC.convGet, (_event, id: unknown) => getConversation(id))
   ipcMain.handle(IPC.convSave, (_event, input: unknown) => {
     const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
-    return saveConversation({ id: record.id, title: record.title, entries: record.entries })
+    return saveConversation({
+      id: record.id,
+      title: record.title,
+      entries: record.entries,
+      projectRoot: record.projectRoot
+    })
   })
-  ipcMain.handle(IPC.convFork, (_event, id: unknown, entries: unknown) =>
-    forkConversation(id, entries)
+  ipcMain.handle(IPC.convFork, (_event, id: unknown, entries: unknown, root: unknown) =>
+    forkConversation(id, entries, typeof root === 'string' ? root : null)
   )
   ipcMain.handle(IPC.convDelete, (_event, id: unknown) => deleteConversation(id))
-  ipcMain.handle(IPC.convActive, () => getActiveConversationId())
-  ipcMain.handle(IPC.convSetActive, (_event, id: unknown) =>
-    setActiveConversation(typeof id === 'string' ? id : null)
+  ipcMain.handle(IPC.convActive, (_event, root: unknown) =>
+    getActiveConversationId(typeof root === 'string' ? root : null)
+  )
+  ipcMain.handle(IPC.convSetActive, (_event, id: unknown, root: unknown) =>
+    setActiveConversation(
+      typeof id === 'string' ? id : null,
+      typeof root === 'string' ? root : null
+    )
   )
 
 
@@ -1238,8 +1314,99 @@ function registerIpc(): void {
       ? roots.filter((root): root is string => typeof root === 'string' && root.length > 0).slice(0, 20)
       : []
     const plans = planManager ? await planManager.list().catch(() => []) : []
-    const design = await readDesignDoc().catch(() => ({ path: '', text: '' }))
-    return listArtifacts(safeRoots, plans, design)
+    const designs: Array<{ root: string; path: string; text: string }> = []
+    for (const root of safeRoots) {
+      const design = await readDesignDoc(root).catch(() => ({ path: '', text: '' }))
+      if (design.text.trim()) designs.push({ root, ...design })
+    }
+    if (!designs.length && !safeRoots.length) {
+      const design = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+      if (design.text.trim()) designs.push({ root: '', ...design })
+    }
+    return listArtifacts(safeRoots, plans, designs)
+  })
+
+  ipcMain.handle(IPC.artifactsImage, async (_event, path: unknown) => {
+    const raw = typeof path === 'string' ? path.trim() : ''
+    if (!raw) return null
+    const resolved = resolve(raw)
+    if (!resolved.includes(`${sep}.smartide${sep}artifacts${sep}`)) return null
+    return imageDataUrlForPath(resolved)
+  })
+
+  ipcMain.handle(IPC.memoryList, async (_event, root: unknown) => {
+    if (!projectMemoryDir || collabGuest?.isActive) return []
+    const rootPath = typeof root === 'string' ? root.trim() : ''
+    if (!rootPath) return []
+    return listProjectMemory(projectMemoryDir, rootPath)
+  })
+
+  ipcMain.handle(IPC.memoryAdd, async (_event, root: unknown, input: unknown) => {
+    if (collabGuest?.isActive) return { ok: false, error: 'Project memory is host-only.' }
+    const blocked = blockedMessage()
+    if (blocked) return { ok: false, error: blocked }
+    const rootPath = typeof root === 'string' ? root.trim() : ''
+    if (!rootPath) return { ok: false, error: 'Open a project folder first.' }
+    const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+    try {
+      const entry = await rememberProject(projectMemoryDir, rootPath, {
+        kind: record.kind,
+        text: record.text,
+        source: 'user'
+      })
+      return { ok: true, entry }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle(IPC.memoryRemove, async (_event, root: unknown, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Project memory is host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    const rootPath = typeof root === 'string' ? root.trim() : ''
+    if (!rootPath || !projectMemoryDir) return false
+    return removeProjectMemory(projectMemoryDir, rootPath, String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.checkpointsList, async (_event, roots: unknown) => {
+    if (!checkpointManager || collabGuest?.isActive) return []
+    const safeRoots = Array.isArray(roots)
+      ? roots.filter((root): root is string => typeof root === 'string' && root.length > 0).slice(0, 20)
+      : []
+    return checkpointManager.list(safeRoots)
+  })
+
+  ipcMain.handle(IPC.checkpointsRestore, async (_event, id: unknown, roots: unknown) => {
+    if (!checkpointManager) {
+      return { ok: false, restored: 0, deleted: 0, error: 'Checkpoints are not ready yet.' }
+    }
+    if (collabGuest?.isActive) throw new Error('Checkpoints are host-only.')
+    const blocked = blockedMessage()
+    if (blocked) return { ok: false, restored: 0, deleted: 0, error: blocked }
+    if (chat?.isBusy) {
+      return { ok: false, restored: 0, deleted: 0, error: 'Stop the current run before restoring a checkpoint.' }
+    }
+    const safeRoots = Array.isArray(roots)
+      ? roots.filter((root): root is string => typeof root === 'string' && root.length > 0).slice(0, 20)
+      : []
+    const result = await checkpointManager.restore(String(id ?? ''), safeRoots)
+    if (result.ok) {
+      chat?.resetBackups()
+      for (const filePath of result.paths ?? []) {
+        try {
+          const info = await stat(filePath)
+          if (!info.isFile() || info.size > 1_000_000) continue
+          const content = await readFile(filePath, 'utf8')
+          if (content.includes('\u0000')) continue
+          sendIde(IPC.editorFileChanged, { path: filePath, content, live: true })
+        } catch {
+          /* deleted or binary file */
+        }
+      }
+      sendIde(IPC.checkpointsChanged)
+    }
+    return result
   })
 
   ipcMain.handle(IPC.plansCreate, async (_event, request: unknown) => {
@@ -2089,10 +2256,13 @@ function registerIpc(): void {
     }
   })
 
-  ipcMain.handle(IPC.designRead, () => readDesignDoc())
+  const scopeArg = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.trim() ? value.trim() : undefined
 
-  ipcMain.handle(IPC.designSave, async (_event, text: unknown) => {
-    const saved = await saveDesignDoc(String(text ?? ''))
+  ipcMain.handle(IPC.designRead, (_event, root: unknown) => readDesignDoc(scopeArg(root)))
+
+  ipcMain.handle(IPC.designSave, async (_event, text: unknown, root: unknown) => {
+    const saved = await saveDesignDoc(String(text ?? ''), scopeArg(root))
     sendIde(IPC.designChanged, { chars: saved.text.length, at: Date.now() })
     return saved
   })
@@ -2110,25 +2280,32 @@ function registerIpc(): void {
     )
   })
 
-  ipcMain.handle(IPC.designPlan, async (_event, prompt: unknown) => {
+  ipcMain.handle(IPC.designPlan, async (_event, prompt: unknown, root: unknown) => {
+    const scope = scopeArg(root)
     const result = await generateDesignFromPlan(
       String(prompt ?? ''),
       sendDesignDelta,
-      await designSourceTexts()
+      await designSourceTexts(scope)
     )
-    if (result.ok) await backupDesignDoc()
+    if (result.ok) await backupDesignDoc(scope)
     return result
   })
 
-  ipcMain.handle(IPC.designSourcesList, () => listDesignSources())
-
-  ipcMain.handle(IPC.designSourcesAttach, () => attachDesignSources(dialogParent()))
-
-  ipcMain.handle(IPC.designSourcesRemove, (_event, id: unknown) =>
-    removeDesignSource(String(id ?? ''))
+  ipcMain.handle(IPC.designSourcesList, (_event, root: unknown) =>
+    listDesignSources(scopeArg(root))
   )
 
-  ipcMain.handle(IPC.designSourcesClear, () => clearDesignSources())
+  ipcMain.handle(IPC.designSourcesAttach, (_event, root: unknown) =>
+    attachDesignSources(dialogParent(), scopeArg(root))
+  )
+
+  ipcMain.handle(IPC.designSourcesRemove, (_event, id: unknown, root: unknown) =>
+    removeDesignSource(String(id ?? ''), scopeArg(root))
+  )
+
+  ipcMain.handle(IPC.designSourcesClear, (_event, root: unknown) =>
+    clearDesignSources(scopeArg(root))
+  )
 
   ipcMain.handle(IPC.designReviseCancel, () => {
     cancelDesignRevise()
@@ -2168,19 +2345,33 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.mayaGuideCancel, () => cancelMayaGuide())
 
-  const acceptanceMatrix = async () => {
-    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+  const scopedPlansAndRuns = async (root?: string) => {
     const plans = planManager ? await planManager.list() : []
     const runs = runManager ? runManager.list() : []
+    if (!root) return { plans, runs }
+    const key = process.platform === 'win32' ? root.toLowerCase() : root
+    const match = (value: string | null | undefined): boolean =>
+      Boolean(value) &&
+      (process.platform === 'win32' ? String(value).toLowerCase() : String(value)) === key
+    return {
+      plans: plans.filter((plan) => match(plan.root)),
+      runs: runs.filter((run) => match(run.root))
+    }
+  }
+
+  const acceptanceMatrix = async (root?: string) => {
+    const scope = scopeArg(root)
+    const doc = await readDesignDoc(scope).catch(() => ({ path: '', text: '' }))
+    const { plans, runs } = await scopedPlansAndRuns(scope)
     return buildAcceptanceMatrix(doc.text, plans, runs)
   }
 
-  ipcMain.handle(IPC.acceptanceMatrix, () => acceptanceMatrix())
+  ipcMain.handle(IPC.acceptanceMatrix, (_event, root: unknown) => acceptanceMatrix(scopeArg(root)))
 
   ipcMain.handle(IPC.codeGraphBuild, async (_event, root: unknown) => {
-    const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))
-    const plans = planManager ? await planManager.list() : []
-    const runs = runManager ? runManager.list() : []
+    const projectRoot = typeof root === 'string' && root.trim() ? root.trim() : undefined
+    const doc = await readDesignDoc(projectRoot).catch(() => ({ path: '', text: '' }))
+    const { plans, runs } = await scopedPlansAndRuns(projectRoot)
     const matrix = buildAcceptanceMatrix(doc.text, plans, runs)
     return buildCodeGraphView(root, matrix, plans, runs)
   })
@@ -2189,15 +2380,16 @@ function registerIpc(): void {
   ipcMain.handle(IPC.audioLinuxStop, () => {
     linuxAudio.stop()
   })
-  ipcMain.handle(IPC.acceptanceExportPdf, async () => {
-    const matrix = await acceptanceMatrix()
+  ipcMain.handle(IPC.acceptanceExportPdf, async (_event, root: unknown) => {
+    const matrix = await acceptanceMatrix(scopeArg(root))
     return exportAcceptancePdf(matrix, dialogParent())
   })
 
   let evalActive = false
-  ipcMain.handle(IPC.evalInterviewRun, async (_event, maxQuestions: unknown) => {
+  ipcMain.handle(IPC.evalInterviewRun, async (_event, maxQuestions: unknown, root: unknown) => {
     if (!runner) throw new Error('The assistant is not ready yet.')
     if (evalActive) throw new Error('An interview evaluation is already running.')
+    const scope = scopeArg(root)
     const requested = Number(maxQuestions)
     const limit =
       Number.isFinite(requested) && requested > 0 ? Math.min(30, Math.floor(requested)) : undefined
@@ -2223,11 +2415,10 @@ function registerIpc(): void {
                       ? resolveVertexModel()
                       : resolveClaudeCliModel()
     const prep = await readPrepDoc().catch(() => ({ path: '', text: '' }))
-    const design = await readDesignDoc().catch(() => ({ path: '', text: '' }))
-    const plans = planManager ? await planManager.list() : []
-    const runs = runManager ? runManager.list() : []
+    const design = await readDesignDoc(scope).catch(() => ({ path: '', text: '' }))
+    const { plans, runs } = await scopedPlansAndRuns(scope)
     const build = buildBuildSummary(plans, runs)
-    const matrix = await acceptanceMatrix()
+    const matrix = await acceptanceMatrix(scope)
     const acceptance = formatAcceptanceSummary(matrix, 8_000)
     const target = runner
     evalActive = true

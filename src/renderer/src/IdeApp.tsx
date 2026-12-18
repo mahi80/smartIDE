@@ -15,6 +15,8 @@ import type {
 import { ChatPanel } from './ChatPanel'
 import { BrowserPanel } from './BrowserPanel'
 import { ArtifactsDialog } from './ArtifactsPanel'
+import { CheckpointsDialog } from './CheckpointsPanel'
+import { ProjectMemoryDialog } from './ProjectMemoryPanel'
 import { HubDialog } from './HubDialog'
 import { CloneDialog } from './CloneDialog'
 import { CodeGraphDialog } from './CodeGraphDialog'
@@ -26,14 +28,27 @@ import { Maya } from './Maya'
 import { MOD } from './platform'
 import { RunsPanel } from './RunsPanel'
 import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
+import { sameProjectRoot } from './designScope'
+import { useTheme } from './theme'
 
 function cleanError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 
+function resolveActiveRoot(list: ProjectTree[], preferred: string | null | undefined): string | null {
+  if (preferred) {
+    const match = list.find((tree) => sameProjectRoot(tree.root, preferred))
+    if (match) return match.root
+  }
+  return list[0]?.root ?? null
+}
+
 export function IdeApp(): ReactElement {
   const [projects, setProjects] = useState<ProjectTree[]>([])
+  const [activeRoot, setActiveRoot] = useState<string | null>(null)
+  const [chatBusy, setChatBusy] = useState(false)
+  const [theme, setThemeMode] = useTheme()
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set())
   const [load, setLoad] = useState<EditorLoad | null>(null)
@@ -51,6 +66,8 @@ export function IdeApp(): ReactElement {
   const [chatOpen, setChatOpen] = useState(true)
   const [browserOpen, setBrowserOpen] = useState(false)
   const [artifactsOpen, setArtifactsOpen] = useState(false)
+  const [checkpointsOpen, setCheckpointsOpen] = useState(false)
+  const [memoryOpen, setMemoryOpen] = useState(false)
   const [hubOpen, setHubOpen] = useState(false)
   const [runsOpen, setRunsOpen] = useState(false)
   const [runsExpanded, setRunsExpanded] = useState(false)
@@ -77,6 +94,28 @@ export function IdeApp(): ReactElement {
   useEffect(() => {
     return window.smartide.onIdeHighlight((target) => setHighlight({ ...target }))
   }, [])
+
+  useEffect(() => {
+    const onBusy = (event: Event): void => {
+      setChatBusy(Boolean((event as CustomEvent<boolean>).detail))
+    }
+    window.addEventListener('smartide:chat-busy', onBusy)
+    return () => window.removeEventListener('smartide:chat-busy', onBusy)
+  }, [])
+
+  useEffect(() => {
+    if (collabRoleRef.current === 'guest') return
+    try {
+      if (activeRoot) window.localStorage.setItem('smartide.activeProject', activeRoot)
+      else window.localStorage.removeItem('smartide.activeProject')
+    } catch {
+      /* storage unavailable */
+    }
+    if (activeRoot) {
+      // Keep the main process's active design scope aligned for unscoped overlay/Maya reads.
+      void window.smartide.designDoc(activeRoot).catch(() => undefined)
+    }
+  }, [activeRoot])
 
   useEffect(() => {
     let active = true
@@ -271,23 +310,27 @@ export function IdeApp(): ReactElement {
 
   const loadStoredProjects = async (): Promise<void> => {
     let stored: unknown = []
+    let preferred: string | null = null
     try {
       stored = JSON.parse(window.localStorage.getItem('smartide.projects') ?? '[]')
+      preferred = window.localStorage.getItem('smartide.activeProject')
     } catch {
       stored = []
     }
     if (!Array.isArray(stored)) {
       setProjects([])
+      setActiveRoot(null)
       return
     }
     const trees: ProjectTree[] = []
     for (const root of stored) {
       if (typeof root !== 'string' || !root) continue
       const tree = await window.smartide.scanProject(root).catch(() => null)
-      if (!tree || trees.some((entry) => entry.root === tree.root)) continue
+      if (!tree || trees.some((entry) => sameProjectRoot(entry.root, tree.root))) continue
       trees.push(tree)
     }
     setProjects(trees)
+    setActiveRoot(resolveActiveRoot(trees, preferred))
   }
 
   useEffect(() => {
@@ -304,7 +347,10 @@ export function IdeApp(): ReactElement {
         setCollab(state)
         if (state.role === 'guest') {
           const trees = await window.smartide.collab.projects().catch(() => [])
-          if (!cancelled && trees.length) setProjects(trees)
+          if (!cancelled && trees.length) {
+            setProjects(trees)
+            setActiveRoot((current) => resolveActiveRoot(trees, current))
+          }
         }
       })
       .catch(() => undefined)
@@ -312,7 +358,10 @@ export function IdeApp(): ReactElement {
       const previous = collabRoleRef.current
       collabRoleRef.current = update.state.role
       setCollab(update.state)
-      if (update.projects) setProjects(update.projects)
+      if (update.projects) {
+        setProjects(update.projects)
+        setActiveRoot((current) => resolveActiveRoot(update.projects ?? [], current))
+      }
       if (previous === 'guest' && update.state.role === 'none') void loadStoredProjects()
     })
     return () => {
@@ -344,25 +393,46 @@ export function IdeApp(): ReactElement {
     })
   }
 
+  const selectProject = (root: string): void => {
+    if (busy || chatBusy) return
+    const match = projects.find((tree) => sameProjectRoot(tree.root, root))
+    if (!match || sameProjectRoot(match.root, activeRoot)) return
+    setActiveRoot(match.root)
+    setCollapsedProjects((previous) => {
+      const next = new Set(previous)
+      next.delete(match.root)
+      return next
+    })
+    setNotice(`Switched to ${match.name}.`)
+  }
+
   const closeProject = (root: string): void => {
-    const next = projects.filter((tree) => tree.root !== root)
+    if (chatBusy && sameProjectRoot(activeRoot, root)) {
+      setNotice('Wait for the assistant to finish before closing the active project.')
+      return
+    }
+    const next = projects.filter((tree) => !sameProjectRoot(tree.root, root))
     setProjects(next)
     persist(next)
+    if (sameProjectRoot(activeRoot, root)) setActiveRoot(next[0]?.root ?? null)
   }
 
   const addProjectTree = (tree: ProjectTree, note: string): void => {
-    if (projects.some((entry) => entry.root === tree.root)) {
+    const existing = projects.find((entry) => sameProjectRoot(entry.root, tree.root))
+    if (existing) {
       setCollapsedProjects((previous) => {
         const next = new Set(previous)
-        next.delete(tree.root)
+        next.delete(existing.root)
         return next
       })
+      if (!chatBusy) setActiveRoot(existing.root)
       setNotice(`${tree.name} is already open.`)
       return
     }
     const next = [...projects, tree]
     setProjects(next)
     persist(next)
+    if (!chatBusy) setActiveRoot(tree.root)
     setNotice(note)
   }
 
@@ -403,6 +473,10 @@ export function IdeApp(): ReactElement {
   }
 
   const gitRootForEditor = (): string | null => {
+    if (activeRoot) {
+      const active = projects.find((tree) => sameProjectRoot(tree.root, activeRoot))
+      if (active) return active.root
+    }
     const current = editor.path
     if (current) {
       const match = projects.find(
@@ -440,6 +514,14 @@ export function IdeApp(): ReactElement {
       return
     }
     if (busy) return
+    if (!chatBusy && !sameProjectRoot(activeRoot, tree.root)) {
+      setActiveRoot(tree.root)
+      setCollapsedProjects((previous) => {
+        const next = new Set(previous)
+        next.delete(tree.root)
+        return next
+      })
+    }
     setBusy(true)
     try {
       if (/\.pdf$/i.test(entry.path)) {
@@ -502,13 +584,31 @@ export function IdeApp(): ReactElement {
               <span className="ide-project-name">
                 {projects.length === 1 ? projects[0].name : `${projects.length} projects`}
               </span>
+              {projects.length > 1 && (
+                <select
+                  className="ide-project-select"
+                  aria-label="Active project"
+                  value={activeRoot ?? projects[0].root}
+                  onChange={(event) => selectProject(event.target.value)}
+                  disabled={busy || chatBusy}
+                  title={
+                    chatBusy
+                      ? 'Wait for the assistant to finish before switching projects'
+                      : 'Switch the active project for the assistant, design workspace, Git and terminal'
+                  }
+                >
+                  {projects.map((tree) => (
+                    <option key={tree.root} value={tree.root} title={tree.root}>
+                      {tree.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               <span
                 className="ide-path"
-                title={projects.map((tree) => tree.root).join('\n')}
+                title={activeRoot ?? projects[0].root}
               >
-                {projects.length === 1
-                  ? projects[0].root
-                  : projects.map((tree) => tree.name).join(' · ')}
+                {activeRoot ?? projects[0].root}
               </span>
             </>
           ) : (
@@ -516,6 +616,15 @@ export function IdeApp(): ReactElement {
           )}
         </div>
         <div className="ide-actions">
+          <button
+            type="button"
+            className="ide-theme-toggle"
+            onClick={() => setThemeMode(theme === 'dark' ? 'light' : 'dark')}
+            title={theme === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme'}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+          </button>
           {isGuest && meetStatus.joined && (
             <button
               className={meetStatus.muted || !meetStatus.micAvailable ? 'on' : undefined}
@@ -564,6 +673,23 @@ export function IdeApp(): ReactElement {
           >
             Artifacts
           </button>
+          {!isGuest && (
+            <button
+              onClick={() => setCheckpointsOpen(true)}
+              disabled={projects.length === 0}
+              title="Workspace checkpoints — changed files per agent turn and whole-workspace restore"
+            >
+              Checkpoints
+            </button>
+          )}
+          {!isGuest && (
+            <button
+              onClick={() => setMemoryOpen(true)}
+              title="Project memory — remembered decisions, conventions, commands and gotchas"
+            >
+              Memory
+            </button>
+          )}
           <button
             className={hubOpen ? 'on' : undefined}
             onClick={() => setHubOpen(true)}
@@ -671,12 +797,17 @@ export function IdeApp(): ReactElement {
             <div className="ide-tree">
               {projects.map((tree) => {
                 const projectCollapsed = collapsedProjects.has(tree.root)
+                const isActive = sameProjectRoot(tree.root, activeRoot)
                 return (
-                  <div key={tree.root} className="ide-project-group">
+                  <div
+                    key={tree.root}
+                    className={isActive ? 'ide-project-group active' : 'ide-project-group'}
+                  >
                     <div
                       className={`ide-project-row ${projectCollapsed ? 'closed' : ''}`}
                       role="button"
                       tabIndex={0}
+                      aria-current={isActive ? 'true' : undefined}
                       onClick={() => toggleProject(tree.root)}
                       onKeyDown={(event) => {
                         if (event.key === 'Enter' || event.key === ' ') {
@@ -688,6 +819,9 @@ export function IdeApp(): ReactElement {
                     >
                       <span className="ide-twist">{projectCollapsed ? '▸' : '▾'}</span>
                       <span className="ide-project-title">{tree.name}</span>
+                      {isActive && projects.length > 1 && (
+                        <span className="ide-project-active">active</span>
+                      )}
                       <span className="ide-project-count">{tree.entries.length}</span>
                       <button
                         type="button"
@@ -833,6 +967,7 @@ export function IdeApp(): ReactElement {
             open={chatOpen}
             width={chatWidth}
             projects={projects}
+            activeRoot={activeRoot}
             activePath={editor.path}
             activeName={editor.name}
             dirty={editor.dirty}
@@ -845,6 +980,7 @@ export function IdeApp(): ReactElement {
             open={chatOpen}
             width={chatWidth}
             projects={projects}
+            activeRoot={activeRoot}
             activePath={editor.path}
             activeName={editor.name}
             dirty={editor.dirty}
@@ -865,7 +1001,7 @@ export function IdeApp(): ReactElement {
         )}
       </div>
 
-      {!isGuest && <Maya />}
+      {!isGuest && <Maya key={activeRoot ?? 'no-project'} projectRoot={activeRoot} />}
 
       <footer className="ide-foot">
         <span>
@@ -916,6 +1052,19 @@ export function IdeApp(): ReactElement {
               })
               .catch((err: unknown) => setNotice(cleanError(err)))
           }}
+        />
+      )}
+      {checkpointsOpen && !isGuest && (
+        <CheckpointsDialog
+          projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
+          onClose={() => setCheckpointsOpen(false)}
+        />
+      )}
+      {memoryOpen && !isGuest && (
+        <ProjectMemoryDialog
+          root={activeRoot}
+          projectName={projects.find((tree) => tree.root === activeRoot)?.name ?? 'this project'}
+          onClose={() => setMemoryOpen(false)}
         />
       )}
       {graphOpen && (

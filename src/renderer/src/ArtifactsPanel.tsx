@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { ArtifactDetail, ArtifactKind, ProjectTree } from '../../shared/types'
 import { MarkdownLite } from './MarkdownLite'
+import { highlightToHtml } from './highlight'
 import { cleanError } from './errors'
 
 interface ArtifactsDialogProps {
@@ -17,7 +18,8 @@ const KIND_LABEL: Record<ArtifactKind, string> = {
   plan: 'Plan',
   walkthrough: 'Walkthrough',
   markdown: 'Markdown',
-  html: 'HTML'
+  html: 'HTML',
+  image: 'Screenshot'
 }
 
 const KIND_FILTERS: Array<{ id: KindFilter; label: string }> = [
@@ -26,7 +28,8 @@ const KIND_FILTERS: Array<{ id: KindFilter; label: string }> = [
   { id: 'plan', label: 'Plans' },
   { id: 'walkthrough', label: 'Walkthroughs' },
   { id: 'markdown', label: 'Markdown' },
-  { id: 'html', label: 'HTML' }
+  { id: 'html', label: 'HTML' },
+  { id: 'image', label: 'Screenshots' }
 ]
 
 function formatWhen(at: number): string {
@@ -46,6 +49,7 @@ function projectName(projects: ProjectTree[], root: string): string {
 
 function shortSource(artifact: ArtifactDetail): string {
   if (artifact.kind === 'plan') return `Plan ${artifact.source}`
+  if (artifact.kind === 'image') return `Screenshot ${artifact.title}`
   if (artifact.kind === 'design') return artifact.source
   return artifact.source
 }
@@ -134,6 +138,11 @@ export function ArtifactsDialog({
     filtered[0] ??
     null
 
+  const htmlHighlight = useMemo(
+    () => (selected?.kind === 'html' ? highlightToHtml(selected.text, 'html') : ''),
+    [selected]
+  )
+
   const counts = useMemo(() => {
     const map = new Map<KindFilter, number>()
     map.set('all', artifacts.length)
@@ -158,8 +167,8 @@ export function ArtifactsDialog({
           <div className="artifacts-title">
             <h2>Artifacts</h2>
             <span className="hint">
-              Design doc, implementation plans, walkthroughs and HTML/markdown artifacts from{' '}
-              <code>.smartide/artifacts</code>
+              Design doc, implementation plans, walkthroughs, browser screenshots and
+              HTML/markdown artifacts from <code>.smartide/artifacts</code>
             </span>
           </div>
           <button type="button" onClick={onClose}>
@@ -204,7 +213,7 @@ export function ArtifactsDialog({
               {!loading && !error && filtered.length === 0 && (
                 <div className="artifacts-empty">
                   {artifacts.length === 0
-                    ? 'No artifacts yet. Generate a design doc or plan, or drop markdown/HTML files in .smartide/artifacts.'
+                    ? 'No artifacts yet. Generate a design doc or plan, capture a browser screenshot, or drop markdown/HTML files in .smartide/artifacts.'
                     : 'No artifacts match your search.'}
                 </div>
               )}
@@ -218,6 +227,13 @@ export function ArtifactsDialog({
                     onClick={() => setSelectedId(artifact.id)}
                   >
                     <span className="artifacts-item-top">
+                      {artifact.kind === 'image' && artifact.image ? (
+                        <img
+                          className="artifacts-item-thumb"
+                          src={artifact.image}
+                          alt=""
+                        />
+                      ) : null}
                       <span className={`artifacts-badge ${artifact.kind}`}>
                         {KIND_LABEL[artifact.kind]}
                       </span>
@@ -260,7 +276,7 @@ export function ArtifactsDialog({
                       {htmlSource ? 'Preview' : 'Source'}
                     </button>
                   )}
-                  {selected.kind !== 'plan' && selected.source && (
+                  {selected.kind !== 'plan' && selected.kind !== 'image' && selected.source && (
                     <button
                       type="button"
                       onClick={() => {
@@ -273,7 +289,20 @@ export function ArtifactsDialog({
                   )}
                 </div>
                 <div className="artifacts-viewer">
-                  {selected.kind === 'html' && !htmlSource ? (
+                  {selected.kind === 'image' && selected.image ? (
+                    <div className="artifacts-image-view">
+                      <img
+                        className="artifacts-image"
+                        src={selected.image}
+                        alt={selected.title}
+                      />
+                      {selected.text && (
+                        <div className="artifacts-image-caption">
+                          <MarkdownLite text={selected.text} />
+                        </div>
+                      )}
+                    </div>
+                  ) : selected.kind === 'html' && !htmlSource ? (
                     <iframe
                       className="artifacts-html"
                       title={selected.title}
@@ -281,7 +310,9 @@ export function ArtifactsDialog({
                       srcDoc={selected.text}
                     />
                   ) : selected.kind === 'html' ? (
-                    <pre className="artifacts-source">{selected.text}</pre>
+                    <pre className="artifacts-source">
+                      <code dangerouslySetInnerHTML={{ __html: htmlHighlight }} />
+                    </pre>
                   ) : (
                     <div className="artifacts-markdown">
                       <MarkdownLite text={selected.text} />

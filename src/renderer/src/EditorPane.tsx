@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { MutableRefObject, ReactElement } from 'react'
 import { basicSetup } from 'codemirror'
 import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { tags } from '@lezer/highlight'
 import type { Extension } from '@codemirror/state'
 import { Decoration, EditorView, keymap, placeholder } from '@codemirror/view'
 import type { DecorationSet } from '@codemirror/view'
@@ -28,6 +30,7 @@ import { PdfViewer } from './PdfViewer'
 import { MOD } from './platform'
 import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
 import { TerminalPane } from './TerminalPane'
+import { readTheme, subscribeTheme, type ThemeMode } from './theme'
 
 export interface EditorStateInfo {
   name: string
@@ -119,6 +122,7 @@ const smartCompletion = [
 ]
 
 const languageSlot = new Compartment()
+const themeSlot = new Compartment()
 
 const setAiHighlight = StateEffect.define<{ from: number; to: number } | null>()
 
@@ -223,7 +227,7 @@ function placeholderFor(name: string): string {
   return `Edit ${name}. ${MOD}+S saves · ${MOD}+W closes the tab · ${MOD}+Enter runs (Python).`
 }
 
-const theme = EditorView.theme(
+const darkEditorTheme = EditorView.theme(
   {
     '&': { height: '100%', backgroundColor: '#07090d', color: '#d6dbe7' },
     '&.cm-focused': { outline: 'none' },
@@ -243,6 +247,49 @@ const theme = EditorView.theme(
   },
   { dark: true }
 )
+
+const lightEditorTheme = EditorView.theme(
+  {
+    '&': { height: '100%', backgroundColor: '#ffffff', color: '#1f2328' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-scroller': { fontFamily: 'var(--mono)', overflow: 'auto' },
+    '.cm-content': { padding: '8px 0', caretColor: '#0969da' },
+    '.cm-gutters': { backgroundColor: '#f6f8fa', color: '#8c959f', border: 'none' },
+    '.cm-activeLine': { backgroundColor: 'rgba(37, 99, 235, 0.06)' },
+    '.cm-activeLineGutter': { backgroundColor: 'rgba(37, 99, 235, 0.09)', color: '#57606a' },
+    '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
+      backgroundColor: 'rgba(37, 99, 235, 0.2)'
+    },
+    '.cm-ai-highlight': {
+      backgroundColor: 'rgba(255, 196, 0, 0.32)',
+      borderRadius: '2px',
+      boxShadow: 'inset 0 0 0 1px rgba(154, 103, 0, 0.45)'
+    }
+  },
+  { dark: false }
+)
+
+const lightHighlightStyle = HighlightStyle.define([
+  { tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword, tags.definitionKeyword, tags.moduleKeyword, tags.modifier, tags.self, tags.null, tags.atom, tags.bool], color: '#cf222e' },
+  { tag: [tags.string, tags.docString, tags.character, tags.attributeValue, tags.regexp, tags.escape, tags.url], color: '#0a3069' },
+  { tag: [tags.number, tags.integer, tags.float, tags.unit, tags.color], color: '#0550ae' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment], color: '#6e7781', fontStyle: 'italic' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.labelName], color: '#8250df' },
+  { tag: [tags.typeName, tags.className, tags.namespace], color: '#953800' },
+  { tag: [tags.propertyName, tags.variableName, tags.definition(tags.variableName), tags.local(tags.variableName)], color: '#1f2328' },
+  { tag: [tags.tagName], color: '#116329' },
+  { tag: [tags.attributeName, tags.meta, tags.annotation, tags.processingInstruction], color: '#0550ae' },
+  { tag: [tags.operator, tags.punctuation, tags.separator, tags.bracket, tags.paren, tags.brace, tags.squareBracket], color: '#57606a' },
+  { tag: [tags.heading, tags.heading1, tags.heading2, tags.heading3, tags.heading4, tags.heading5, tags.heading6], color: '#0550ae', fontWeight: '600' },
+  { tag: [tags.link], color: '#0969da', textDecoration: 'underline' },
+  { tag: [tags.emphasis], fontStyle: 'italic' },
+  { tag: [tags.strong], fontWeight: '600' },
+  { tag: [tags.invalid], color: '#82071e' }
+])
+
+function editorThemeFor(mode: ThemeMode): Extension {
+  return mode === 'light' ? [lightEditorTheme, syntaxHighlighting(lightHighlightStyle)] : [oneDark, darkEditorTheme]
+}
 
 function cleanError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
@@ -312,6 +359,21 @@ export function EditorPane({
       /* storage unavailable */
     }
   }, [dockOpen])
+
+  useEffect(() => {
+    const off = subscribeTheme((mode) => {
+      const view = viewRef.current
+      if (!view) return
+      const effect = themeSlot.reconfigure(editorThemeFor(mode))
+      for (const [id, state] of statesRef.current) {
+        if (id !== activeIdRef.current) {
+          statesRef.current.set(id, state.update({ effects: effect }).state)
+        }
+      }
+      view.dispatch({ effects: effect })
+    })
+    return off
+  }, [])
 
   const resizeDock = (delta: number): void => {
     const height = paneRef.current?.clientHeight ?? 0
@@ -438,8 +500,7 @@ export function EditorPane({
         languageSlot.of(languageFor(tab.name)),
         aiCompletion(),
         aiHighlightField,
-        oneDark,
-        theme,
+        themeSlot.of(editorThemeFor(readTheme())),
         placeholder(placeholderFor(tab.name)),
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !loadingRef.current) {

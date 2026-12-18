@@ -125,7 +125,7 @@ export class AppVerifier {
     const dir = String(job.dir ?? '').trim()
     if (!dir) return null
     const files = await readDemoFiles(dir).catch(() => [])
-    const design = await readDesignDoc().catch(() => ({ path: '', text: '' }))
+    const design = await readDesignDoc(job.root).catch(() => ({ path: '', text: '' }))
     const recipe = detectDemoRecipe(files, design.text)
     if (!recipe) return null
 

@@ -442,6 +442,7 @@ export interface MayaGapReport {
 
 export interface MayaGapRequest {
   planPrompt: string
+  root?: string | null
 }
 
 export interface MayaGapResult {
@@ -454,12 +455,14 @@ export interface MayaGapResult {
 export interface MayaAskRequest {
   question: string
   context?: string
+  root?: string | null
 }
 
 export interface MayaGuideRequest {
   trigger: string
   conversation: string
   context?: string
+  root?: string | null
 }
 
 export interface MayaAnswerResult {
@@ -481,6 +484,7 @@ export interface ChatAttachment {
 
 export interface ChatContext {
   roots: string[]
+  activeRoot?: string | null
   activePath: string | null
   activeName: string | null
   dirty: boolean
@@ -500,6 +504,7 @@ export interface ConversationMeta {
   title: string
   createdAt: number
   updatedAt: number
+  projectRoot: string | null
   entryCount: number
   preview: string
 }
@@ -509,6 +514,7 @@ export interface ConversationRecord {
   title: string
   createdAt: number
   updatedAt: number
+  projectRoot: string | null
   entries: import('./conversationCore').StoredConversationEntry[]
 }
 
@@ -544,10 +550,11 @@ export interface BrowserHistoryItem {
 
 export interface BrowserRecordingEvent {
   at: number
-  kind: 'navigate' | 'title' | 'download' | 'blocked' | 'tab'
+  kind: 'navigate' | 'title' | 'download' | 'blocked' | 'tab' | 'action' | 'screenshot'
   url?: string
   title?: string
   detail?: string
+  artifact?: string
 }
 
 export interface BrowserRecordingSummary {
@@ -591,7 +598,7 @@ export type BrowserEvent =
   | { type: 'find'; result: BrowserFindResult }
   | { type: 'notice'; message: string }
 
-export type ArtifactKind = 'design' | 'plan' | 'walkthrough' | 'markdown' | 'html'
+export type ArtifactKind = 'design' | 'plan' | 'walkthrough' | 'markdown' | 'html' | 'image'
 
 export interface ArtifactDetail {
   id: string
@@ -602,6 +609,44 @@ export interface ArtifactDetail {
   updatedAt: number
   size: number
   text: string
+  image?: string
+}
+
+export type ProjectMemoryKind = 'decision' | 'convention' | 'command' | 'gotcha'
+
+export interface ProjectMemoryEntry {
+  id: string
+  kind: ProjectMemoryKind
+  text: string
+  createdAt: number
+  source: 'agent' | 'user'
+}
+
+export interface CheckpointChange {
+  root: string
+  path: string
+  status: 'modified' | 'added' | 'deleted'
+}
+
+export interface WorkspaceCheckpoint {
+  id: string
+  label: string
+  prompt: string
+  createdAt: number
+  finalizedAt: number | null
+  complete: boolean
+  roots: string[]
+  fileCount: number
+  changes: CheckpointChange[]
+}
+
+export interface CheckpointRestoreResult {
+  ok: boolean
+  restored: number
+  deleted: number
+  error?: string
+  message?: string
+  paths?: string[]
 }
 
 export interface HighlightTarget {
@@ -1285,14 +1330,14 @@ export interface SmartIdeApi {
     command(command: InterviewerCommand): void
     onCommand(cb: (command: InterviewerCommand) => void): () => void
   }
-  designDoc(): Promise<DesignDoc>
-  designSave(text: string): Promise<DesignDoc>
+  designDoc(root?: string | null): Promise<DesignDoc>
+  designSave(text: string, root?: string | null): Promise<DesignDoc>
   designRevise(request: DesignReviseRequest): Promise<DesignReviseResult>
-  designPlan(prompt: string): Promise<DesignReviseResult>
-  designSources(): Promise<DesignSourceInfo[]>
-  designAttachSources(): Promise<DesignSourcesResult>
-  designRemoveSource(id: string): Promise<DesignSourceInfo[]>
-  designClearSources(): Promise<DesignSourceInfo[]>
+  designPlan(prompt: string, root?: string | null): Promise<DesignReviseResult>
+  designSources(root?: string | null): Promise<DesignSourceInfo[]>
+  designAttachSources(root?: string | null): Promise<DesignSourcesResult>
+  designRemoveSource(id: string, root?: string | null): Promise<DesignSourceInfo[]>
+  designClearSources(root?: string | null): Promise<DesignSourceInfo[]>
   designReviseCancel(): Promise<unknown>
   onDesignReviseDelta(callback: (delta: string) => void): () => void
   onDesignChanged(callback: (event: DesignChangedEvent) => void): () => void
@@ -1447,6 +1492,17 @@ export interface SmartIdeApi {
   }
   artifacts: {
     list(roots: string[]): Promise<ArtifactDetail[]>
+    image(path: string): Promise<string | null>
+  }
+  projectMemory: {
+    list(root: string): Promise<ProjectMemoryEntry[]>
+    add(root: string, input: { kind: ProjectMemoryKind; text: string }): Promise<{ ok: boolean; entry?: ProjectMemoryEntry; error?: string }>
+    remove(root: string, id: string): Promise<boolean>
+  }
+  checkpoints: {
+    list(roots: string[]): Promise<WorkspaceCheckpoint[]>
+    restore(id: string, roots: string[]): Promise<CheckpointRestoreResult>
+    onChanged(cb: () => void): () => void
   }
   browser: {
     snapshot(): Promise<BrowserSnapshot>
@@ -1480,13 +1536,22 @@ export interface SmartIdeApi {
     onEvent(cb: (event: BrowserEvent) => void): () => void
   }
   conversations: {
-    list(): Promise<ConversationMeta[]>
+    list(root?: string | null): Promise<ConversationMeta[]>
     get(id: string): Promise<ConversationRecord | null>
-    save(input: { id?: string | null; title?: string; entries: unknown[] }): Promise<ConversationRecord>
-    fork(id: string | null, entries?: unknown[]): Promise<ConversationRecord | null>
+    save(input: {
+      id?: string | null
+      title?: string
+      entries: unknown[]
+      projectRoot?: string | null
+    }): Promise<ConversationRecord>
+    fork(
+      id: string | null,
+      entries?: unknown[],
+      projectRoot?: string | null
+    ): Promise<ConversationRecord | null>
     delete(id: string): Promise<boolean>
-    active(): Promise<string | null>
-    setActive(id: string | null): Promise<unknown>
+    active(root?: string | null): Promise<string | null>
+    setActive(id: string | null, root?: string | null): Promise<unknown>
   }
   runs: {
     create(request: RunCreateRequest): Promise<RunInfo>
@@ -1505,14 +1570,14 @@ export interface SmartIdeApi {
     onEvent(cb: (event: RunEvent) => void): () => void
   }
   acceptance: {
-    matrix(): Promise<AcceptanceMatrix>
-    exportPdf(): Promise<SavedFile | null>
+    matrix(root?: string | null): Promise<AcceptanceMatrix>
+    exportPdf(root?: string | null): Promise<SavedFile | null>
   }
   codeGraph: {
     build(root: string): Promise<CodeGraph>
   }
   eval: {
-    runInterview(maxQuestions?: number): Promise<EvalReport>
+    runInterview(maxQuestions?: number, root?: string | null): Promise<EvalReport>
     cancelInterview(): Promise<void>
     onInterviewProgress(cb: (progress: EvalProgress) => void): () => void
   }

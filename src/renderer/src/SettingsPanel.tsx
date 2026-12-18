@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatHarnessSummary, type HarnessSummary } from '../../shared/harnessEvalCore'
 import type { ReactElement } from 'react'
 import type {
@@ -18,7 +18,9 @@ import type {
 } from '../../shared/types'
 import { describePermissionPreset } from '../../shared/sandboxCore'
 import { cleanError } from './errors'
+import { highlightToHtml } from './highlight'
 import { IS_MAC, IS_WIN, MOD_ALT } from './platform'
+import { useTheme } from './theme'
 
 interface Props {
   status: SettingsStatus | null
@@ -208,6 +210,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [bedrockSessionDraft, setBedrockSessionDraft] = useState('')
   const [bedrockRegionDraft, setBedrockRegionDraft] = useState('us-east-1')
   const [hooksDraft, setHooksDraft] = useState('[]')
+  const hooksHighlight = useMemo(() => highlightToHtml(hooksDraft, 'json'), [hooksDraft])
   const [hooksMessage, setHooksMessage] = useState<string | null>(null)
   const [hooksBusy, setHooksBusy] = useState(false)
   const [harnessBusy, setHarnessBusy] = useState(false)
@@ -262,6 +265,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [otelDirty, setOtelDirty] = useState(false)
   const [diagBusy, setDiagBusy] = useState(false)
   const [diagMessage, setDiagMessage] = useState<string | null>(null)
+  const [theme, setThemeMode] = useTheme()
   const copiedTimer = useRef<number | null>(null)
 
   useEffect(() => {
@@ -1202,6 +1206,30 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         )}
         {updateMessage && <p className="hint">{updateMessage}</p>}
 
+        <span className="field-label">Theme</span>
+        <div className="segmented" role="group" aria-label="Theme">
+          <button
+            type="button"
+            className={theme === 'dark' ? 'seg on' : 'seg'}
+            aria-pressed={theme === 'dark'}
+            onClick={() => setThemeMode('dark')}
+          >
+            Dark
+          </button>
+          <button
+            type="button"
+            className={theme === 'light' ? 'seg on' : 'seg'}
+            aria-pressed={theme === 'light'}
+            onClick={() => setThemeMode('light')}
+          >
+            Light
+          </button>
+        </div>
+        <p className="hint">
+          Light theme uses pale surfaces with darker syntax colors for the editor, assistant code
+          blocks and terminal. Your choice applies to every SmartIDE window.
+        </p>
+
         <span className="field-label">Overlay window</span>
         <div className="segmented" role="group" aria-label="Overlay mouse mode">
           <button
@@ -1860,13 +1888,26 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         </p>
         <label className="field">
           <span>Hooks JSON</span>
-          <textarea
-            rows={6}
-            value={hooksDraft}
-            onChange={(event) => setHooksDraft(event.target.value)}
-            placeholder='[{"event":"PreToolUse","matcher":"bash*","command":"node check.js"}]'
-            spellCheck={false}
-          />
+          <div className="hooks-editor">
+            <pre className="hooks-highlight" aria-hidden="true">
+              <code dangerouslySetInnerHTML={{ __html: `${hooksHighlight}\n` }} />
+            </pre>
+            <textarea
+              className="hooks-input"
+              rows={6}
+              value={hooksDraft}
+              onChange={(event) => setHooksDraft(event.target.value)}
+              onScroll={(event) => {
+                const view = event.currentTarget.previousElementSibling as HTMLElement | null
+                if (view) {
+                  view.scrollTop = event.currentTarget.scrollTop
+                  view.scrollLeft = event.currentTarget.scrollLeft
+                }
+              }}
+              placeholder='[{"event":"PreToolUse","matcher":"bash*","command":"node check.js"}]'
+              spellCheck={false}
+            />
+          </div>
         </label>
         <div className="model-row">
           <button className="ghost" onClick={() => void saveHooks()} disabled={hooksBusy}>

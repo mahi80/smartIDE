@@ -3,6 +3,7 @@ import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import type { ArtifactDetail, PlanInfo } from '../shared/types'
 
 const MAX_ARTIFACT_BYTES = 512 * 1024
+const MAX_IMAGE_BYTES = 6 * 1024 * 1024
 const MAX_ARTIFACT_FILES = 200
 const MAX_ARTIFACT_DEPTH = 3
 
@@ -12,7 +13,29 @@ function artifactKind(name: string): ArtifactDetail['kind'] | null {
     return /walkthrough/i.test(name) ? 'walkthrough' : 'markdown'
   }
   if (ext === '.html' || ext === '.htm') return 'html'
+  if (ext === '.png') return 'image'
   return null
+}
+
+const IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
+}
+
+export function imageDataUrlForPath(path: string): Promise<string | null> {
+  const ext = extname(path).toLowerCase()
+  const mime = IMAGE_MIME[ext]
+  if (!mime) return Promise.resolve(null)
+  return stat(path)
+    .then(async (info) => {
+      if (!info.isFile() || info.size > MAX_IMAGE_BYTES) return null
+      const data = await readFile(path)
+      return `data:${mime};base64,${data.toString('base64')}`
+    })
+    .catch(() => null)
 }
 
 function titleFromText(text: string, fallback: string): string {
@@ -47,6 +70,33 @@ async function collectFromDir(
     if (!kind) continue
     try {
       const info = await stat(full)
+      if (kind === 'image') {
+        if (info.size > MAX_IMAGE_BYTES) continue
+        const ext = extname(entry.name)
+        const stem = entry.name.slice(0, -ext.length)
+        const meta = await readFile(join(dir, `${stem}.json`), 'utf8')
+          .then((raw) => JSON.parse(raw) as Record<string, unknown>)
+          .catch((): Record<string, unknown> => ({}))
+        const data = await readFile(full)
+        const caption = typeof meta.caption === 'string' ? meta.caption.trim() : ''
+        const title = caption || (typeof meta.title === 'string' && meta.title.trim()) || basename(entry.name)
+        const text = [caption, meta.title, meta.url, basename(entry.name)]
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .join('\n')
+        const mime = IMAGE_MIME[ext.toLowerCase()] ?? 'image/png'
+        out.push({
+          id: `file:${full}`,
+          kind: 'image',
+          title,
+          source: full,
+          project: root,
+          updatedAt: info.mtimeMs,
+          size: info.size,
+          text,
+          image: `data:${mime};base64,${data.toString('base64')}`
+        })
+        continue
+      }
       if (info.size > MAX_ARTIFACT_BYTES) continue
       const text = await readFile(full, 'utf8')
       out.push({
@@ -89,10 +139,11 @@ function planToMarkdown(plan: PlanInfo): string {
 export async function listArtifacts(
   roots: string[],
   plans: PlanInfo[],
-  design: { path: string; text: string }
+  designs: Array<{ root: string; path: string; text: string }>
 ): Promise<ArtifactDetail[]> {
   const out: ArtifactDetail[] = []
-  if (design.text.trim()) {
+  for (const design of designs) {
+    if (!design.text.trim()) continue
     let updatedAt = Date.now()
     try {
       updatedAt = (await stat(design.path)).mtimeMs
@@ -100,11 +151,11 @@ export async function listArtifacts(
       /* design doc path may be virtual in tests */
     }
     out.push({
-      id: 'design',
+      id: design.root ? `design:${design.root}` : 'design',
       kind: 'design',
       title: titleFromText(design.text, 'Design document'),
       source: design.path,
-      project: '',
+      project: design.root,
       updatedAt,
       size: design.text.length,
       text: design.text

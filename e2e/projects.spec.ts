@@ -18,6 +18,13 @@ test.describe('projects and file tree', () => {
       await expect(treeRow(smart, name)).toBeVisible()
     }
     await expect(ide.locator('.ide-path')).toHaveText(root)
+    const header = await ide.locator('.ide-top').evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      titleHeight: el.querySelector('.ide-project-name')?.getBoundingClientRect().height ?? 99
+    }))
+    expect(header.titleHeight).toBeLessThan(22)
+    expect(header.scrollHeight).toBeLessThanOrEqual(header.clientHeight + 1)
     await expect(ide.locator('.ide-foot')).toContainText(`${basename(root)} opened.`)
     await expect(ide.locator('.ide-foot')).toContainText('1 project ·')
   })
@@ -68,6 +75,103 @@ test.describe('projects and file tree', () => {
     await expect(ide.locator('.ide-project-row')).toHaveCount(1)
     await expect(treeRow(smart, 'a.py')).toHaveCount(0)
     await expect(treeRow(smart, 'b.py')).toBeVisible()
+  })
+
+  test('active project switch scopes design and conversations per project', async ({ smart, fake }) => {
+    const first = makeProject({ 'a.py': 'a = 1\n' })
+    const second = makeProject({ 'b.py': 'b = 2\n' })
+    await openProject(smart, first)
+    await expect(smart.ide.locator('.ide-project-select')).toHaveCount(0)
+    await openProject(smart, second)
+
+    const { ide } = smart
+    const picker = ide.getByLabel('Active project')
+    await expect(picker).toHaveValue(second)
+    await expect(ide.locator('.ide-path')).toHaveText(second)
+    await expect(
+      ide.locator('.ide-project-group.active .ide-project-title')
+    ).toHaveText(basename(second))
+    await expect(ide.locator('.ide-project-active')).toHaveCount(1)
+
+    // Design documents and plan prompts are isolated per project.
+    const dock = ide.locator('.ide-chat')
+    await dock.getByRole('tab', { name: 'Design' }).click()
+    await expect(dock.locator('.design-scope')).toContainText(basename(second))
+    const planPrompt = dock.getByLabel('Plan prompt')
+    await planPrompt.fill('Second project plan prompt.')
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    const designEditor = dock.getByLabel('Design document')
+    await designEditor.fill('# Second design\n\n## Requirements\n- FR-2 Second project requirement.\n')
+    await dock.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
+
+    await picker.selectOption(first)
+    await expect(ide.locator('.ide-path')).toHaveText(first)
+    await expect(dock.locator('.design-scope')).toContainText(basename(first))
+    await expect(dock.getByLabel('Plan prompt')).toHaveValue('')
+    await dock.getByLabel('Plan prompt').fill('First project plan prompt.')
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    await expect(dock.getByLabel('Design document')).not.toHaveValue(/Second project requirement/)
+    await dock.getByLabel('Design document').fill('# First design\n\n## Requirements\n- FR-1 First project requirement.\n')
+    await dock.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
+
+    const firstDoc = await ide.evaluate((scope) => window.smartide.designDoc(scope), first)
+    const secondDoc = await ide.evaluate((scope) => window.smartide.designDoc(scope), second)
+    expect(firstDoc.text).toContain('First project requirement.')
+    expect(firstDoc.text).not.toContain('Second project requirement.')
+    expect(secondDoc.text).toContain('Second project requirement.')
+    expect(secondDoc.text).not.toContain('First project requirement.')
+
+    await picker.selectOption(second)
+    await expect(dock.getByLabel('Plan prompt')).toHaveValue('Second project plan prompt.')
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    await expect(dock.getByLabel('Design document')).toHaveValue(/Second project requirement/)
+
+    // Conversations are listed, saved and restored per active project.
+    await picker.selectOption(first)
+    await dock.getByRole('tab', { name: 'Chat' }).click()
+    const composer = dock.locator('.chat-compose textarea')
+    await dock.getByRole('button', { name: 'Chats' }).click()
+    const nav = dock.locator('.chat-nav')
+    await expect(nav.locator('.chat-nav-scope')).toHaveText(`Project: ${basename(first)}`)
+    await expect(nav.locator('.chat-nav-empty')).toContainText('No conversations in this project')
+
+    fake.reply('First project reply.')
+    await composer.fill('First project question')
+    await composer.press('Enter')
+    await expect(dock.locator('.chat-entry.assistant').last()).toContainText('First project reply.')
+    await expect(nav.locator('.chat-nav-open')).toHaveCount(1)
+    await expect(nav.locator('.chat-nav-title')).toContainText('First project question')
+
+    await picker.selectOption(second)
+    await expect(nav.locator('.chat-nav-scope')).toHaveText(`Project: ${basename(second)}`)
+    await expect(nav.locator('.chat-nav-empty')).toContainText('No conversations in this project')
+    await expect(dock.locator('.chat-entry')).toHaveCount(0)
+    await expect(dock.locator('.chat-user-bubble')).toHaveCount(0)
+
+    fake.reply('Second project reply.')
+    await dock.locator('.chat-compose textarea').fill('Second project question')
+    await dock.locator('.chat-compose textarea').press('Enter')
+    await expect(dock.locator('.chat-entry.assistant').last()).toContainText('Second project reply.')
+    await expect(nav.locator('.chat-nav-open')).toHaveCount(1)
+    await expect(nav.locator('.chat-nav-title')).toContainText('Second project question')
+
+    const firstList = await ide.evaluate((scope) => window.smartide.conversations.list(scope), first)
+    const secondList = await ide.evaluate((scope) => window.smartide.conversations.list(scope), second)
+    expect(firstList).toHaveLength(1)
+    expect(secondList).toHaveLength(1)
+    expect(firstList[0].title).toContain('First project question')
+    expect(secondList[0].title).toContain('Second project question')
+
+    await picker.selectOption(first)
+    await expect(nav.locator('.chat-nav-scope')).toHaveText(`Project: ${basename(first)}`)
+    await expect(nav.locator('.chat-nav-title')).toContainText('First project question')
+    await expect(dock.locator('.chat-entry.assistant').last()).toContainText('First project reply.')
+
+    await picker.selectOption(second)
+    await expect(nav.locator('.chat-nav-title')).toContainText('Second project question')
+    await expect(dock.locator('.chat-entry.assistant').last()).toContainText('Second project reply.')
   })
 
   test('clicking a file opens it in a new editor tab', async ({ smart }) => {

@@ -48,6 +48,25 @@ function formatWhen(at: number | null): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 
+function RecordingThumb({ path }: { path: string }): ReactElement | null {
+  const [src, setSrc] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    setSrc(null)
+    window.smartide.artifacts
+      .image(path)
+      .then((url) => {
+        if (alive && url) setSrc(url)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [path])
+  if (!src) return null
+  return <img className="bw-event-thumb" src={src} alt="Browser screenshot artifact" />
+}
+
 export function BrowserPanel({ open, width, onClose }: BrowserPanelProps): ReactElement {
   const [snapshot, setSnapshot] = useState<BrowserSnapshot>(EMPTY_SNAPSHOT)
   const [address, setAddress] = useState('')
@@ -682,9 +701,18 @@ export function BrowserPanel({ open, width, onClose }: BrowserPanelProps): React
                         >
                           {event.title || event.url}
                         </button>
-                      ) : (
-                        <span className="bw-event-url">{event.title || event.detail || '—'}</span>
+                      ) : event.title ? (
+                        <span className="bw-event-url">{event.title}</span>
+                      ) : null}
+                      {event.detail && (
+                        <span className="bw-event-detail" title={event.detail}>
+                          {event.detail}
+                        </span>
                       )}
+                      {!event.url && !event.title && !event.detail && !event.artifact && (
+                        <span className="bw-event-url">—</span>
+                      )}
+                      {event.artifact && <RecordingThumb path={event.artifact} />}
                     </div>
                   ))}
                   {recordingDetail.events.length === 0 && (
@@ -694,7 +722,8 @@ export function BrowserPanel({ open, width, onClose }: BrowserPanelProps): React
               ) : (
                 <>
                   <div className="bw-empty-note">
-                    Recordings capture navigation, title changes, downloads, blocked URLs and tab events.
+                    Recordings capture navigation, title changes, downloads, blocked URLs, tab events,
+                    agent actions and screenshots.
                   </div>
                   {recordings.length === 0 && <div className="bw-empty-note">No recordings yet.</div>}
                   {recordings.map((rec) => (

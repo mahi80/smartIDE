@@ -1,7 +1,15 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { basename, extname, join } from 'node:path'
-import { app, session, shell, WebContentsView, type BrowserWindow, type Session } from 'electron'
+import { basename, extname, join, relative, resolve, sep } from 'node:path'
+import {
+  app,
+  session,
+  shell,
+  WebContentsView,
+  type BrowserWindow,
+  type NativeImage,
+  type Session
+} from 'electron'
 import { IPC } from '../shared/ipc'
 import {
   checkNavigation,
@@ -37,7 +45,108 @@ interface TabEntry {
   view: WebContentsView
   historyStack: string[]
   historyIndex: number
+  console: ConsoleEntry[]
+  network: NetworkEntry[]
 }
+
+interface ConsoleEntry {
+  at: number
+  level: string
+  message: string
+  source?: string
+  line?: number
+}
+
+interface NetworkEntry {
+  id: number
+  method: string
+  url: string
+  resourceType: string
+  status?: number
+  error?: string
+  startedAt: number
+  durationMs?: number
+}
+
+const MAX_CONSOLE_ENTRIES = 300
+const MAX_NETWORK_ENTRIES = 300
+
+function normalizeConsoleLevel(level: unknown): string {
+  if (typeof level === 'number') {
+    return ['debug', 'info', 'warning', 'error'][level] ?? 'log'
+  }
+  const text = String(level ?? '').toLowerCase()
+  if (text === 'warn') return 'warning'
+  if (text === 'verbose' || text === 'log') return 'debug'
+  if (text === 'info' || text === 'warning' || text === 'error') return text
+  return text || 'log'
+}
+
+const PAGE_HELPERS = `
+  const norm = (value) => String(value == null ? '' : value).replace(/\\s+/g, ' ').trim();
+  const lower = (value) => norm(value).toLowerCase();
+  const visible = (el) => {
+    if (!el || !(el instanceof Element)) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const labelOf = (el) => norm([
+    el.getAttribute ? el.getAttribute('aria-label') : '',
+    el.getAttribute ? el.getAttribute('title') : '',
+    el.getAttribute ? el.getAttribute('placeholder') : '',
+    el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value : '',
+    el.innerText,
+    el.textContent
+  ].filter(Boolean).join(' ')).slice(0, 160);
+  const describe = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const id = el.id ? '#' + el.id : '';
+    const label = labelOf(el);
+    return tag + id + (label ? ' "' + label.slice(0, 80) + '"' : '');
+  };
+  const find = (selector, text) => {
+    if (selector) {
+      let el = null;
+      try { el = document.querySelector(selector); } catch (err) { throw new Error('Invalid CSS selector: ' + selector); }
+      if (!el) throw new Error('No element matches selector ' + selector + '.');
+      return el;
+    }
+    const needle = lower(text);
+    if (!needle) throw new Error('Provide a selector or visible text for the element.');
+    const interactiveSelector = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="checkbox"],[role="menuitem"],[onclick],[contenteditable="true"],label';
+    let matches = Array.from(document.querySelectorAll(interactiveSelector)).filter((el) => visible(el) && lower(labelOf(el)).includes(needle));
+    if (!matches.length) {
+      matches = Array.from(document.querySelectorAll('body *')).filter((el) => visible(el) && lower(labelOf(el)).includes(needle));
+    }
+    if (!matches.length) throw new Error('No visible element matches text "' + text + '".');
+    matches.sort((a, b) => {
+      const ar = a.getBoundingClientRect();
+      const br = b.getBoundingClientRect();
+      return ar.width * ar.height - br.width * br.height;
+    });
+    const target = matches[0];
+    const clickable = target.closest('a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="checkbox"],[role="menuitem"],[onclick],label');
+    return clickable && visible(clickable) ? clickable : target;
+  };
+  const setValue = (el, value) => {
+    el.focus();
+    if (el.tagName === 'INPUT') {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      if (setter && setter.set) setter.set.call(el, value); else el.value = value;
+    } else if (el.tagName === 'TEXTAREA') {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+      if (setter && setter.set) setter.set.call(el, value); else el.value = value;
+    } else if (el.isContentEditable) {
+      el.textContent = value;
+    } else {
+      throw new Error('Element ' + describe(el) + ' is not an editable input, textarea or contenteditable.');
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+`
 
 interface StoredRecording extends BrowserRecordingDetail {}
 
@@ -150,6 +259,47 @@ export class BrowserController {
           state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted'
         this.emitState()
       })
+    })
+    const tabFor = (webContentsId: number | undefined): TabEntry | null => {
+      if (typeof webContentsId !== 'number') return null
+      for (const tab of this.tabs.values()) {
+        if (tab.view.webContents.id === webContentsId) return tab
+      }
+      return null
+    }
+    const requestFilter = { urls: ['http://*/*', 'https://*/*'] }
+    browserSession.webRequest.onBeforeRequest(requestFilter, (details, callback) => {
+      const tab = tabFor(details.webContentsId)
+      if (tab) {
+        const entry: NetworkEntry = {
+          id: details.id,
+          method: details.method || 'GET',
+          url: details.url,
+          resourceType: details.resourceType || 'other',
+          startedAt: Date.now()
+        }
+        tab.network.push(entry)
+        if (tab.network.length > MAX_NETWORK_ENTRIES) tab.network.shift()
+      }
+      callback({})
+    })
+    browserSession.webRequest.onCompleted(requestFilter, (details) => {
+      const tab = tabFor(details.webContentsId)
+      if (!tab) return
+      const entry = tab.network.find((item) => item.id === details.id)
+      if (entry) {
+        entry.status = details.statusCode
+        entry.durationMs = Math.max(0, Date.now() - entry.startedAt)
+      }
+    })
+    browserSession.webRequest.onErrorOccurred(requestFilter, (details) => {
+      const tab = tabFor(details.webContentsId)
+      if (!tab) return
+      const entry = tab.network.find((item) => item.id === details.id)
+      if (entry) {
+        entry.error = details.error || 'request failed'
+        entry.durationMs = Math.max(0, Date.now() - entry.startedAt)
+      }
     })
     this.browserSession = browserSession
     return browserSession
@@ -270,6 +420,41 @@ export class BrowserController {
       if (!isAllowed(url)) event.preventDefault()
     })
 
+    wc.on('did-start-navigation' as any, ((_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
+      if (isMainFrame === true && !isInPlace) {
+        tab.network = []
+        tab.console = []
+      }
+    }) as (...args: any[]) => void)
+    ;(wc as unknown as { on: (event: string, listener: (...args: any[]) => void) => void }).on(
+      'console-message',
+      (...args: any[]) => {
+        const second = args[1]
+        let rawLevel: unknown = second
+        let message = ''
+        let source = ''
+        let line = 0
+        if (second && typeof second === 'object') {
+          rawLevel = second.level
+          message = String(second.message ?? '')
+          source = String(second.sourceId ?? second.source ?? '')
+          line = Number(second.lineNumber ?? second.line ?? 0)
+        } else {
+          message = String(args[2] ?? '')
+          line = Number(args[3] ?? 0)
+          source = String(args[4] ?? '')
+        }
+        if (!message) return
+        tab.console.push({
+          at: Date.now(),
+          level: normalizeConsoleLevel(rawLevel),
+          message: message.slice(0, 2_000),
+          source: source || undefined,
+          line: Number.isFinite(line) ? line : undefined
+        })
+        if (tab.console.length > MAX_CONSOLE_ENTRIES) tab.console.shift()
+      }
+    )
     wc.on('did-start-loading', () => {
       tab.state.loading = true
       tab.state.error = undefined
@@ -416,7 +601,9 @@ export class BrowserController {
       state: this.blankTabState(id),
       view,
       historyStack: [],
-      historyIndex: -1
+      historyIndex: -1,
+      console: [],
+      network: []
     }
     this.wireTab(tab)
     this.tabs.set(id, tab)
@@ -538,6 +725,444 @@ export class BrowserController {
     const wc = tab.view.webContents
     const page = await this.readPageForChat(wc)
     return `Page ${wc.getURL() || tab.state.url} (${page.title || 'untitled'})\n\n${page.text}`
+  }
+
+  private activeTabOrThrow(): TabEntry {
+    const tab = this.activeTab()
+    if (!tab) throw new Error('No page is open in the browser panel. Use browser_open first.')
+    return tab
+  }
+
+  private async runPageScript<T>(
+    wc: Electron.WebContents,
+    arg: unknown,
+    body: string
+  ): Promise<T> {
+    const script = `(() => {${PAGE_HELPERS}
+      const arg = ${JSON.stringify(arg)};
+      ${body}
+    })()`
+    try {
+      return (await wc.executeJavaScript(script, true)) as T
+    } catch (error) {
+      const raw = error instanceof Error ? error.message : String(error)
+      throw new Error(raw.replace(/^Error invoking remote method '[^']+':\s*/, '').replace(/^Error:\s*/, ''))
+    }
+  }
+
+  private async settleAfterAction(tab: TabEntry): Promise<void> {
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 180))
+    await this.waitForChatLoad(tab)
+    const current = this.activeTab()
+    if (current && current !== tab) await this.waitForChatLoad(current)
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 100))
+  }
+
+  private async actionSummary(tab: TabEntry, prefix: string, limit = 3200): Promise<string> {
+    const current = this.activeTab() ?? tab
+    const wc = current.view.webContents
+    const page = await this.readPageForChat(wc)
+    const text =
+      page.text.length > limit ? `${page.text.slice(0, limit)}…` : page.text
+    return `${prefix}\n\nPage ${wc.getURL() || current.state.url} (${page.title || 'untitled'})\n${text}`
+  }
+
+  private normalizeModifiers(raw: unknown): Array<'control' | 'shift' | 'alt' | 'meta'> {
+    const allowed = ['control', 'shift', 'alt', 'meta'] as const
+    const input = Array.isArray(raw)
+      ? raw
+      : typeof raw === 'string'
+        ? raw.split(/[\s,+]+/)
+        : []
+    const out: Array<'control' | 'shift' | 'alt' | 'meta'> = []
+    for (const item of input) {
+      const key = String(item).toLowerCase().trim()
+      const mapped =
+        key === 'ctrl' || key === 'control'
+          ? 'control'
+          : key === 'cmd' || key === 'command' || key === 'meta'
+            ? 'meta'
+            : key === 'alt' || key === 'option'
+              ? 'alt'
+              : key === 'shift'
+                ? 'shift'
+                : null
+      if (mapped && (allowed as readonly string[]).includes(mapped) && !out.includes(mapped)) {
+        out.push(mapped)
+      }
+    }
+    return out
+  }
+
+  private sendKey(
+    wc: Electron.WebContents,
+    rawKey: string,
+    modifiers: Array<'control' | 'shift' | 'alt' | 'meta'>
+  ): void {
+    const keyMap: Record<string, string> = {
+      enter: 'Enter',
+      return: 'Enter',
+      tab: 'Tab',
+      esc: 'Escape',
+      escape: 'Escape',
+      space: 'Space',
+      backspace: 'Backspace',
+      delete: 'Delete',
+      up: 'Up',
+      arrowup: 'Up',
+      down: 'Down',
+      arrowdown: 'Down',
+      left: 'Left',
+      arrowleft: 'Left',
+      right: 'Right',
+      arrowright: 'Right',
+      home: 'Home',
+      end: 'End',
+      pageup: 'PageUp',
+      pagedown: 'PageDown'
+    }
+    const lowerKey = rawKey.toLowerCase()
+    const keyCode = rawKey.length === 1 ? rawKey : keyMap[lowerKey] ?? rawKey
+    wc.focus()
+    wc.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+    if (keyCode.length === 1) {
+      wc.sendInputEvent({ type: 'char', keyCode, modifiers })
+    }
+    wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
+  }
+
+  async chatClick(input: { selector?: unknown; text?: unknown }): Promise<string> {
+    const tab = this.activeTabOrThrow()
+    const wc = tab.view.webContents
+    const preUrl = wc.getURL() || tab.state.url
+    const preTitle = wc.getTitle() || tab.state.title
+    const downloadsBefore = this.downloads.length
+    const result = await this.runPageScript<{ label: string; href?: string }>(
+      wc,
+      { selector: typeof input.selector === 'string' ? input.selector.trim() : '', text: typeof input.text === 'string' ? input.text.trim() : '' },
+      `const el = find(arg.selector, arg.text);
+       el.scrollIntoView({ block: 'center', inline: 'center' });
+       const label = describe(el);
+       const href = el.href || (el.getAttribute ? el.getAttribute('href') || '' : '');
+       if (el.focus) { try { el.focus(); } catch (err) {} }
+       el.click();
+       return { label, href };`
+    )
+    this.record({
+      kind: 'action',
+      url: preUrl,
+      title: preTitle || undefined,
+      detail: `click ${result.label}${result.href ? ` -> ${String(result.href).slice(0, 160)}` : ''}`
+    })
+    await this.settleAfterAction(tab)
+    const newDownloads = this.downloads.slice(0, Math.max(0, this.downloads.length - downloadsBefore))
+    const downloadNote = newDownloads.length
+      ? `\nDownload${newDownloads.length === 1 ? '' : 's'}: ${newDownloads
+          .map((item) => `${item.filename} (${item.state})`)
+          .join(', ')}`
+      : ''
+    return this.actionSummary(
+      tab,
+      `Clicked ${result.label}${result.href ? ` (${String(result.href).slice(0, 200)})` : ''}${downloadNote}`
+    )
+  }
+
+  async chatType(input: {
+    selector?: unknown
+    text?: unknown
+    submit?: unknown
+  }): Promise<string> {
+    const tab = this.activeTabOrThrow()
+    const wc = tab.view.webContents
+    const selector = typeof input.selector === 'string' ? input.selector.trim() : ''
+    if (!selector) throw new Error('browser_type requires a CSS selector for the input element.')
+    const text = typeof input.text === 'string' ? input.text : String(input.text ?? '')
+    const result = await this.runPageScript<{ label: string }>(
+      wc,
+      { selector, text },
+      `const el = find(arg.selector, '');
+       setValue(el, arg.text);
+       return { label: describe(el) };`
+    )
+    const preUrl = wc.getURL() || tab.state.url
+    this.record({
+      kind: 'action',
+      url: preUrl,
+      title: wc.getTitle() || tab.state.title || undefined,
+      detail: `type ${text.length} char(s) into ${result.label}`
+    })
+    if (input.submit === true) this.sendKey(wc, 'Enter', [])
+    await this.settleAfterAction(tab)
+    return this.actionSummary(tab, `Typed ${text.length} character(s) into ${result.label}${input.submit === true ? ' and pressed Enter' : ''}`)
+  }
+
+  async chatPress(input: { key?: unknown; modifiers?: unknown }): Promise<string> {
+    const tab = this.activeTabOrThrow()
+    const wc = tab.view.webContents
+    const key = typeof input.key === 'string' ? input.key.trim() : ''
+    if (!key) throw new Error('A key is required for browser_press.')
+    const modifiers = this.normalizeModifiers(input.modifiers)
+    this.sendKey(wc, key, modifiers)
+    const combo = `${modifiers.join('+')}${modifiers.length ? '+' : ''}${key}`
+    this.record({
+      kind: 'action',
+      url: wc.getURL() || tab.state.url,
+      title: wc.getTitle() || tab.state.title || undefined,
+      detail: `press ${combo}`
+    })
+    await this.settleAfterAction(tab)
+    return this.actionSummary(tab, `Pressed ${combo}`)
+  }
+
+  async chatScroll(input: {
+    direction?: unknown
+    amount?: unknown
+    selector?: unknown
+  }): Promise<string> {
+    const tab = this.activeTabOrThrow()
+    const wc = tab.view.webContents
+    const direction = typeof input.direction === 'string' ? input.direction.toLowerCase() : ''
+    const selector = typeof input.selector === 'string' ? input.selector.trim() : ''
+    const amountRaw = Number(input.amount)
+    const amount = Number.isFinite(amountRaw) ? Math.max(0, Math.min(5000, Math.round(amountRaw))) : 600
+    const result = await this.runPageScript<{
+      mode: string
+      scrollX: number
+      scrollY: number
+      scrollHeight: number
+      innerHeight: number
+      label?: string
+    }>(
+      wc,
+      { direction, amount, selector },
+      `if (arg.selector) {
+         const el = find(arg.selector, '');
+         el.scrollIntoView({ block: 'center', inline: 'nearest' });
+         const r = el.getBoundingClientRect();
+         return { mode: 'element', label: describe(el), scrollX: window.scrollX, scrollY: window.scrollY, scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight, top: r.top };
+       }
+       const dir = arg.direction || 'down';
+       const amt = arg.amount || 600;
+       if (dir === 'top') window.scrollTo(0, 0);
+       else if (dir === 'bottom') window.scrollTo(0, document.documentElement.scrollHeight);
+       else if (dir === 'up') window.scrollBy(0, -amt);
+       else if (dir === 'left') window.scrollBy(-amt, 0);
+       else if (dir === 'right') window.scrollBy(amt, 0);
+       else window.scrollBy(0, amt);
+       return { mode: dir, scrollX: window.scrollX, scrollY: window.scrollY, scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight };`
+    )
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 180))
+    const detail =
+      result.mode === 'element'
+        ? `scroll into view ${result.label ?? result.mode}`
+        : `scroll ${result.mode} ${amount}px`
+    this.record({
+      kind: 'action',
+      url: wc.getURL() || tab.state.url,
+      title: wc.getTitle() || tab.state.title || undefined,
+      detail
+    })
+    const atBottom = result.scrollY + result.innerHeight >= result.scrollHeight - 4
+    return this.actionSummary(
+      tab,
+      `Scrolled ${result.mode === 'element' ? `${result.label ?? 'element'} into view` : `${result.mode} ${amount}px`} (scrollY=${Math.round(result.scrollY)}, page height=${Math.round(result.scrollHeight)}, ${atBottom ? 'at bottom' : 'not at bottom'})`,
+      1600
+    )
+  }
+
+  async chatSelect(input: {
+    selector?: unknown
+    text?: unknown
+    value?: unknown
+  }): Promise<string> {
+    const tab = this.activeTabOrThrow()
+    const wc = tab.view.webContents
+    const selector = typeof input.selector === 'string' ? input.selector.trim() : ''
+    const text = typeof input.text === 'string' ? input.text.trim() : ''
+    const hasValue = input.value !== undefined && input.value !== null
+    const value = hasValue ? String(input.value) : ''
+    const result = await this.runPageScript<{ label: string; value: string; option: string }>(
+      wc,
+      { selector, text, hasValue, value },
+      `const el = find(arg.selector, arg.text);
+       if (el.tagName !== 'SELECT') throw new Error('Element ' + describe(el) + ' is not a <select> dropdown.');
+       const options = Array.from(el.options);
+       const wanted = arg.hasValue ? arg.value : arg.text;
+       const needle = lower(wanted);
+       const option = options.find((opt) => opt.value === wanted)
+         || options.find((opt) => lower(opt.value) === needle)
+         || options.find((opt) => lower(opt.textContent || '').includes(needle));
+       if (!option) throw new Error('No option matches "' + wanted + '". Available: ' + options.map((opt) => opt.textContent || opt.value).join(', ').slice(0, 300));
+       const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+       if (setter && setter.set) setter.set.call(el, option.value); else el.value = option.value;
+       el.dispatchEvent(new Event('input', { bubbles: true }));
+       el.dispatchEvent(new Event('change', { bubbles: true }));
+       return { label: describe(el), value: option.value, option: norm(option.textContent || option.value) };`
+    )
+    this.record({
+      kind: 'action',
+      url: wc.getURL() || tab.state.url,
+      title: wc.getTitle() || tab.state.title || undefined,
+      detail: `select ${result.option} in ${result.label}`
+    })
+    await this.settleAfterAction(tab)
+    return this.actionSummary(tab, `Selected "${result.option}" (value=${result.value}) in ${result.label}`)
+  }
+
+  chatDownloads(input?: { limit?: unknown }): string {
+    const rawLimit = Number(input?.limit)
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, Math.round(rawLimit))) : 10
+    const items = this.downloads.slice(0, limit)
+    if (!items.length) return 'No downloads have been started in the browser panel.'
+    const lines = items.map((item) => {
+      const size = item.totalBytes > 0 ? `${item.receivedBytes}/${item.totalBytes}` : `${item.receivedBytes}`
+      return `- ${item.filename} [${item.state}] ${size} bytes · ${item.url} · saved to ${item.savePath}`
+    })
+    return `Recent browser downloads (${items.length}):\n${lines.join('\n')}`
+  }
+
+  chatConsole(input?: { limit?: unknown; level?: unknown }): string {
+    const tab = this.activeTabOrThrow()
+    const rawLimit = Number(input?.limit)
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.round(rawLimit))) : 50
+    const levelFilter = typeof input?.level === 'string' ? input.level.toLowerCase().trim() : ''
+    const wanted = levelFilter === 'warn' ? 'warning' : levelFilter
+    const filtered = tab.console.filter((entry) => !wanted || wanted === 'all' || entry.level === wanted)
+    const items = filtered.slice(-limit)
+    if (!items.length) {
+      return `No console messages captured for ${tab.view.webContents.getURL() || tab.state.url}${wanted && wanted !== 'all' ? ` at level ${wanted}` : ''}.`
+    }
+    const lines = items.map((entry) => {
+      const where = entry.source ? ` (${entry.source.slice(0, 120)}${entry.line ? `:${entry.line}` : ''})` : ''
+      return `[${entry.level}] ${entry.message}${where}`
+    })
+    return `Console for ${tab.view.webContents.getURL() || tab.state.url} (${items.length} of ${filtered.length}):\n${lines.join('\n')}`
+  }
+
+  chatNetwork(input?: { limit?: unknown; filter?: unknown }): string {
+    const tab = this.activeTabOrThrow()
+    const rawLimit = Number(input?.limit)
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.round(rawLimit))) : 50
+    const filter = typeof input?.filter === 'string' ? input.filter.trim().toLowerCase() : ''
+    const filtered = tab.network.filter((entry) => {
+      if (!filter) return true
+      return (
+        entry.url.toLowerCase().includes(filter) ||
+        entry.method.toLowerCase().includes(filter) ||
+        entry.resourceType.toLowerCase().includes(filter) ||
+        String(entry.status ?? '').includes(filter)
+      )
+    })
+    const items = filtered.slice(-limit)
+    if (!items.length) {
+      return `No network requests captured for ${tab.view.webContents.getURL() || tab.state.url}${filter ? ` matching "${filter}"` : ''}.`
+    }
+    const lines = items.map((entry) => {
+      const status = entry.error ? `ERR(${entry.error})` : entry.status ?? 'pending'
+      const duration = entry.durationMs !== undefined ? ` (${entry.durationMs}ms)` : ''
+      return `${entry.method} ${status} ${entry.resourceType} ${entry.url.slice(0, 320)}${duration}`
+    })
+    return `Network for ${tab.view.webContents.getURL() || tab.state.url} (${items.length} of ${filtered.length}):\n${lines.join('\n')}`
+  }
+
+  private async capturePageSafe(
+    wc: Electron.WebContents,
+    timeoutMs: number
+  ): Promise<NativeImage | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        wc.capturePage().catch(() => null),
+        new Promise<null>((resolveDelay) => {
+          timer = setTimeout(() => resolveDelay(null), timeoutMs)
+        })
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private async captureTab(tab: TabEntry): Promise<NativeImage> {
+    const wc = tab.view.webContents
+    const win = this.window()
+    let temporarilyAttached = false
+    try {
+      let image = await this.capturePageSafe(wc, 1500)
+      if (image && !image.isEmpty() && image.toPNG().length > 0) return image
+      if (win && this.attachedView !== tab.view) {
+        const content = win.getContentBounds()
+        const width = Math.max(320, Math.min(1280, content.width || 1024))
+        const height = Math.max(240, Math.min(800, content.height || 720))
+        win.contentView.addChildView(tab.view)
+        tab.view.setBounds({ x: 0, y: 0, width, height })
+        temporarilyAttached = true
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 350))
+        image = await this.capturePageSafe(wc, 4000)
+        if (image && !image.isEmpty() && image.toPNG().length > 0) return image
+      }
+      throw new Error('The page produced an empty screenshot.')
+    } finally {
+      if (temporarilyAttached && win) {
+        try {
+          win.contentView.removeChildView(tab.view)
+        } catch {
+          /* already detached */
+        }
+        if (this.attachedView === tab.view) this.attachedView = null
+        this.attachActive()
+      }
+    }
+  }
+
+  async chatScreenshot(
+    root: string,
+    options?: { name?: unknown; caption?: unknown }
+  ): Promise<string> {
+    await this.ensureLoaded()
+    const tab = this.activeTabOrThrow()
+    if (typeof root !== 'string' || !root.trim()) {
+      throw new Error('Open a project folder before saving browser screenshots.')
+    }
+    const base = resolve(root)
+    const dir = resolve(base, '.smartide', 'artifacts', 'screenshots')
+    if (!dir.startsWith(base + sep)) throw new Error('Screenshot folder is outside the project.')
+    const wc = tab.view.webContents
+    const image = await this.captureTab(tab)
+    const png = image.toPNG()
+    if (!png.length) throw new Error('The page screenshot was empty.')
+    const rawName = typeof options?.name === 'string' ? options.name.trim() : ''
+    const caption = typeof options?.caption === 'string' ? options.caption.trim().slice(0, 200) : ''
+    const slug =
+      rawName
+        .replace(/\.[a-z0-9]+$/i, '')
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60) || 'screenshot'
+    const stamp = Date.now().toString(36)
+    const stem = `${stamp}-${slug}`
+    const file = join(dir, `${stem}.png`)
+    const size = image.getSize()
+    const meta = {
+      caption,
+      title: wc.getTitle() || tab.state.title,
+      url: wc.getURL() || tab.state.url,
+      width: size.width,
+      height: size.height,
+      capturedAt: Date.now()
+    }
+    await mkdir(dir, { recursive: true })
+    await writeFile(file, png)
+    await writeFile(join(dir, `${stem}.json`), JSON.stringify(meta, null, 2), 'utf8')
+    this.record({
+      kind: 'screenshot',
+      url: meta.url,
+      title: meta.title || undefined,
+      detail: caption || `${stem}.png`,
+      artifact: file
+    })
+    this.emitState()
+    const rel = relative(base, file).replace(/\\/g, '/')
+    return `Saved screenshot ${rel} (${size.width}x${size.height}, ${png.length} bytes) for ${meta.url} (${meta.title || 'untitled'})${caption ? `\nCaption: ${caption}` : ''}`
   }
 
   private async waitForChatLoad(tab: TabEntry): Promise<void> {

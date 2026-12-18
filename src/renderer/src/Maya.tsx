@@ -7,6 +7,7 @@ import type {
 import { createPortal } from 'react-dom'
 import type { MayaGap, PlanInfo, RunInfo } from '../../shared/types'
 import { MayaGirl, MOOD_PALETTE } from './MayaAvatar'
+import { readPlanPrompt, writePlanPrompt } from './designScope'
 import {
   appendPlanRequirement,
   buildMayaContext,
@@ -25,7 +26,6 @@ import {
 
 const AVATAR_SIZE = 64
 const POS_KEY = 'smartide.maya.pos.v1'
-const PLAN_PROMPT_KEY = 'smartide.design.planPrompt.v1'
 const MAX_GAP_PROPOSALS_PER_ITEM = 2
 
 interface Pos {
@@ -97,14 +97,6 @@ function readPos(): Pos {
   return defaultPos()
 }
 
-function readPlanPrompt(): string {
-  try {
-    return window.localStorage.getItem(PLAN_PROMPT_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-
 function cleanError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -128,7 +120,7 @@ function SignalList({ signals }: { signals: MayaSignal[] }): ReactElement {
   )
 }
 
-export function Maya(): ReactElement {
+export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElement {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<Pos>(readPos)
   const [viewport, setViewport] = useState(() => ({
@@ -142,7 +134,9 @@ export function Maya(): ReactElement {
   const [runs, setRuns] = useState<RunInfo[]>([])
   const [plans, setPlans] = useState<PlanInfo[]>([])
   const [designChars, setDesignChars] = useState(0)
-  const [planPromptChars, setPlanPromptChars] = useState(() => readPlanPrompt().length)
+  const [planPromptChars, setPlanPromptChars] = useState(() =>
+    projectRoot ? readPlanPrompt(projectRoot).length : 0
+  )
   const [designStreaming, setDesignStreaming] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [items, setItems] = useState<MayaItem[]>([])
@@ -179,11 +173,15 @@ export function Maya(): ReactElement {
   }, [])
 
   const refreshDesign = useCallback((): void => {
+    if (!projectRoot) {
+      setDesignChars(0)
+      return
+    }
     void window.smartide
-      .designDoc()
+      .designDoc(projectRoot)
       .then((doc) => setDesignChars(doc.text.length))
       .catch(() => undefined)
-  }, [])
+  }, [projectRoot])
 
   const runSnapshot = useMemo<MayaRunSnapshot[]>(
     () =>
@@ -337,7 +335,8 @@ export function Maya(): ReactElement {
   }, [])
 
   useEffect(() => {
-    const refresh = (): void => setPlanPromptChars(readPlanPrompt().length)
+    const refresh = (): void =>
+      setPlanPromptChars(projectRoot ? readPlanPrompt(projectRoot).length : 0)
     window.addEventListener('smartide:plan-prompt-changed', refresh)
     window.addEventListener('smartide:plan-prompt', refresh)
     window.addEventListener('storage', refresh)
@@ -346,7 +345,7 @@ export function Maya(): ReactElement {
       window.removeEventListener('smartide:plan-prompt', refresh)
       window.removeEventListener('storage', refresh)
     }
-  }, [])
+  }, [projectRoot])
 
   useEffect(() => {
     const applyRun = (run: RunInfo): void => {
@@ -399,7 +398,7 @@ export function Maya(): ReactElement {
   useEffect(() => {
     if (!open) return
     refreshDesign()
-    setPlanPromptChars(readPlanPrompt().length)
+    setPlanPromptChars(projectRoot ? readPlanPrompt(projectRoot).length : 0)
     void window.smartide.runs
       .list()
       .then(setRuns)
@@ -408,7 +407,7 @@ export function Maya(): ReactElement {
       .list()
       .then(setPlans)
       .catch(() => undefined)
-  }, [open, refreshDesign])
+  }, [open, refreshDesign, projectRoot])
 
   useEffect(() => {
     const log = logRef.current
@@ -478,7 +477,10 @@ export function Maya(): ReactElement {
       streaming: true
     })
     try {
-      const result = await window.smartide.maya.checkGaps({ planPrompt: readPlanPrompt() })
+      const result = await window.smartide.maya.checkGaps({
+        planPrompt: projectRoot ? readPlanPrompt(projectRoot) : '',
+        root: projectRoot
+      })
       if (result.ok && result.report) {
         const report = result.report
         setItems((previous) =>
@@ -536,7 +538,8 @@ export function Maya(): ReactElement {
     try {
       const result = await window.smartide.maya.ask({
         question,
-        context: buildMayaContext(statusRef.current)
+        context: buildMayaContext(statusRef.current),
+        root: projectRoot
       })
       if (result.ok && result.text) {
         setItems((previous) =>
@@ -663,13 +666,13 @@ export function Maya(): ReactElement {
         setRuns(await window.smartide.runs.list().catch(() => runtimeRef.current.runs))
       } else if (action.type === 'fix-design') {
         const gap = action.gap
-        const doc = await window.smartide.designDoc()
+        const doc = await window.smartide.designDoc(projectRoot ?? undefined)
         const revise = await window.smartide.designRevise({
           instruction: gapFixInstruction(gap),
           doc: doc.text
         })
         if (revise.ok && revise.doc) {
-          const saved = await window.smartide.designSave(revise.doc)
+          const saved = await window.smartide.designSave(revise.doc, projectRoot ?? undefined)
           setDesignChars(saved.text.length)
           resultText = `Saved into the design document: ${revise.summary || gap.title}`
         } else if (revise.canceled) {
@@ -679,13 +682,12 @@ export function Maya(): ReactElement {
         }
       } else if (action.type === 'append-plan') {
         const gap = action.gap
-        const appended = appendPlanRequirement(readPlanPrompt(), planRequirementLine(gap))
+        const appended = appendPlanRequirement(
+          projectRoot ? readPlanPrompt(projectRoot) : '',
+          planRequirementLine(gap)
+        )
         if (!appended.ok) throw new Error(appended.error)
-        try {
-          window.localStorage.setItem(PLAN_PROMPT_KEY, appended.text)
-        } catch {
-          /* storage unavailable */
-        }
+        writePlanPrompt(appended.text, projectRoot)
         window.dispatchEvent(new Event('smartide:plan-prompt'))
         setPlanPromptChars(appended.text.length)
         resultText = 'Added to the plan prompt in Design > Plan.'

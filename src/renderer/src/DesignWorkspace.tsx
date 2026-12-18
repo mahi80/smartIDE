@@ -10,6 +10,7 @@ import type {
   EvalReport
 } from '../../shared/types'
 import { EvalPanel } from './EvalPanel'
+import { readPlanPrompt, writePlanPrompt } from './designScope'
 
 interface DesignChatItem {
   id: number
@@ -30,16 +31,6 @@ const ACCEPTANCE_STATUS_LABEL: Record<AcceptanceStatus, string> = {
 }
 
 let nextId = 1
-
-const PLAN_PROMPT_KEY = 'smartide.design.planPrompt.v1'
-
-function readStoredPlanPrompt(): string {
-  try {
-    return window.localStorage.getItem(PLAN_PROMPT_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
 
 function AcceptanceScreenshots({
   evidence
@@ -92,10 +83,12 @@ function timeLabel(): string {
 
 export function DesignWorkspace({
   variant = 'sheet',
-  onClose
+  onClose,
+  projectRoot
 }: {
   variant?: 'sheet' | 'embedded'
   onClose?: () => void
+  projectRoot: string | null
 }): ReactElement {
   const [designDoc, setDesignDoc] = useState<DesignDoc | null>(null)
   const [designDraft, setDesignDraft] = useState('')
@@ -116,7 +109,7 @@ export function DesignWorkspace({
   const [evalProgress, setEvalProgress] = useState<EvalProgress | null>(null)
   const [evalError, setEvalError] = useState<string | null>(null)
   const [evalNotice, setEvalNotice] = useState<string | null>(null)
-  const [planPrompt, setPlanPrompt] = useState(readStoredPlanPrompt)
+  const [planPrompt, setPlanPrompt] = useState(() => readPlanPrompt(projectRoot))
   const [sources, setSources] = useState<DesignSourceInfo[]>([])
   const [sourcesBusy, setSourcesBusy] = useState(false)
   const [sourcesNotice, setSourcesNotice] = useState<string | null>(null)
@@ -133,9 +126,15 @@ export function DesignWorkspace({
   designBusyRef.current = designBusy
 
   useEffect(() => {
+    if (!projectRoot) {
+      setDesignDoc(null)
+      setDesignDraft('')
+      return
+    }
     let cancelled = false
+    setDesignError(null)
     void window.smartide
-      .designDoc()
+      .designDoc(projectRoot)
       .then((doc) => {
         if (cancelled) return
         setDesignDoc(doc)
@@ -147,12 +146,16 @@ export function DesignWorkspace({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [projectRoot])
 
   useEffect(() => {
+    if (!projectRoot) {
+      setSources([])
+      return
+    }
     let cancelled = false
     void window.smartide
-      .designSources()
+      .designSources(projectRoot)
       .then((list) => {
         if (!cancelled) setSources(list)
       })
@@ -162,7 +165,7 @@ export function DesignWorkspace({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [projectRoot])
 
   useEffect(() => {
     const log = designChatRef.current
@@ -170,25 +173,22 @@ export function DesignWorkspace({
   }, [designChat, designProgress])
 
   useEffect(() => {
-    try {
-      if (planPrompt) window.localStorage.setItem(PLAN_PROMPT_KEY, planPrompt)
-      else window.localStorage.removeItem(PLAN_PROMPT_KEY)
-    } catch {
-      /* storage unavailable */
-    }
+    if (!projectRoot) return
+    writePlanPrompt(planPrompt, projectRoot)
     window.dispatchEvent(new Event('smartide:plan-prompt-changed'))
-  }, [planPrompt])
+  }, [planPrompt, projectRoot])
 
   useEffect(() => {
-    const adopt = (): void => setPlanPrompt(readStoredPlanPrompt())
+    const adopt = (): void => setPlanPrompt(projectRoot ? readPlanPrompt(projectRoot) : '')
     window.addEventListener('smartide:plan-prompt', adopt)
     return () => window.removeEventListener('smartide:plan-prompt', adopt)
-  }, [])
+  }, [projectRoot])
 
   useEffect(() => {
+    if (!projectRoot) return
     return window.smartide.onDesignChanged(() => {
       void window.smartide
-        .designDoc()
+        .designDoc(projectRoot)
         .then((doc) => {
           if (designBusyRef.current) return
           if (designDraftRef.current !== (designDocRef.current?.text ?? '')) return
@@ -199,7 +199,7 @@ export function DesignWorkspace({
         })
         .catch(() => undefined)
     })
-  }, [])
+  }, [projectRoot])
 
   useEffect(() => {
     const offDelta = window.smartide.onDesignReviseDelta((delta: string) => {
@@ -220,10 +220,11 @@ export function DesignWorkspace({
   }, [])
 
   const loadMatrix = async (): Promise<void> => {
+    if (!projectRoot) return
     setMatrixLoading(true)
     setMatrixError(null)
     try {
-      setMatrix(await window.smartide.acceptance.matrix())
+      setMatrix(await window.smartide.acceptance.matrix(projectRoot))
     } catch (error) {
       setMatrixError(cleanError(error))
     } finally {
@@ -237,13 +238,13 @@ export function DesignWorkspace({
   }
 
   const runEval = async (): Promise<void> => {
-    if (evalRunning) return
+    if (evalRunning || !projectRoot) return
     setEvalRunning(true)
     setEvalError(null)
     setEvalNotice(null)
     setEvalProgress(null)
     try {
-      const report = await window.smartide.eval.runInterview()
+      const report = await window.smartide.eval.runInterview(undefined, projectRoot)
       setEvalReport(report)
       if (report.reportPath) setEvalNotice(`Report saved to ${report.reportPath}`)
     } catch (error) {
@@ -259,12 +260,12 @@ export function DesignWorkspace({
   }
 
   const exportMatrixPdf = async (): Promise<void> => {
-    if (matrixExporting || !matrix) return
+    if (matrixExporting || !matrix || !projectRoot) return
     setMatrixExporting(true)
     setMatrixError(null)
     setMatrixNotice(null)
     try {
-      const saved = await window.smartide.acceptance.exportPdf()
+      const saved = await window.smartide.acceptance.exportPdf(projectRoot)
       if (saved) setMatrixNotice(`Saved ${saved.name}`)
     } catch (error) {
       setMatrixError(cleanError(error))
@@ -274,11 +275,11 @@ export function DesignWorkspace({
   }
 
   const saveDesign = async (): Promise<void> => {
-    if (designSaving || designDoc === null || designBusy) return
+    if (designSaving || designDoc === null || designBusy || !projectRoot) return
     setDesignSaving(true)
     setDesignStatus(null)
     try {
-      const saved = await window.smartide.designSave(designDraft)
+      const saved = await window.smartide.designSave(designDraft, projectRoot)
       setDesignDoc(saved)
       setDesignDraft(saved.text)
       setDesignStatus(`Saved ${timeLabel()}`)
@@ -297,7 +298,7 @@ export function DesignWorkspace({
 
   const reviseDesign = async (): Promise<void> => {
     const instruction = designAsk.trim()
-    if (!instruction || designBusy || designDoc === null) return
+    if (!instruction || designBusy || designDoc === null || !projectRoot) return
     setDesignAsk('')
     setDesignBusy(true)
     designDeltaRef.current = 0
@@ -322,7 +323,7 @@ export function DesignWorkspace({
         const summary = result.summary ?? 'Updated the design document.'
         setDesignDraft(result.doc)
         try {
-          const saved = await window.smartide.designSave(result.doc)
+          const saved = await window.smartide.designSave(result.doc, projectRoot)
           setDesignDoc(saved)
           setDesignDraft(saved.text)
           setDesignStatus(`Saved ${timeLabel()}`)
@@ -348,11 +349,11 @@ export function DesignWorkspace({
   }
 
   const attachSources = async (): Promise<void> => {
-    if (sourcesBusy || designBusy) return
+    if (sourcesBusy || designBusy || !projectRoot) return
     setSourcesBusy(true)
     setSourcesNotice(null)
     try {
-      const result = await window.smartide.designAttachSources()
+      const result = await window.smartide.designAttachSources(projectRoot)
       setSources(result.sources)
       if (result.errors.length) setSourcesNotice(result.errors.join(' '))
     } catch (error) {
@@ -363,11 +364,11 @@ export function DesignWorkspace({
   }
 
   const removeSource = async (id: string): Promise<void> => {
-    if (sourcesBusy || designBusy) return
+    if (sourcesBusy || designBusy || !projectRoot) return
     setSourcesBusy(true)
     setSourcesNotice(null)
     try {
-      setSources(await window.smartide.designRemoveSource(id))
+      setSources(await window.smartide.designRemoveSource(id, projectRoot))
     } catch (error) {
       setSourcesNotice(cleanError(error))
     } finally {
@@ -376,11 +377,11 @@ export function DesignWorkspace({
   }
 
   const clearSources = async (): Promise<void> => {
-    if (sourcesBusy || designBusy) return
+    if (sourcesBusy || designBusy || !projectRoot) return
     setSourcesBusy(true)
     setSourcesNotice(null)
     try {
-      setSources(await window.smartide.designClearSources())
+      setSources(await window.smartide.designClearSources(projectRoot))
     } catch (error) {
       setSourcesNotice(cleanError(error))
     } finally {
@@ -390,7 +391,7 @@ export function DesignWorkspace({
 
   const generateDesign = async (): Promise<void> => {
     const prompt = planPrompt.trim()
-    if ((!prompt && sources.length === 0) || designBusy || designDoc === null) return
+    if ((!prompt && sources.length === 0) || designBusy || designDoc === null || !projectRoot) return
     setDesignBusy(true)
     setDesignStatus(null)
     designDeltaRef.current = 0
@@ -417,13 +418,13 @@ export function DesignWorkspace({
       )
     }
     try {
-      const result = await window.smartide.designPlan(prompt)
+      const result = await window.smartide.designPlan(prompt, projectRoot)
       if (result.ok && result.doc) {
         const summary = result.summary ?? 'Generated the design document from the plan.'
         setDesignDraft(result.doc)
         setDesignTab('design')
         try {
-          const saved = await window.smartide.designSave(result.doc)
+          const saved = await window.smartide.designSave(result.doc, projectRoot)
           setDesignDoc(saved)
           setDesignDraft(saved.text)
           setDesignStatus(`Saved ${timeLabel()}`)
@@ -466,6 +467,11 @@ export function DesignWorkspace({
     <div className={`design-workspace ${variant === 'sheet' ? 'in-sheet' : 'embedded'}`}>
       <div className={variant === 'sheet' ? 'sheet-head' : 'design-embedded-head'}>
         {variant === 'sheet' && <h2>Design document</h2>}
+        {projectRoot && (
+          <span className="design-scope" title={projectRoot}>
+            Project: {projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? projectRoot}
+          </span>
+        )}
         <div className="design-actions">
           {(designDirty || designStatus) && (
             <span className={`design-state ${designDirty ? 'dirty' : ''}`}>
@@ -539,7 +545,9 @@ export function DesignWorkspace({
           Eval
         </button>
       </div>
-      {designTab === 'plan' ? (
+      {!projectRoot ? (
+        <p className="hint design-scope-empty">Open a project folder to use the design workspace for that project.</p>
+      ) : designTab === 'plan' ? (
         <div className="design-plan">
           <label className="field">
             <span>Describe your project in 3–4 lines</span>

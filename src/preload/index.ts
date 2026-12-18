@@ -73,6 +73,10 @@ import type {
   PlanStepOptionsRequest,
   PlanStoreStatus,
   PlanValidation,
+  ProjectMemoryEntry,
+  ProjectMemoryKind,
+  WorkspaceCheckpoint,
+  CheckpointRestoreResult,
   PluginCatalogResult,
   ProjectTree,
   Provider,
@@ -144,24 +148,41 @@ contextBridge.exposeInMainWorld('smartide', {
     onCommand: (callback: (command: InterviewerCommand) => void) =>
       subscribe(IPC.interviewerCommand, callback)
   },
-  designDoc: () => ipcRenderer.invoke(IPC.designRead) as Promise<DesignDoc>,
-  designSave: (text: string) => ipcRenderer.invoke(IPC.designSave, text) as Promise<DesignDoc>,
+  designDoc: (root?: string | null) =>
+    ipcRenderer.invoke(IPC.designRead, root ?? null) as Promise<DesignDoc>,
+  designSave: (text: string, root?: string | null) =>
+    ipcRenderer.invoke(IPC.designSave, text, root ?? null) as Promise<DesignDoc>,
   artifacts: {
     list: (roots: string[]) =>
-      ipcRenderer.invoke(IPC.artifactsList, roots) as Promise<ArtifactDetail[]>
+      ipcRenderer.invoke(IPC.artifactsList, roots) as Promise<ArtifactDetail[]>,
+    image: (path: string) => ipcRenderer.invoke(IPC.artifactsImage, path) as Promise<string | null>
+  },
+  projectMemory: {
+    list: (root: string) =>
+      ipcRenderer.invoke(IPC.memoryList, root) as Promise<ProjectMemoryEntry[]>,
+    add: (root: string, input: { kind: ProjectMemoryKind; text: string }) =>
+      ipcRenderer.invoke(IPC.memoryAdd, root, input) as Promise<{ ok: boolean; entry?: ProjectMemoryEntry; error?: string }>,
+    remove: (root: string, id: string) => ipcRenderer.invoke(IPC.memoryRemove, root, id) as Promise<boolean>
+  },
+  checkpoints: {
+    list: (roots: string[]) =>
+      ipcRenderer.invoke(IPC.checkpointsList, roots) as Promise<WorkspaceCheckpoint[]>,
+    restore: (id: string, roots: string[]) =>
+      ipcRenderer.invoke(IPC.checkpointsRestore, id, roots) as Promise<CheckpointRestoreResult>,
+    onChanged: (callback: () => void) => subscribe(IPC.checkpointsChanged, callback)
   },
   designRevise: (request: DesignReviseRequest) =>
     ipcRenderer.invoke(IPC.designRevise, request) as Promise<DesignReviseResult>,
-  designPlan: (prompt: string) =>
-    ipcRenderer.invoke(IPC.designPlan, prompt) as Promise<DesignReviseResult>,
-  designSources: () =>
-    ipcRenderer.invoke(IPC.designSourcesList) as Promise<DesignSourceInfo[]>,
-  designAttachSources: () =>
-    ipcRenderer.invoke(IPC.designSourcesAttach) as Promise<DesignSourcesResult>,
-  designRemoveSource: (id: string) =>
-    ipcRenderer.invoke(IPC.designSourcesRemove, id) as Promise<DesignSourceInfo[]>,
-  designClearSources: () =>
-    ipcRenderer.invoke(IPC.designSourcesClear) as Promise<DesignSourceInfo[]>,
+  designPlan: (prompt: string, root?: string | null) =>
+    ipcRenderer.invoke(IPC.designPlan, prompt, root ?? null) as Promise<DesignReviseResult>,
+  designSources: (root?: string | null) =>
+    ipcRenderer.invoke(IPC.designSourcesList, root ?? null) as Promise<DesignSourceInfo[]>,
+  designAttachSources: (root?: string | null) =>
+    ipcRenderer.invoke(IPC.designSourcesAttach, root ?? null) as Promise<DesignSourcesResult>,
+  designRemoveSource: (id: string, root?: string | null) =>
+    ipcRenderer.invoke(IPC.designSourcesRemove, id, root ?? null) as Promise<DesignSourceInfo[]>,
+  designClearSources: (root?: string | null) =>
+    ipcRenderer.invoke(IPC.designSourcesClear, root ?? null) as Promise<DesignSourceInfo[]>,
   designReviseCancel: () => ipcRenderer.invoke(IPC.designReviseCancel),
   onDesignReviseDelta: (callback: (delta: string) => void) =>
     subscribe(IPC.designReviseDelta, callback),
@@ -406,14 +427,20 @@ contextBridge.exposeInMainWorld('smartide', {
     onEvent: (callback: (event: BrowserEvent) => void) => subscribe(IPC.browserEvent, callback)
   },
   conversations: {
-    list: () => ipcRenderer.invoke(IPC.convList),
+    list: (root?: string | null) => ipcRenderer.invoke(IPC.convList, root ?? null),
     get: (id: string) => ipcRenderer.invoke(IPC.convGet, id),
-    save: (input: { id?: string | null; title?: string; entries: unknown[] }) =>
-      ipcRenderer.invoke(IPC.convSave, input),
-    fork: (id: string | null, entries?: unknown[]) => ipcRenderer.invoke(IPC.convFork, id, entries),
+    save: (input: {
+      id?: string | null
+      title?: string
+      entries: unknown[]
+      projectRoot?: string | null
+    }) => ipcRenderer.invoke(IPC.convSave, input),
+    fork: (id: string | null, entries?: unknown[], projectRoot?: string | null) =>
+      ipcRenderer.invoke(IPC.convFork, id, entries, projectRoot ?? null),
     delete: (id: string) => ipcRenderer.invoke(IPC.convDelete, id),
-    active: () => ipcRenderer.invoke(IPC.convActive),
-    setActive: (id: string | null) => ipcRenderer.invoke(IPC.convSetActive, id)
+    active: (root?: string | null) => ipcRenderer.invoke(IPC.convActive, root ?? null),
+    setActive: (id: string | null, root?: string | null) =>
+      ipcRenderer.invoke(IPC.convSetActive, id, root ?? null)
   },
   runs: {
     create: (request: RunCreateRequest) =>
@@ -436,15 +463,21 @@ contextBridge.exposeInMainWorld('smartide', {
     onEvent: (callback: (event: RunEvent) => void) => subscribe(IPC.runsEvent, callback)
   },
   acceptance: {
-    matrix: () => ipcRenderer.invoke(IPC.acceptanceMatrix) as Promise<AcceptanceMatrix>,
-    exportPdf: () => ipcRenderer.invoke(IPC.acceptanceExportPdf) as Promise<SavedFile | null>
+    matrix: (root?: string | null) =>
+      ipcRenderer.invoke(IPC.acceptanceMatrix, root ?? null) as Promise<AcceptanceMatrix>,
+    exportPdf: (root?: string | null) =>
+      ipcRenderer.invoke(IPC.acceptanceExportPdf, root ?? null) as Promise<SavedFile | null>
   },
   codeGraph: {
     build: (root: string) => ipcRenderer.invoke(IPC.codeGraphBuild, root) as Promise<CodeGraph>
   },
   eval: {
-    runInterview: (maxQuestions?: number) =>
-      ipcRenderer.invoke(IPC.evalInterviewRun, maxQuestions) as Promise<EvalReport>,
+    runInterview: (maxQuestions?: number, root?: string | null) =>
+      ipcRenderer.invoke(
+        IPC.evalInterviewRun,
+        maxQuestions,
+        root ?? null
+      ) as Promise<EvalReport>,
     cancelInterview: () => ipcRenderer.invoke(IPC.evalInterviewCancel) as Promise<void>,
     onInterviewProgress: (callback: (progress: EvalProgress) => void) =>
       subscribe(IPC.evalInterviewProgress, callback)

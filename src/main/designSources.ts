@@ -18,34 +18,51 @@ import {
 } from '../shared/designSources'
 import { ocrWithOcriaNano } from './documentOcr'
 import { extractPdfText, extractWordText } from './documentText'
+import { designScope, rememberDesignRoot } from './prep'
 
 const MAX_TEXT_SOURCE_BYTES = 10 * 1024 * 1024
 const MIN_PDF_TEXT_CHARS = 40
 
-let loaded = false
-let sources: DesignSource[] = []
-
-function storePath(): string {
-  return join(app.getPath('userData'), 'design-sources.json')
+interface SourceStore {
+  loaded: boolean
+  sources: DesignSource[]
 }
 
-async function loadSources(): Promise<DesignSource[]> {
-  if (!loaded) {
-    loaded = true
+const stores = new Map<string, SourceStore>()
+
+function storePath(dir: string): string {
+  return join(dir, 'design-sources.json')
+}
+
+function storeFor(dir: string): SourceStore {
+  let store = stores.get(dir)
+  if (!store) {
+    store = { loaded: false, sources: [] }
+    stores.set(dir, store)
+  }
+  return store
+}
+
+async function loadSources(root?: string | null): Promise<{ dir: string; store: SourceStore }> {
+  const scope = await designScope(root)
+  if (scope.scoped) rememberDesignRoot(scope.root)
+  const store = storeFor(scope.dir)
+  if (!store.loaded) {
+    store.loaded = true
     try {
-      const raw = await readFile(storePath(), 'utf8')
-      sources = normalizeDesignSources(JSON.parse(raw))
+      const raw = await readFile(storePath(scope.dir), 'utf8')
+      store.sources = normalizeDesignSources(JSON.parse(raw))
     } catch {
-      sources = []
+      store.sources = []
     }
   }
-  return sources
+  return { dir: scope.dir, store }
 }
 
-async function saveSources(): Promise<void> {
+async function saveSources(dir: string, list: DesignSource[]): Promise<void> {
   try {
-    await mkdir(app.getPath('userData'), { recursive: true })
-    await writeFile(storePath(), JSON.stringify(sources), 'utf8')
+    await mkdir(dir, { recursive: true })
+    await writeFile(storePath(dir), JSON.stringify(list), 'utf8')
   } catch {
     // Keep the in-memory list usable even if the store cannot be written.
   }
@@ -126,19 +143,22 @@ async function extractSourceText(
   )
 }
 
-export async function listDesignSources(): Promise<DesignSourceInfo[]> {
-  return toDesignSourceInfos(await loadSources())
+export async function listDesignSources(root?: string | null): Promise<DesignSourceInfo[]> {
+  const { store } = await loadSources(root)
+  return toDesignSourceInfos(store.sources)
 }
 
-export async function designSourceTexts(): Promise<DesignSource[]> {
-  const list = await loadSources()
-  return list.map((source) => ({ ...source }))
+export async function designSourceTexts(root?: string | null): Promise<DesignSource[]> {
+  const { store } = await loadSources(root)
+  return store.sources.map((source) => ({ ...source }))
 }
 
 export async function attachDesignSources(
-  parent: BrowserWindow | null
+  parent: BrowserWindow | null,
+  root?: string | null
 ): Promise<DesignSourcesResult> {
-  let list = await loadSources()
+  const { dir, store } = await loadSources(root)
+  let list = store.sources
   const options = {
     title: 'Upload BRD, emails, notes or transcripts',
     properties: ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'>,
@@ -201,30 +221,33 @@ export async function attachDesignSources(
         continue
       }
       list = next
-      sources = next
+      store.sources = next
       changed = true
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       errors.push(`${name}: ${reason}`)
     }
   }
-  if (changed) await saveSources()
+  if (changed) await saveSources(dir, list)
   return { sources: toDesignSourceInfos(list), errors }
 }
 
-export async function removeDesignSource(id: string): Promise<DesignSourceInfo[]> {
-  const list = await loadSources()
-  const next = list.filter((source) => source.id !== id)
-  if (next.length !== list.length) {
-    sources = next
-    await saveSources()
+export async function removeDesignSource(
+  id: string,
+  root?: string | null
+): Promise<DesignSourceInfo[]> {
+  const { dir, store } = await loadSources(root)
+  const next = store.sources.filter((source) => source.id !== id)
+  if (next.length !== store.sources.length) {
+    store.sources = next
+    await saveSources(dir, next)
   }
   return toDesignSourceInfos(next)
 }
 
-export async function clearDesignSources(): Promise<DesignSourceInfo[]> {
-  await loadSources()
-  sources = []
-  await saveSources()
+export async function clearDesignSources(root?: string | null): Promise<DesignSourceInfo[]> {
+  const { dir, store } = await loadSources(root)
+  store.sources = []
+  await saveSources(dir, [])
   return []
 }

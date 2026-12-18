@@ -828,7 +828,8 @@ test.describe('voice mode', () => {
 
 test.describe('Design tab in the assistant', () => {
   test('opens beside Chat, saves the design document, shows Acceptance and generates from Plan', async ({ smart, fake }) => {
-    await openProject(smart, makeProject({ 'a.py': '' }))
+    const root = makeProject({ 'a.py': '' })
+    await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
     const viewTabs = dock.getByRole('tablist', { name: 'Assistant view' })
     await expect(viewTabs.getByRole('tab')).toHaveText(['Design', 'Chat'])
@@ -850,7 +851,7 @@ test.describe('Design tab in the assistant', () => {
     await expect(dock.locator('.design-state')).toHaveText('Unsaved changes')
     await dock.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
-    const saved = await smart.ide.evaluate(() => window.smartide.designDoc())
+    const saved = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
     expect(saved.text).toContain('FR-1 Users can create tasks.')
 
     await dock.locator('.design-tabs').getByRole('button', { name: 'Acceptance', exact: true }).click()
@@ -875,7 +876,8 @@ test.describe('Design tab in the assistant', () => {
   })
 
   test('uploads BRD, email and notes files into the Plan tab and generates from them', async ({ smart, fake }) => {
-    await openProject(smart, makeProject({ 'a.py': '' }))
+    const root = makeProject({ 'a.py': '' })
+    await openProject(smart, root)
     const notesFile = join(smart.home, 'BRD-credit-card.md')
     writeFileSync(
       notesFile,
@@ -916,7 +918,7 @@ test.describe('Design tab in the assistant', () => {
     await dock.getByRole('button', { name: 'Remove underwriting-email.eml' }).click()
     await expect(dock.locator('.design-source')).toHaveCount(1)
     await expect(dock.locator('.design-source-list')).not.toContainText('underwriting-email.eml')
-    const remaining = await smart.ide.evaluate(() => window.smartide.designSources())
+    const remaining = await smart.ide.evaluate((scope) => window.smartide.designSources(scope), root)
     expect(remaining.map((source: { name: string }) => source.name)).toEqual(['BRD-credit-card.md'])
 
     await dock.getByRole('button', { name: 'Clear' }).click()
@@ -927,7 +929,8 @@ test.describe('Design tab in the assistant', () => {
 
 test.describe('Maya avatar', () => {
   test('checks plan and design for gaps and applies approved fixes', async ({ smart, fake }) => {
-    await openProject(smart, makeProject({ 'a.py': '' }))
+    const root = makeProject({ 'a.py': '' })
+    await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
     await dock.getByRole('tab', { name: 'Design' }).click()
     const planPrompt = dock.getByLabel('Plan prompt')
@@ -936,7 +939,14 @@ test.describe('Maya avatar', () => {
       'Credit card underwriting app. FR-1 apply, FR-2 KYC. NFR-8 audit logs kept 180 days.'
     )
     await expect
-      .poll(() => smart.ide.evaluate(() => window.localStorage.getItem('smartide.design.planPrompt.v1')))
+      .poll(() =>
+        smart.ide.evaluate(() => {
+          const key = Object.keys(window.localStorage).find(
+            (name) => name.startsWith('smartide.design.planPrompt.v1:') && name.length > 'smartide.design.planPrompt.v1:'.length
+          )
+          return key ? window.localStorage.getItem(key) : null
+        })
+      )
       .toContain('Credit card underwriting app')
 
     const avatar = smart.ide.getByRole('button', { name: 'Maya assistant' })
@@ -986,9 +996,12 @@ test.describe('Maya avatar', () => {
     await planProposal.getByRole('button', { name: 'Approve', exact: true }).click()
     await expect(planProposal).toContainText('Added to the plan prompt in Design > Plan.')
     await expect(planPrompt).toHaveValue(/NFR-8 audit log retention missing: Keep audit logs for 180 days\./)
-    const storedPlan = await smart.ide.evaluate(() =>
-      window.localStorage.getItem('smartide.design.planPrompt.v1')
-    )
+    const storedPlan = await smart.ide.evaluate(() => {
+      const key = Object.keys(window.localStorage).find(
+        (name) => name.startsWith('smartide.design.planPrompt.v1:') && name.length > 'smartide.design.planPrompt.v1:'.length
+      )
+      return key ? window.localStorage.getItem(key) : null
+    })
     expect(storedPlan).toContain('NFR-8 audit log retention missing: Keep audit logs for 180 days.')
 
     fake.reply(
@@ -999,7 +1012,7 @@ test.describe('Maya avatar', () => {
     await expect(fixProposal).toContainText('Fix "NFR-9 fraud review SLA missing" in the design document?')
     await fixProposal.getByRole('button', { name: 'Approve', exact: true }).click()
     await expect(fixProposal).toContainText('Saved into the design document', { timeout: 30_000 })
-    const savedDoc = await smart.ide.evaluate(() => window.smartide.designDoc())
+    const savedDoc = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
     expect(savedDoc.text).toContain('NFR-9 Fraud review finishes within 300 ms.')
 
     await panel.getByRole('button', { name: 'Close Maya' }).click()

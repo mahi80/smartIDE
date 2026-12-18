@@ -19,7 +19,7 @@ function CodeBlock({
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<PythonResult | null>(null)
   const canRun = ['python', 'py', 'python3', ''].includes(lang.toLowerCase())
-  const html = useMemo(() => highlightToHtml(code), [code])
+  const html = useMemo(() => highlightToHtml(code, lang), [code, lang])
 
   const copy = (): void => {
     void window.smartide.copy(code)

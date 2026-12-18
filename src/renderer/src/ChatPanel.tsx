@@ -27,6 +27,7 @@ import { formatTokenCount } from '../../shared/usageCore'
 import { chunkForSpeech, plainTextForSpeech } from '../../shared/voiceCore'
 import { MicListener } from './audio'
 import { DesignWorkspace } from './DesignWorkspace'
+import { sameProjectRoot } from './designScope'
 import { MarkdownLite } from './MarkdownLite'
 
 const MODE_LETTER: Record<Mode, string> = { plan: 'P', solve: 'S', explain: 'E' }
@@ -143,6 +144,7 @@ interface ChatPanelProps {
   open: boolean
   width?: number
   projects: ProjectTree[]
+  activeRoot: string | null
   activePath: string | null
   activeName: string | null
   dirty: boolean
@@ -156,6 +158,7 @@ export function ChatPanel({
   open,
   width = 384,
   projects,
+  activeRoot,
   activePath,
   activeName,
   dirty,
@@ -195,6 +198,10 @@ export function ChatPanel({
   useEffect(() => window.smartide.chat.onUsage((info) => setUsage(info)), [])
   const hydratedRef = useRef(false)
   const lastSavedRef = useRef('')
+  const loadedRootRef = useRef<string | null>(null)
+  const loadGenRef = useRef(0)
+  const activeRootRef = useRef<string | null>(activeRoot)
+  activeRootRef.current = activeRoot
   const streamTargetRef = useRef<'main' | number>('main')
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -207,6 +214,10 @@ export function ChatPanel({
   const speakRef = useRef<(markdown: string) => void>(() => undefined)
   const sendRef = useRef<(text?: string) => void>(() => undefined)
   const handleVoiceRef = useRef<(samples: Float32Array) => Promise<void>>(async () => undefined)
+  const entriesRef = useRef<Entry[]>(entries)
+  entriesRef.current = entries
+  const activeIdRef = useRef<string | null>(activeId)
+  activeIdRef.current = activeId
 
   useEffect(() => {
     busyRef.current = busy
@@ -261,25 +272,84 @@ export function ChatPanel({
       title: record.title,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
+      projectRoot: record.projectRoot,
       entryCount: record.entries.length,
       preview: ''
     }
     setConversations((previous) => [meta, ...previous.filter((item) => item.id !== record.id)])
   }
 
+  const resetChatUi = (): void => {
+    lastSavedRef.current = '[]'
+    setActiveId(null)
+    setEntries([])
+    setSideTabs([])
+    setActiveSideId(null)
+    setUsage(null)
+    streamTargetRef.current = 'main'
+  }
+
+  const flushConversation = async (
+    root: string,
+    list: Entry[],
+    id: string | null
+  ): Promise<void> => {
+    if (guest) return
+    const persistable = persistableEntries(list)
+    if (!persistable.length && !id) return
+    const payload = JSON.stringify(persistable)
+    if (payload === lastSavedRef.current) return
+    lastSavedRef.current = payload
+    const record = await window.smartide.conversations
+      .save({ id, entries: persistable, projectRoot: root })
+      .catch(() => null)
+    if (!record) return
+    if (sameProjectRoot(activeRootRef.current, root)) {
+      if (!activeIdRef.current) setActiveId(record.id)
+      rememberConversation(record)
+    }
+  }
+
   useEffect(() => {
     if (guest) return
+    if (!activeRoot) {
+      loadGenRef.current += 1
+      loadedRootRef.current = null
+      setConversations([])
+      resetChatUi()
+      void window.smartide.chat.reset().catch(() => undefined)
+      return
+    }
+    const generation = ++loadGenRef.current
     let cancelled = false
+    const previousRoot = loadedRootRef.current
+    const previousEntries = entriesRef.current
+    const previousId = activeIdRef.current
+    loadedRootRef.current = null
     void (async () => {
-      const list = await window.smartide.conversations.list().catch(() => [] as ConversationMeta[])
-      if (cancelled) return
+      if (previousRoot && previousRoot !== activeRoot) {
+        await flushConversation(previousRoot, previousEntries, previousId)
+      }
+      if (cancelled || generation !== loadGenRef.current) return
+      resetChatUi()
+      setConversations([])
+      await window.smartide.chat.reset().catch(() => undefined)
+      if (cancelled || generation !== loadGenRef.current) return
+      const list = await window.smartide.conversations
+        .list(activeRoot)
+        .catch(() => [] as ConversationMeta[])
+      if (cancelled || generation !== loadGenRef.current) return
       setConversations(list)
-      const active = await window.smartide.conversations.active().catch(() => null)
+      const active = await window.smartide.conversations.active(activeRoot).catch(() => null)
+      if (cancelled || generation !== loadGenRef.current) return
       const target = list.find((item) => item.id === active) ?? list[0]
       if (target) {
         const record = await window.smartide.conversations.get(target.id).catch(() => null)
-        if (cancelled) return
-        if (record) hydrateConversation(record)
+        if (cancelled || generation !== loadGenRef.current) return
+        if (record) {
+          hydrateConversation(record)
+          loadedRootRef.current = activeRoot
+        }
       } else {
         try {
           const legacy = window.localStorage.getItem(LEGACY_CHAT_STORE_KEY)
@@ -287,9 +357,9 @@ export function ChatPanel({
             const parsed = JSON.parse(legacy) as unknown
             if (Array.isArray(parsed) && parsed.length) {
               const record = await window.smartide.conversations
-                .save({ id: null, entries: parsed })
+                .save({ id: null, entries: parsed, projectRoot: activeRoot })
                 .catch(() => null)
-              if (record && !cancelled) {
+              if (record && !cancelled && generation === loadGenRef.current) {
                 rememberConversation(record)
                 hydrateConversation(record)
               }
@@ -300,25 +370,30 @@ export function ChatPanel({
           /* ignore legacy storage */
         }
       }
+      if (cancelled || generation !== loadGenRef.current) return
       hydratedRef.current = true
+      loadedRootRef.current = activeRoot
     })()
     return () => {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [activeRoot, guest])
 
   useEffect(() => {
-    if (guest || !hydratedRef.current) return
+    if (guest || !activeRoot || loadedRootRef.current !== activeRoot) return
     const persistable = persistableEntries(entries)
     if (!persistable.length && !activeId) return
     const payload = JSON.stringify(persistable)
     if (payload === lastSavedRef.current) return
+    const root = activeRoot
     const timer = window.setTimeout(() => {
+      if (loadedRootRef.current !== root) return
       lastSavedRef.current = payload
       void window.smartide.conversations
-        .save({ id: activeId, entries: persistable })
+        .save({ id: activeId, entries: persistable, projectRoot: root })
         .then((record) => {
+          if (loadedRootRef.current !== root) return
           setActiveId((current) => current ?? record.id)
           rememberConversation(record)
         })
@@ -326,7 +401,7 @@ export function ChatPanel({
     }, 500)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, activeId, guest])
+  }, [entries, activeId, activeRoot, guest])
 
   useEffect(() => {
     if (!open || guest) return
@@ -524,6 +599,7 @@ export function ChatPanel({
   }, [open])
 
   const attachmentRoot = (): string | null => {
+    if (activeRoot) return activeRoot
     if (activePath) {
       const match = projects.find(
         (tree) =>
@@ -573,12 +649,18 @@ export function ChatPanel({
     const sideMode = btw !== null && activeSideId !== null ? true : Boolean(btw)
     const outgoing = btw ?? text
     if (sideMode && !outgoing) return
+    const editorInActive =
+      Boolean(activePath && activeRoot) &&
+      (activePath === activeRoot ||
+        activePath!.startsWith(`${activeRoot}\\`) ||
+        activePath!.startsWith(`${activeRoot}/`))
     const context: ChatContext = {
       roots: projects.map((tree) => tree.root),
-      activePath,
-      activeName,
-      dirty,
-      snapshot: readSnapshot(),
+      activeRoot,
+      activePath: editorInActive ? activePath : null,
+      activeName: editorInActive ? activeName : null,
+      dirty: editorInActive ? dirty : false,
+      snapshot: editorInActive ? readSnapshot() : null,
       mode,
       attachments: attachments.length ? attachments : undefined,
       ...(sideMode ? { btw: true } : {})
@@ -779,7 +861,11 @@ export function ChatPanel({
     if (id === activeId) return
     const record = await window.smartide.conversations.get(id).catch(() => null)
     if (!record) return
+    if (activeRoot && record.projectRoot && !sameProjectRoot(record.projectRoot, activeRoot)) return
     hydrateConversation(record)
+    if (activeRoot) {
+      void window.smartide.conversations.setActive(id, activeRoot).catch(() => undefined)
+    }
     setInput('')
     setPendingAttachments([])
     setAttachError(null)
@@ -788,7 +874,7 @@ export function ChatPanel({
   const forkChat = async (): Promise<void> => {
     if (busy) return
     const record = await window.smartide.conversations
-      .fork(activeId, persistableEntries(entries))
+      .fork(activeId, persistableEntries(entries), activeRoot)
       .catch(() => null)
     if (!record) return
     rememberConversation(record)
@@ -887,7 +973,13 @@ export function ChatPanel({
     activeSideId === null
       ? entries
       : (sideTabs.find((tab) => tab.id === activeSideId)?.entries ?? [])
-  const filteredConversations = conversations.filter((conversation) => {
+  const scopedConversations = conversations.filter(
+    (conversation) =>
+      !activeRoot ||
+      !conversation.projectRoot ||
+      sameProjectRoot(conversation.projectRoot, activeRoot)
+  )
+  const filteredConversations = scopedConversations.filter((conversation) => {
     const query = convQuery.trim().toLowerCase()
     if (!query) return true
     return (
@@ -996,12 +1088,21 @@ export function ChatPanel({
         </div>
       )}
 
-      {view === 'design' && !guest && <DesignWorkspace variant="embedded" />}
+      {view === 'design' && !guest && (
+        <DesignWorkspace
+          key={activeRoot ?? 'no-project'}
+          variant="embedded"
+          projectRoot={activeRoot}
+        />
+      )}
 
       {view === 'chat' && (
         <>
       {!guest && navigatorOpen && (
         <div className="chat-nav" aria-label="Conversation history">
+          <div className="chat-nav-scope" title={activeRoot ?? undefined}>
+            {activeRoot ? `Project: ${baseName(activeRoot)}` : 'No project selected'}
+          </div>
           <input
             className="chat-nav-search"
             value={convQuery}
@@ -1013,7 +1114,11 @@ export function ChatPanel({
           <div className="chat-nav-list">
             {filteredConversations.length === 0 && (
               <div className="chat-nav-empty">
-                {conversations.length === 0 ? 'No saved conversations yet.' : 'No matches.'}
+                {!activeRoot
+                  ? 'Open a project folder to see its conversations.'
+                  : scopedConversations.length === 0
+                    ? 'No conversations in this project yet.'
+                    : 'No matches.'}
               </div>
             )}
             {filteredConversations.map((conversation) => (
