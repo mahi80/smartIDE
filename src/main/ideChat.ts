@@ -46,6 +46,18 @@ import {
   isReusableTool,
   type FileGuard
 } from './decisionReuse'
+import {
+  certifyChainForRoot,
+  createCertifiedChainStats,
+  formatCertifiedChainStats,
+  isCertifiedChainEnabled,
+  isChainStillCertified,
+  selectQuickCheck,
+  shouldRunFullChainAtTurnEnd,
+  shouldTriggerCertifiedChain,
+  type CertifiedChain,
+  type CertifiedChainStats
+} from './certifiedChain'
 import { logError, logLine } from './log'
 import { PauseGate } from './pauseGate'
 import { AUTO_APPROVE_COVERS, isCommandAutoApproved } from './commandPolicy'
@@ -174,6 +186,8 @@ const MAX_ITERATIONS = 24
 const MAX_HISTORY = 40
 const MAX_READ_CHARS = 60_000
 const MAX_TOOL_RESULT = 9_000
+const MAX_CERTIFIED_QUICK_CHECKS_PER_RUN = 3
+const MAX_CERTIFIED_FULL_CHAINS_PER_RUN = 1
 const MAX_WRITE_CHARS = 1_500_000
 const MAX_WALK_FILES = 8_000
 const MAX_LIST_ENTRIES = 800
@@ -577,6 +591,12 @@ interface ToolResult {
   isError?: boolean
 }
 
+const CODE_FILE_PATH = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kt|rb|php|cs|cpp|cc|c|h)$/i
+
+function isCodeFilePath(input: Record<string, unknown>): boolean {
+  return typeof input.path === 'string' && CODE_FILE_PATH.test(input.path.trim())
+}
+
 interface Backup {
   path: string
   previous: string | null
@@ -620,6 +640,12 @@ export class IdeChatAgent {
   private allowDelegate = true
   private childAgents = new Set<IdeChatAgent>()
   private decisionReuse: DecisionReuseCache | null = null
+  private certifiedChainEnabled = false
+  private certifiedChains = new Map<string, CertifiedChain>()
+  private certifiedChainQuickRuns = 0
+  private certifiedChainFullRuns = 0
+  private certifiedPendingEdits = new Map<string, string[]>()
+  private certifiedChainStats: CertifiedChainStats | null = null
 
   constructor(
     private readonly send: (channel: string, ...args: unknown[]) => void,
@@ -823,6 +849,12 @@ export class IdeChatAgent {
 
     this.cancelRequested = false
     this.decisionReuse = new DecisionReuseCache(isDecisionReuseEnabled())
+    this.certifiedChainEnabled = isCertifiedChainEnabled()
+    this.certifiedChains = new Map()
+    this.certifiedChainQuickRuns = 0
+    this.certifiedChainFullRuns = 0
+    this.certifiedPendingEdits = new Map()
+    this.certifiedChainStats = createCertifiedChainStats()
     this.chatSink = sink ?? null
     this.compatTarget = compatTarget
     this.bedrockConfig = bedrockConfig
@@ -917,17 +949,57 @@ export class IdeChatAgent {
         })
         if (!toolUses.length) {
           const notes = this.pendingNotes.splice(0)
-          if (!notes.length) break
+          if (!notes.length) {
+            const pendingRoot = [...this.certifiedPendingEdits.keys()][0]
+            if (
+              pendingRoot &&
+              this.certifiedChainEnabled &&
+              !btwMode &&
+              !grillMode &&
+              this.certifiedChainStats &&
+              shouldRunFullChainAtTurnEnd({
+                enabled: this.certifiedChainEnabled,
+                allowedMode: true,
+                cancelRequested: this.cancelRequested,
+                hasPendingEdits: true,
+                fullRuns: this.certifiedChainFullRuns,
+                maxFullRuns: MAX_CERTIFIED_FULL_CHAINS_PER_RUN
+              })
+            ) {
+              const rels = this.certifiedPendingEdits.get(pendingRoot) ?? []
+              this.certifiedPendingEdits.delete(pendingRoot)
+              const beforeChain = this.history.length
+              const full = await this.runCertifiedChain(pendingRoot, round, gate, 'full', rels)
+              if (this.cancelRequested) break
+              if (full.ran && full.failed) continue
+              if (full.ran) this.history.length = beforeChain
+            }
+            break
+          }
           this.history.push({ role: 'user', content: formatSteerNotes(notes) })
           continue
         }
 
         const results: Anthropic.ContentBlockParam[] = []
+        const editsByRoot = new Map<string, string[]>()
+        let ranCommand = false
         for (const call of toolUses) {
           if (this.cancelRequested) break
           await gate.wait()
           if (this.cancelRequested) break
           const outcome = await this.runTool(call)
+          if (call.name === 'run_command') ranCommand = true
+          if (
+            (call.name === 'replace_in_file' || call.name === 'write_file') &&
+            !outcome.isError
+          ) {
+            const edit = this.editTarget(call.input as Record<string, unknown>)
+            if (edit) {
+              const rels = editsByRoot.get(edit.root) ?? []
+              if (!rels.includes(edit.rel)) rels.push(edit.rel)
+              editsByRoot.set(edit.root, rels)
+            }
+          }
           results.push({
             type: 'tool_result',
             tool_use_id: call.id,
@@ -939,6 +1011,34 @@ export class IdeChatAgent {
         const notes = this.pendingNotes.splice(0)
         if (notes.length) results.push({ type: 'text', text: formatSteerNotes(notes) })
         this.history.push({ role: 'user', content: results })
+        if (editsByRoot.size && this.certifiedChainEnabled && !btwMode && !grillMode) {
+          for (const [root, rels] of editsByRoot) {
+            const pending = this.certifiedPendingEdits.get(root) ?? []
+            for (const rel of rels) if (!pending.includes(rel)) pending.push(rel)
+            this.certifiedPendingEdits.set(root, pending)
+          }
+          if (this.certifiedChainStats) {
+            const stats = this.certifiedChainStats
+            const [root, rels] = [...editsByRoot.entries()][0]
+            if (
+              shouldTriggerCertifiedChain({
+                enabled: this.certifiedChainEnabled,
+                allowedMode: true,
+                cancelRequested: this.cancelRequested,
+                edited: true,
+                ranCommand,
+                chainRuns: this.certifiedChainQuickRuns,
+                maxChainRuns: MAX_CERTIFIED_QUICK_CHECKS_PER_RUN
+              })
+            ) {
+              await this.runCertifiedChain(root, round, gate, 'quick', rels)
+            } else if (ranCommand) {
+              stats.skippedModelCommands += 1
+            } else if (this.certifiedChainQuickRuns >= MAX_CERTIFIED_QUICK_CHECKS_PER_RUN) {
+              stats.skippedCap += 1
+            }
+          }
+        }
       }
 
       if (this.cancelRequested) this.history = this.history.slice(0, mark)
@@ -961,6 +1061,18 @@ export class IdeChatAgent {
         }
       }
       this.decisionReuse = null
+      if (this.certifiedChainStats) {
+        const chainStats = this.certifiedChainStats
+        if (chainStats.runs || chainStats.guardFallbacks || chainStats.noChain) {
+          logLine('chat', formatCertifiedChainStats(chainStats))
+        }
+      }
+      this.certifiedChains = new Map()
+      this.certifiedChainQuickRuns = 0
+      this.certifiedChainFullRuns = 0
+      this.certifiedPendingEdits = new Map()
+      this.certifiedChainStats = null
+      this.certifiedChainEnabled = false
       if (btwMode) this.history = this.history.slice(0, mark)
       this.closeMcp()
       this.activeStream = null
@@ -1378,6 +1490,107 @@ export class IdeChatAgent {
       detail: result.summary
     } as ChatToolEvent)
     return result
+  }
+
+  private editTarget(input: Record<string, unknown>): { root: string; rel: string } | null {
+    if (!isCodeFilePath(input)) return null
+    try {
+      const target = this.resolveTarget(input.path)
+      return { root: target.root, rel: target.rel }
+    } catch {
+      return null
+    }
+  }
+
+  private async runCertifiedChain(
+    root: string,
+    round: number,
+    gate: PauseGate,
+    mode: 'quick' | 'full',
+    editedRels: string[]
+  ): Promise<{ ran: boolean; failed: boolean }> {
+    const stats = this.certifiedChainStats
+    if (!stats) return { ran: false, failed: false }
+    let chain = this.certifiedChains.get(root) ?? (await certifyChainForRoot(root))
+    if (chain && !(await isChainStillCertified(chain))) {
+      stats.guardFallbacks += 1
+      logLine('chat', `certified chain guard failed for ${basename(root)}; recertifying`)
+      chain = await certifyChainForRoot(root)
+    }
+    if (!chain) {
+      stats.noChain += 1
+      return { ran: false, failed: false }
+    }
+    this.certifiedChains.set(root, chain)
+    let steps: Array<{ name: string; command: string }>
+    if (mode === 'quick') {
+      const check = selectQuickCheck(chain, editedRels)
+      if (!check) return { ran: false, failed: false }
+      steps = [check]
+    } else {
+      steps = chain.steps
+    }
+    return this.executeCertifiedChain(chain, steps, round, gate, mode)
+  }
+
+  private async executeCertifiedChain(
+    chain: CertifiedChain,
+    steps: Array<{ name: string; command: string }>,
+    round: number,
+    gate: PauseGate,
+    mode: 'quick' | 'full'
+  ): Promise<{ ran: boolean; failed: boolean }> {
+    const stats = this.certifiedChainStats
+    if (!steps.length) return { ran: false, failed: false }
+    if (mode === 'quick') this.certifiedChainQuickRuns += 1
+    else this.certifiedChainFullRuns += 1
+    if (stats) {
+      stats.runs += 1
+      if (mode === 'quick') stats.quickRuns += 1
+      else stats.fullRuns += 1
+    }
+    const calls: Anthropic.ToolUseBlock[] = []
+    const results: Anthropic.ContentBlockParam[] = []
+    let failed = false
+    for (let index = 0; index < steps.length; index += 1) {
+      if (this.cancelRequested) break
+      await gate.wait()
+      if (this.cancelRequested) break
+      const step = steps[index]
+      const call: Anthropic.ToolUseBlock = {
+        type: 'tool_use',
+        id: `certified-${mode}-${round}-${index}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        name: 'run_command',
+        input: { command: step.command, cwd: chain.root },
+        caller: { type: 'direct' }
+      }
+      calls.push(call)
+      const outcome = await this.runTool(call)
+      if (stats) {
+        stats.steps += 1
+        if (outcome.isError) stats.failedSteps += 1
+      }
+      results.push({
+        type: 'tool_result',
+        tool_use_id: call.id,
+        content: truncate(outcome.text, MAX_TOOL_RESULT),
+        is_error: outcome.isError ? true : undefined
+      })
+      if (outcome.isError) {
+        failed = true
+        break
+      }
+    }
+    if (!calls.length) return { ran: false, failed }
+    this.history.push({ role: 'assistant', content: calls })
+    this.history.push({ role: 'user', content: results })
+    logLine(
+      'chat',
+      `certified ${mode} chain on ${basename(chain.root)}: ${steps
+        .map((step) => step.command)
+        .join(' -> ')}${failed ? ' (stopped on failure)' : ''}`
+    )
+    return { ran: true, failed }
   }
 
   private async executeTool(
