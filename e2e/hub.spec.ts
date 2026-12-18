@@ -831,6 +831,7 @@ test.describe('Design tab in the assistant', () => {
     await openProject(smart, makeProject({ 'a.py': '' }))
     const dock = smart.ide.locator('.ide-chat')
     const viewTabs = dock.getByRole('tablist', { name: 'Assistant view' })
+    await expect(viewTabs.getByRole('tab')).toHaveText(['Design', 'Chat'])
     await expect(viewTabs.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
     await viewTabs.getByRole('tab', { name: 'Design' }).click()
     await expect(viewTabs.getByRole('tab', { name: 'Design' })).toHaveAttribute('aria-selected', 'true')

@@ -978,20 +978,20 @@ export function ChatPanel({
           <button
             type="button"
             role="tab"
-            aria-selected={view === 'chat'}
-            className={view === 'chat' ? 'chat-view-tab on' : 'chat-view-tab'}
-            onClick={() => setView('chat')}
-          >
-            Chat
-          </button>
-          <button
-            type="button"
-            role="tab"
             aria-selected={view === 'design'}
             className={view === 'design' ? 'chat-view-tab on' : 'chat-view-tab'}
             onClick={() => setView('design')}
           >
             Design
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === 'chat'}
+            className={view === 'chat' ? 'chat-view-tab on' : 'chat-view-tab'}
+            onClick={() => setView('chat')}
+          >
+            Chat
           </button>
         </div>
       )}
