@@ -43,9 +43,9 @@ export type CollabClientMessage =
   | { type: 'chat.undo'; id: string }
   | { type: 'chat.approve'; approvalId: string; allow: boolean }
   | { type: 'project.zip'; id: string }
-  | { type: 'meet.join'; audio: boolean; muted: boolean }
+  | { type: 'meet.join'; audio: boolean; muted: boolean; speaker: boolean }
   | { type: 'meet.leave' }
-  | { type: 'meet.state'; audio: boolean; muted: boolean; sharing: boolean }
+  | { type: 'meet.state'; audio: boolean; muted: boolean; sharing: boolean; speaker: boolean }
   | { type: 'meet.signal'; to: string; data: MeetSignalPayload }
   | { type: 'meet.chat'; text: string }
   | { type: 'meet.control'; action: 'request' | 'release' }

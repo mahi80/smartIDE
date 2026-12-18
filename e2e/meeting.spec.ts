@@ -17,7 +17,8 @@ async function openShare(smart: SmartIde) {
 }
 
 async function openMeet(smart: SmartIde) {
-  await smart.overlay.locator('.titlebar').getByRole('button', { name: 'Meet', exact: true }).click()
+  const share = await openShare(smart)
+  await share.getByRole('button', { name: 'Open meeting' }).click()
   const sheet = smart.overlay.locator('.meet-sheet')
   await expect(sheet.getByRole('heading', { name: 'Meeting' })).toBeVisible()
   return sheet
@@ -38,6 +39,8 @@ test('meeting room shares audio, screen and editor-style chat between host and g
   let guest: SmartIde | null = null
   try {
     await openProject(host, root)
+    // Meeting entry lives inside the live-session sheet; the overlay has a single Share button.
+    await expect(host.overlay.locator('.titlebar').getByRole('button', { name: 'Meet', exact: true })).toHaveCount(0)
     const hostShare = await openShare(host)
     await hostShare.getByRole('button', { name: 'Start sharing' }).click()
     const inviteInput = hostShare.locator('label.field', { hasText: 'Invite link' }).locator('input')
@@ -63,7 +66,17 @@ test('meeting room shares audio, screen and editor-style chat between host and g
     await expect(guestMeet.locator('.meet-peer[data-peer="Host"]')).toBeVisible({ timeout: 20_000 })
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toBeVisible({ timeout: 20_000 })
 
-    // WebRTC connects and remote audio arrives (fake microphone device).
+    // Host shares speaker audio by default; the guest joins muted with a mute button in the IDE header.
+    await expect(hostMeet.getByRole('button', { name: 'Stop speaker audio' })).toBeVisible()
+    await expect(hostMeet.locator('.meet-peer[data-peer="Host"]')).toContainText('Speaker audio')
+    await expect(guestMeet.getByRole('button', { name: /speaker audio$/ })).toHaveCount(1)
+    await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toContainText('Muted')
+    await expect(guestMeet.getByRole('button', { name: 'Unmute mic' })).toBeVisible()
+    const guestIdeMic = guest.ide.locator('.ide-actions').getByRole('button', { name: /^(Unmute|Mute|Enable) mic(rophone)?$/ })
+    await expect(guestIdeMic).toHaveText('Unmute mic')
+    await expect(guestIdeMic).toHaveAttribute('aria-pressed', 'true')
+
+    // WebRTC connects and remote audio arrives (fake microphone device + mixed speaker audio).
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toHaveAttribute('data-connection', 'connected', { timeout: 30_000 })
     await expect
       .poll(
@@ -111,11 +124,28 @@ test('meeting room shares audio, screen and editor-style chat between host and g
     await expect(guestSeesHost).toBeVisible({ timeout: 10_000 })
     await expect(guestSeesHost.locator('.meet-message-head strong')).toHaveText('Host')
 
-    // Mute state propagates to the other side.
-    await guestMeet.getByRole('button', { name: 'Mute mic' }).click()
-    await expect(guestMeet.getByRole('button', { name: 'Unmute mic' })).toBeVisible()
+    // Speaker audio state propagates and can be toggled off and on.
+    await expect(guestMeet.locator('.meet-peer[data-peer="Host"]')).toContainText('Speaker audio')
+    await hostMeet.getByRole('button', { name: 'Stop speaker audio' }).click()
+    await expect(hostMeet.getByRole('button', { name: 'Share speaker audio' })).toBeVisible()
+    await expect(guestMeet.locator('.meet-peer[data-peer="Host"]')).not.toContainText('Speaker audio')
+    await hostMeet.getByRole('button', { name: 'Share speaker audio' }).click()
+    await expect(hostMeet.getByRole('button', { name: 'Stop speaker audio' })).toBeVisible()
+    await expect(guestMeet.locator('.meet-peer[data-peer="Host"]')).toContainText('Speaker audio')
+
+    // Mute state propagates to the other side; the guest toggles from the IDE header and the meeting bar.
+    await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toContainText('Muted')
+    await guestIdeMic.click()
+    await expect(guestIdeMic).toHaveText('Mute mic')
+    await expect(guestIdeMic).toHaveAttribute('aria-pressed', 'false')
+    await expect(guestMeet.getByRole('button', { name: 'Mute mic' })).toBeVisible()
+    await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).not.toContainText('Muted')
+    await guestIdeMic.click()
+    await expect(guestIdeMic).toHaveText('Unmute mic')
+    await expect(guestIdeMic).toHaveAttribute('aria-pressed', 'true')
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toContainText('Muted')
     await guestMeet.getByRole('button', { name: 'Unmute mic' }).click()
+    await expect(guestMeet.getByRole('button', { name: 'Mute mic' })).toBeVisible()
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).not.toContainText('Muted')
 
     // Share screen defaults to the entire screen; the guest sees the live preview.
@@ -134,6 +164,38 @@ test('meeting room shares audio, screen and editor-style chat between host and g
       .toBeGreaterThan(0)
     await expect(hostMeet.locator('.meet-peer[data-peer="Host"]')).toContainText('Sharing screen')
     await expect(guestMeet.locator('.meet-peer[data-peer="Host"]')).toContainText('Sharing screen')
+
+    // The guest can view the host's screen in full and return to the tile.
+    await remoteTile.getByRole('button', { name: 'View full screen' }).click()
+    const fullView = guest.overlay.locator('.meet-fullscreen')
+    await expect(fullView).toBeVisible()
+    const overlayCoversDisplay = (target: SmartIde): Promise<boolean> =>
+      target.app.evaluate(({ BrowserWindow, screen }) => {
+        const display = screen.getPrimaryDisplay().bounds
+        const overlay = BrowserWindow.getAllWindows().find((window) =>
+          window.webContents.getURL().endsWith('#overlay')
+        )
+        if (!overlay) return false
+        const bounds = overlay.getBounds()
+        return (
+          bounds.x <= display.x &&
+          bounds.y <= display.y &&
+          bounds.width >= display.width &&
+          bounds.height >= display.height
+        )
+      })
+    await expect.poll(() => overlayCoversDisplay(guest!)).toBe(true)
+    await expect(fullView.locator('video')).toBeVisible()
+    await expect
+      .poll(
+        () => fullView.locator('video').evaluate((el) => (el as HTMLVideoElement).videoWidth),
+        { timeout: 20_000 }
+      )
+      .toBeGreaterThan(0)
+    await fullView.getByRole('button', { name: 'Exit full screen' }).click()
+    await expect(fullView).toHaveCount(0)
+    await expect.poll(() => overlayCoversDisplay(guest!)).toBe(false)
+    await expect(remoteTile).toBeVisible({ timeout: 20_000 })
 
     await hostMeet.getByRole('button', { name: 'Stop sharing' }).click()
     await expect(hostMeet.locator('.meet-share-banner')).toHaveCount(0)
@@ -269,8 +331,12 @@ test('meeting room shares audio, screen and editor-style chat between host and g
     await expect(guestMeet.getByRole('button', { name: 'Join meeting' })).toBeVisible()
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toHaveCount(0, { timeout: 10_000 })
     await expect(guest.overlay.locator('.titlebar').getByRole('button', { name: 'Guest' })).toBeVisible()
+    await expect(guestIdeMic).toHaveCount(0)
     await guestMeet.getByRole('button', { name: 'Join meeting' }).click()
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toBeVisible({ timeout: 20_000 })
+    await expect(guestMeet.getByRole('button', { name: 'Unmute mic' })).toBeVisible()
+    await expect(guestIdeMic).toHaveText('Unmute mic')
+    await expect(guestIdeMic).toHaveAttribute('aria-pressed', 'true')
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toHaveAttribute('data-connection', 'connected', { timeout: 30_000 })
   } finally {
     await guest?.close()

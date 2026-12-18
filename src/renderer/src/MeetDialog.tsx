@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type {
   CollabState,
@@ -215,16 +216,39 @@ export function MeetDialog({ state, onOpenSession, onClose }: Props): ReactEleme
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const messagesRef = useRef<HTMLDivElement | null>(null)
   const copiedTimer = useRef<number | null>(null)
+  const [fullPeerId, setFullPeerId] = useState<string | null>(null)
 
   const sessionLive = state.role !== 'none'
   const isHost = state.role === 'host'
   const isGuest = state.role === 'guest'
   const reconnecting = state.role === 'guest' && Boolean(state.guest?.reconnecting)
   const remoteScreens = view.peers.filter((peer) => peer.videoStream && peer.sharing)
+  const fullPeer = fullPeerId ? remoteScreens.find((peer) => peer.id === fullPeerId) ?? null : null
   const hostSharing = remoteScreens.some((peer) => peer.id === MEET_HOST_ID)
   const controlling = isGuest && Boolean(view.selfId) && view.controllerId === view.selfId
 
+  const openFullScreen = (peerId: string): void => {
+    setFullPeerId(peerId)
+    void window.smartide.meet.setFullscreen(true).catch(() => undefined)
+  }
+
+  const closeFullScreen = (): void => {
+    setFullPeerId(null)
+    void window.smartide.meet.setFullscreen(false).catch(() => undefined)
+  }
+
+  useEffect(() => {
+    if (fullPeerId && !fullPeer) closeFullScreen()
+  }, [fullPeerId, fullPeer])
+
+  useEffect(() => {
+    return () => {
+      void window.smartide.meet.setFullscreen(false).catch(() => undefined)
+    }
+  }, [])
+
   const closeWithCleanup = (): void => {
+    if (fullPeerId) closeFullScreen()
     if (isHost && view.joined) {
       for (const request of view.controlRequests) meeting.denyControl(request.id)
       if (view.controllerId) meeting.releaseControl()
@@ -234,11 +258,16 @@ export function MeetDialog({ state, onOpenSession, onClose }: Props): ReactEleme
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === 'Escape') closeWithCleanup()
+      if (event.key !== 'Escape') return
+      if (fullPeerId) {
+        closeFullScreen()
+        return
+      }
+      closeWithCleanup()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [closeWithCleanup])
+  }, [closeWithCleanup, fullPeerId])
 
   useEffect(() => {
     return () => {
@@ -326,9 +355,11 @@ export function MeetDialog({ state, onOpenSession, onClose }: Props): ReactEleme
         {sessionLive && !view.joined && (
           <>
             <p className="hint">
-              Join to talk over the microphone, show your screen and chat. Everyone in the live
-              session can see who is in the meeting, whether your microphone is on, and when you
-              share your screen. There is no camera.
+              Join to talk over the microphone, show your screen and chat. The host shares speaker
+              audio so you hear everything playing on their computer. Everyone in the live session
+              can see who is in the meeting, whether your microphone is on, and when you share your
+              screen. Guests join with their microphone muted by default; the mic button in the IDE
+              header mutes or unmutes you. There is no camera.
             </p>
             <p className="hint">
               Joining needs an internet connection for voice and screen sharing. Chat works as long
@@ -340,7 +371,7 @@ export function MeetDialog({ state, onOpenSession, onClose }: Props): ReactEleme
               <span className="hint">You can join without a microphone and listen only.</span>
               <button
                 className="primary"
-                onClick={() => void meeting.join()}
+                onClick={() => void meeting.join({ muted: isGuest, speaker: isHost })}
                 disabled={view.joining}
               >
                 {view.joining ? 'Joining…' : 'Join meeting'}
@@ -368,6 +399,14 @@ export function MeetDialog({ state, onOpenSession, onClose }: Props): ReactEleme
                 title="Microphone for this meeting"
               >
                 {!view.micAvailable ? 'Enable microphone' : view.muted ? 'Unmute mic' : 'Mute mic'}
+              </button>
+              <button
+                type="button"
+                className={view.speaker ? 'primary' : 'ghost'}
+                onClick={() => void meeting.toggleSpeaker()}
+                title="Share the audio playing on this computer with everyone in the meeting"
+              >
+                {view.speaker ? 'Stop speaker audio' : 'Share speaker audio'}
               </button>
               <button
                 type="button"
@@ -546,24 +585,66 @@ export function MeetDialog({ state, onOpenSession, onClose }: Props): ReactEleme
 
             {remoteScreens.length > 0 && (
               <div className="meet-screens">
-                {remoteScreens.map((peer) => (
-                  <div
-                    key={peer.id}
-                    className="meet-screen"
-                    data-peer={peer.name}
-                    title={`${peer.name} is sharing a screen`}
-                  >
-                    <div className="meet-screen-title">{peer.name} is sharing a screen</div>
-                    <div className="meet-screen-video">
-                      <VideoTile stream={peer.videoStream as MediaStream} />
-                      {controlling && peer.id === MEET_HOST_ID && (
-                        <RemoteControlOverlay onInput={forwardMeetInput} />
-                      )}
+                {remoteScreens
+                  .filter((peer) => peer.id !== fullPeerId)
+                  .map((peer) => (
+                    <div
+                      key={peer.id}
+                      className="meet-screen"
+                      data-peer={peer.name}
+                      title={`${peer.name} is sharing a screen`}
+                    >
+                      <div className="meet-screen-head">
+                        <div className="meet-screen-title">{peer.name} is sharing a screen</div>
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() => openFullScreen(peer.id)}
+                          title={`View ${peer.name}'s screen in full screen`}
+                        >
+                          View full screen
+                        </button>
+                      </div>
+                      <div className="meet-screen-video">
+                        <VideoTile stream={peer.videoStream as MediaStream} />
+                        {controlling && peer.id === MEET_HOST_ID && (
+                          <RemoteControlOverlay onInput={forwardMeetInput} />
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
               </div>
             )}
+
+            {fullPeer &&
+              createPortal(
+                <div
+                  className="meet-fullscreen"
+                  role="dialog"
+                  aria-label={`${fullPeer.name} shared screen`}
+                >
+                  <div className="meet-fullscreen-bar">
+                    <span className="meet-screen-title">
+                      {fullPeer.name} is sharing a screen
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={closeFullScreen}
+                      title="Exit full screen (Esc)"
+                    >
+                      Exit full screen
+                    </button>
+                  </div>
+                  <div className="meet-fullscreen-stage">
+                    <VideoTile stream={fullPeer.videoStream as MediaStream} />
+                    {controlling && fullPeer.id === MEET_HOST_ID && (
+                      <RemoteControlOverlay onInput={forwardMeetInput} />
+                    )}
+                  </div>
+                </div>,
+                document.body
+              )}
 
             <div className="meet-section">
               <div className="meet-section-title">In the meeting ({view.peers.length + 1})</div>
@@ -573,6 +654,7 @@ export function MeetDialog({ state, onOpenSession, onClose }: Props): ReactEleme
                   <span className="meet-badge">
                     {view.self?.audio ? (view.muted ? 'Muted' : 'Mic on') : 'No mic'}
                   </span>
+                  {view.speaker && <span className="meet-badge on">Speaker audio</span>}
                   {view.sharing && <span className="meet-badge on">Sharing screen</span>}
                   {view.controllerId === view.selfId && (
                     <span className="meet-badge warn">Controlling</span>
@@ -591,6 +673,7 @@ export function MeetDialog({ state, onOpenSession, onClose }: Props): ReactEleme
                       <span className="meet-badge">
                         {peer.audio ? (peer.muted ? 'Muted' : 'Mic on') : 'No mic'}
                       </span>
+                      {peer.speaker && <span className="meet-badge on">Speaker audio</span>}
                       {peer.sharing && <span className="meet-badge on">Sharing screen</span>}
                       {view.controllerId === peer.id && (
                         <span className="meet-badge warn">Controlling</span>

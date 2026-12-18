@@ -1075,13 +1075,23 @@ export interface MeetParticipant {
   audio: boolean
   muted: boolean
   sharing: boolean
+  speaker: boolean
 }
 
 export interface MeetStateUpdate {
   audio: boolean
   muted: boolean
   sharing: boolean
+  speaker: boolean
 }
+
+export interface MeetStatus {
+  joined: boolean
+  muted: boolean
+  micAvailable: boolean
+}
+
+export type MeetCommand = 'toggle-mic'
 
 export interface MeetChatMessage {
   id: string
@@ -1507,7 +1517,7 @@ export interface SmartIdeApi {
     onZipProgress(cb: (progress: CollabZipProgress) => void): () => void
   }
   meet: {
-    join(audio: boolean, muted: boolean): Promise<void>
+    join(audio: boolean, muted: boolean, speaker?: boolean): Promise<void>
     leave(): Promise<void>
     updateState(state: MeetStateUpdate): void
     signal(to: string, data: MeetSignalPayload): void
@@ -1518,6 +1528,13 @@ export interface SmartIdeApi {
     controlDeny(guestId: string): void
     input(event: MeetInputEvent): void
     sources(): Promise<MeetSource[]>
+    fakeMedia(): Promise<boolean>
+    setFullscreen(enabled: boolean): Promise<boolean>
+    status(): Promise<MeetStatus>
+    publishStatus(status: MeetStatus): void
+    toggleMic(): void
+    onCommand(cb: (command: MeetCommand) => void): () => void
+    onStatus(cb: (status: MeetStatus) => void): () => void
     onEvent(cb: (event: MeetServerEvent) => void): () => void
   }
   onStarted(cb: (info: StartedInfo) => void): () => void

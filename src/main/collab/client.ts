@@ -65,7 +65,8 @@ export class CollabClient {
   private heartbeatTimeout: NodeJS.Timeout | null = null
   private zipTransfers = new Map<string, { chunks: Buffer[]; received: number; total: number }>()
   private zipProgress: ((received: number, total: number) => void) | null = null
-  private meetWanted: { audio: boolean; muted: boolean; sharing: boolean } | null = null
+  private meetWanted: { audio: boolean; muted: boolean; sharing: boolean; speaker: boolean } | null =
+    null
   private readonly sendIde: (channel: string, ...args: unknown[]) => void
   private readonly sendMeet: (channel: string, ...args: unknown[]) => void
   private readonly notify: (update: CollabUpdate) => void
@@ -228,15 +229,22 @@ export class CollabClient {
     return this.request<ChatUndoResult>({ type: 'chat.undo' })
   }
 
-  sendMeetJoin(audio: boolean, muted: boolean): void {
+  sendMeetJoin(audio: boolean, muted: boolean, speaker = false): void {
     const cleanAudio = audio === true
     const cleanMuted = cleanAudio && muted === true
+    const cleanSpeaker = speaker === true
     this.meetWanted = {
       audio: cleanAudio,
       muted: cleanMuted,
-      sharing: this.meetWanted?.sharing === true
+      sharing: this.meetWanted?.sharing === true,
+      speaker: cleanSpeaker
     }
-    this.fire({ type: 'meet.join', audio: cleanAudio, muted: cleanMuted })
+    this.fire({
+      type: 'meet.join',
+      audio: cleanAudio,
+      muted: cleanMuted,
+      speaker: cleanSpeaker
+    })
   }
 
   sendMeetLeave(): void {
@@ -247,7 +255,12 @@ export class CollabClient {
   sendMeetState(state: MeetStateUpdate): void {
     const clean = sanitizeMeetState(state)
     if (this.meetWanted) {
-      this.meetWanted = { audio: clean.audio, muted: clean.muted, sharing: clean.sharing }
+      this.meetWanted = {
+        audio: clean.audio,
+        muted: clean.muted,
+        sharing: clean.sharing,
+        speaker: clean.speaker
+      }
     }
     this.fire({ type: 'meet.state', ...clean })
   }
@@ -607,13 +620,19 @@ export class CollabClient {
   private rejoinMeet(): void {
     const wanted = this.meetWanted
     if (!wanted) return
-    this.fire({ type: 'meet.join', audio: wanted.audio, muted: wanted.muted })
+    this.fire({
+      type: 'meet.join',
+      audio: wanted.audio,
+      muted: wanted.muted,
+      speaker: wanted.speaker
+    })
     if (wanted.sharing) {
       this.fire({
         type: 'meet.state',
         audio: wanted.audio,
         muted: wanted.muted,
-        sharing: true
+        sharing: true,
+        speaker: wanted.speaker
       })
     }
   }

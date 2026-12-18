@@ -445,12 +445,13 @@ export class CollabHost {
     }
   }
 
-  hostJoinMeet(audio: boolean, muted: boolean): void {
+  hostJoinMeet(audio: boolean, muted: boolean, speaker = false): void {
     if (!this.active) throw new Error('Start sharing before opening the meeting room.')
     const existing = this.meet.get(HOST_ID)
     if (existing) {
       existing.audio = audio
       existing.muted = audio && muted
+      existing.speaker = speaker === true
       this.sendMeToHost()
       return
     }
@@ -459,7 +460,8 @@ export class CollabHost {
       name: HOST_NAME,
       audio,
       muted: audio && muted,
-      sharing: false
+      sharing: false,
+      speaker: speaker === true
     }
     this.meet.set(HOST_ID, host)
     this.sendMeToHost()
@@ -618,10 +620,12 @@ export class CollabHost {
     if (!guest) return
     const audio = message.audio === true
     const muted = audio && message.muted === true
+    const speaker = message.speaker === true
     const existing = this.meet.get(guest.id)
     if (existing) {
       existing.audio = audio
       existing.muted = muted
+      existing.speaker = speaker
       this.send(connection, {
         type: 'meet.joined',
         self: { ...existing },
@@ -636,7 +640,8 @@ export class CollabHost {
       name: cleanMeetName(guest.name),
       audio,
       muted,
-      sharing: false
+      sharing: false,
+      speaker
     }
     this.meet.set(peer.id, peer)
     this.send(connection, {

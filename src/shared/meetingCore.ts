@@ -69,7 +69,8 @@ export function sanitizeMeetState(raw: unknown): MeetStateUpdate {
   const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const audio = source.audio === true
   const sharing = source.sharing === true
-  return { audio, muted: audio && source.muted === true, sharing }
+  const speaker = source.speaker === true
+  return { audio, muted: audio && source.muted === true, sharing, speaker }
 }
 
 export function sanitizeMeetSignal(raw: unknown): MeetSignalPayload | null {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
@@ -23,7 +23,6 @@ import { highlightToHtml } from './highlight'
 import { InterviewerPanel } from './InterviewerPanel'
 import { MarkdownLite } from './MarkdownLite'
 import { MeetDialog } from './MeetDialog'
-import { meeting } from './meeting'
 import { MOD_ALT } from './platform'
 import { SettingsPanel } from './SettingsPanel'
 
@@ -94,7 +93,6 @@ export default function App(): ReactElement {
   const [meetOpen, setMeetOpen] = useState(false)
   const [collab, setCollab] = useState<CollabState>({ role: 'none' })
   const [collabRoots, setCollabRoots] = useState<string[]>([])
-  const meetView = useSyncExternalStore(meeting.subscribe, meeting.getSnapshot)
   const [notice, setNotice] = useState<string | null>(null)
   const [callItems, setCallItems] = useState<TranscriptEntry[]>([])
   const [transcriptOpen, setTranscriptOpen] = useState(true)
@@ -630,10 +628,10 @@ export default function App(): ReactElement {
             onOpenSettings={openSettings}
           />
           <button
-            className={collab.role !== 'none' ? 'on' : 'ghost'}
+            className={collab.role !== 'none' || meetOpen ? 'on' : 'ghost'}
             onClick={() => void openCollab()}
             data-guide-target="share"
-            title="Share this workspace over the internet or join a live session (overlay only, excluded from screen capture)"
+            title="Share this workspace over the internet, join a live session, or open the meeting room (overlay only, excluded from screen capture)"
           >
             {collab.role === 'host'
               ? collab.host?.guests.length
@@ -644,13 +642,6 @@ export default function App(): ReactElement {
                   ? 'Reconnecting'
                   : 'Guest'
                 : 'Share'}
-          </button>
-          <button
-            className={meetOpen || meetView.joined ? 'on' : 'ghost'}
-            onClick={() => setMeetOpen(true)}
-            title="Meeting room — microphone, screen share and editor-style chat for the live session (overlay only, excluded from screen capture)"
-          >
-            Meet
           </button>
           <button
             className="ghost"

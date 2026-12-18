@@ -26,11 +26,13 @@ import type {
   CollabState,
   CollabUpdate,
   CollabZipProgress,
+  MeetCommand,
   MeetInputEvent,
   MeetServerEvent,
   MeetSignalPayload,
   MeetSource,
   MeetStateUpdate,
+  MeetStatus,
   DesignDoc,
   DesignReviseRequest,
   DesignReviseResult,
@@ -521,8 +523,8 @@ contextBridge.exposeInMainWorld('smartide', {
       subscribe(IPC.collabZipProgress, callback)
   },
   meet: {
-    join: (audio: boolean, muted: boolean) =>
-      ipcRenderer.invoke(IPC.meetJoin, { audio, muted }) as Promise<void>,
+    join: (audio: boolean, muted: boolean, speaker?: boolean) =>
+      ipcRenderer.invoke(IPC.meetJoin, { audio, muted, speaker: speaker === true }) as Promise<void>,
     leave: () => ipcRenderer.invoke(IPC.meetLeave) as Promise<void>,
     updateState: (state: MeetStateUpdate) => ipcRenderer.send(IPC.meetState, state),
     signal: (to: string, data: MeetSignalPayload) => ipcRenderer.send(IPC.meetSignal, to, data),
@@ -533,6 +535,14 @@ contextBridge.exposeInMainWorld('smartide', {
     controlDeny: (guestId: string) => ipcRenderer.send(IPC.meetControlDeny, guestId),
     input: (event: MeetInputEvent) => ipcRenderer.send(IPC.meetInput, event),
     sources: () => ipcRenderer.invoke(IPC.meetSources) as Promise<MeetSource[]>,
+    fakeMedia: () => ipcRenderer.invoke(IPC.meetFakeMedia) as Promise<boolean>,
+    setFullscreen: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.meetFullscreen, enabled === true) as Promise<boolean>,
+    status: () => ipcRenderer.invoke(IPC.meetStatusGet) as Promise<MeetStatus>,
+    publishStatus: (status: MeetStatus) => ipcRenderer.send(IPC.meetStatusSet, status),
+    toggleMic: () => ipcRenderer.send(IPC.meetMicToggle),
+    onCommand: (callback: (command: MeetCommand) => void) => subscribe(IPC.meetCommand, callback),
+    onStatus: (callback: (status: MeetStatus) => void) => subscribe(IPC.meetStatus, callback),
     onEvent: (callback: (event: MeetServerEvent) => void) => subscribe(IPC.meetEvent, callback)
   },
   onStarted: (callback: (info: StartedInfo) => void) =>

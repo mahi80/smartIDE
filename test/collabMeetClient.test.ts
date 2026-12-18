@@ -112,8 +112,8 @@ test('guest rejoins the meeting on the same session after a connection drop', { 
     assert.equal(state.role, 'guest')
     await waitFor(() => connections.length === 1 && connections[0].messages.length >= 1)
 
-    client.sendMeetJoin(true, false)
-    client.sendMeetState({ audio: true, muted: false, sharing: true })
+    client.sendMeetJoin(true, false, true)
+    client.sendMeetState({ audio: true, muted: false, sharing: true, speaker: true })
     await waitFor(
       () =>
         connections[0].messages.some((m) => m.type === 'meet.join') &&
@@ -136,7 +136,11 @@ test('guest rejoins the meeting on the same session after a connection drop', { 
       () =>
         connections[1].messages.some((m) => m.type === 'meet.join' && m.audio === true) &&
         connections[1].messages.some(
-          (m) => m.type === 'meet.state' && m.sharing === true && m.audio === true
+          (m) =>
+            m.type === 'meet.state' &&
+            m.sharing === true &&
+            m.audio === true &&
+            m.speaker === true
         )
     )
     const resets = ideEvents.filter(

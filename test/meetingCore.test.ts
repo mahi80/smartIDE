@@ -34,17 +34,30 @@ test('sanitizeMeetChat keeps code formatting and drops control characters', () =
 })
 
 test('sanitizeMeetState only trusts boolean flags', () => {
-  assert.deepEqual(sanitizeMeetState({ audio: true, muted: true, sharing: true }), {
+  assert.deepEqual(sanitizeMeetState({ audio: true, muted: true, sharing: true, speaker: true }), {
     audio: true,
     muted: true,
-    sharing: true
+    sharing: true,
+    speaker: true
   })
   assert.deepEqual(sanitizeMeetState({ audio: false, muted: true, sharing: 'yes' }), {
     audio: false,
     muted: false,
-    sharing: false
+    sharing: false,
+    speaker: false
   })
-  assert.deepEqual(sanitizeMeetState(null), { audio: false, muted: false, sharing: false })
+  assert.deepEqual(sanitizeMeetState({ audio: true, muted: false, speaker: 'yes' }), {
+    audio: true,
+    muted: false,
+    sharing: false,
+    speaker: false
+  })
+  assert.deepEqual(sanitizeMeetState(null), {
+    audio: false,
+    muted: false,
+    sharing: false,
+    speaker: false
+  })
 })
 
 test('sanitizeMeetSignal validates descriptions and candidates', () => {

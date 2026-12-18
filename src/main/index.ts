@@ -39,6 +39,7 @@ import type {
   MeetSignalPayload,
   MeetSource,
   MeetStateUpdate,
+  MeetStatus,
   Mode,
   ModelListResult,
   OpenedFile,
@@ -216,6 +217,11 @@ let stt: SttService | null = null
 let phone: PhoneBridge | null = null
 let collabHost: CollabHost | null = null
 let collabGuest: CollabClient | null = null
+let meetStatusCache: MeetStatus = { joined: false, muted: false, micAvailable: false }
+let overlayBoundsBeforeFull: {
+  bounds: { x: number; y: number; width: number; height: number }
+  maximized: boolean
+} | null = null
 let collabRootsCache: string[] = []
 let remoteInput: RemoteInput | null = null
 let mode: Mode = 'explain'
@@ -690,6 +696,7 @@ function createOverlayWindow(): void {
   overlayWindow.on('unmaximize', () => sendOverlay(IPC.windowMaximized, false))
   overlayWindow.on('closed', () => {
     overlayWindow = null
+    overlayBoundsBeforeFull = null
   })
 
   lockNavigation(overlayWindow, 'Overlay')
@@ -1583,16 +1590,56 @@ function registerIpc(): void {
     const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
     const audio = source.audio === true
     const muted = audio && source.muted === true
+    const speaker = source.speaker === true
     if (collabHost?.active) {
-      collabHost.hostJoinMeet(audio, muted)
+      collabHost.hostJoinMeet(audio, muted, speaker)
       return
     }
     if (collabGuest?.isActive) {
-      collabGuest.sendMeetJoin(audio, muted)
+      collabGuest.sendMeetJoin(audio, muted, speaker)
       return
     }
     throw new Error('Start or join a live session before opening the meeting room.')
   })
+
+  ipcMain.handle(IPC.meetFakeMedia, () => process.env.SMARTIDE_E2E_FAKE_MEDIA === '1')
+
+  ipcMain.handle(IPC.meetFullscreen, (_event, raw: unknown) => {
+    if (!overlayWindow || overlayWindow.isDestroyed()) return false
+    const enabled = raw === true
+    // Transparent windows cannot enter OS fullscreen on Windows, so cover the display with bounds instead.
+    if (enabled) {
+      if (!overlayBoundsBeforeFull) {
+        overlayBoundsBeforeFull = {
+          bounds: overlayWindow.getBounds(),
+          maximized: overlayWindow.isMaximized()
+        }
+      }
+      const bounds = screen.getDisplayMatching(overlayWindow.getBounds()).bounds
+      overlayWindow.setBounds(bounds)
+      overlayWindow.setAlwaysOnTop(true, 'screen-saver')
+      return true
+    }
+    const previous = overlayBoundsBeforeFull
+    overlayBoundsBeforeFull = null
+    if (previous) {
+      if (previous.maximized) overlayWindow.maximize()
+      else overlayWindow.setBounds(previous.bounds)
+    }
+    return false
+  })
+
+  ipcMain.handle(IPC.meetStatusGet, () => meetStatusCache)
+  ipcMain.on(IPC.meetStatusSet, (_event, raw: unknown) => {
+    const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+    meetStatusCache = {
+      joined: source.joined === true,
+      muted: source.muted === true,
+      micAvailable: source.micAvailable === true
+    }
+    sendIde(IPC.meetStatus, meetStatusCache)
+  })
+  ipcMain.on(IPC.meetMicToggle, () => sendOverlay(IPC.meetCommand, 'toggle-mic'))
 
   ipcMain.handle(IPC.meetLeave, () => {
     if (collabHost?.active) collabHost.hostLeaveMeet()

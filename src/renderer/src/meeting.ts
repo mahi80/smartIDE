@@ -8,7 +8,8 @@ import type {
   MeetSignalDescription,
   MeetSignalPayload,
   MeetSource,
-  MeetStateUpdate
+  MeetStateUpdate,
+  MeetStatus
 } from '../../shared/types'
 import {
   appendMeetChat,
@@ -48,6 +49,7 @@ export interface MeetSnapshot {
   micAvailable: boolean
   muted: boolean
   sharing: boolean
+  speaker: boolean
   localPreview: MediaStream | null
   sources: MeetSource[] | null
   loadingSources: boolean
@@ -102,6 +104,17 @@ export class MeetingEngine {
   private micTrack: MediaStreamTrack | null = null
   private muted = false
   private micAvailable = false
+  private audioContext: AudioContext | null = null
+  private audioDest: MediaStreamAudioDestinationNode | null = null
+  private outTrack: MediaStreamTrack | null = null
+  private micSource: MediaStreamAudioSourceNode | null = null
+  private micGain: GainNode | null = null
+  private speakerOn = false
+  private speakerStream: MediaStream | null = null
+  private speakerTrack: MediaStreamTrack | null = null
+  private speakerSource: MediaStreamAudioSourceNode | null = null
+  private speakerGain: GainNode | null = null
+  private fakeSpeakerCleanup: (() => void) | null = null
   private screenStream: MediaStream | null = null
   private screenTrack: MediaStreamTrack | null = null
   private fakeTimer: number | null = null
@@ -113,10 +126,14 @@ export class MeetingEngine {
   private notice: string | null = null
   private joinWaiter: JoinWaiter | null = null
   private joinToken = 0
+  private lastPublishedStatus = ''
 
   constructor() {
     this.snapshot = this.buildSnapshot()
     window.smartide.meet.onEvent((event) => this.handleEvent(event))
+    window.smartide.meet.onCommand((command) => {
+      if (command === 'toggle-mic') void this.toggleMic()
+    })
     // Autoplay can be blocked until the first pointer press, so nudge remote audio then.
     document.addEventListener('pointerdown', () => {
       for (const peer of this.peers.values()) {
@@ -134,19 +151,28 @@ export class MeetingEngine {
 
   getSnapshot = (): MeetSnapshot => this.snapshot
 
-  async join(): Promise<void> {
+  async join(options: { muted?: boolean; speaker?: boolean } = {}): Promise<void> {
     if (this.joined || this.joining) return
     const token = ++this.joinToken
     this.joining = true
     this.error = null
     this.notice = null
+    this.muted = options.muted === true
     this.publish()
 
+    await this.ensureOutput()
+    if (token !== this.joinToken) return
     await this.acquireMic(true)
     if (token !== this.joinToken) return
+    if (options.speaker === true) {
+      await this.startSpeaker(true)
+      if (token !== this.joinToken) return
+    }
 
     try {
-      await this.waitForJoined(() => window.smartide.meet.join(Boolean(this.micTrack), this.muted))
+      await this.waitForJoined(() =>
+        window.smartide.meet.join(Boolean(this.micTrack), this.muted, this.speakerOn)
+      )
     } catch (error) {
       if (token !== this.joinToken) return
       this.joining = false
@@ -188,8 +214,12 @@ export class MeetingEngine {
         return
       }
       track.enabled = true
-      for (const peer of this.peers.values()) {
-        if (!peer.closed) peer.pc.addTrack(track, new MediaStream([track]))
+      if (this.micGain) {
+        this.micGain.gain.value = 1
+      } else if (!this.outTrack) {
+        for (const peer of this.peers.values()) {
+          if (!peer.closed) peer.pc.addTrack(track, new MediaStream([track]))
+        }
       }
       this.sendState()
       this.publish()
@@ -197,8 +227,19 @@ export class MeetingEngine {
     }
     this.muted = !this.muted
     this.micTrack.enabled = !this.muted
+    if (this.micGain) this.micGain.gain.value = this.muted ? 0 : 1
     this.sendState()
     this.publish()
+  }
+
+  async toggleSpeaker(): Promise<void> {
+    if (!this.joined) return
+    this.error = null
+    if (this.speakerOn) {
+      this.stopSpeaker()
+      return
+    }
+    await this.startSpeaker(false)
   }
 
   sendChat(raw: string): boolean {
@@ -413,6 +454,29 @@ export class MeetingEngine {
     }
   }
 
+  private async ensureOutput(): Promise<void> {
+    if (this.outTrack) return
+    try {
+      const context = new AudioContext()
+      await context.resume().catch(() => undefined)
+      const dest = context.createMediaStreamDestination()
+      const track = dest.stream.getAudioTracks()[0]
+      if (!track) {
+        void context.close().catch(() => undefined)
+        return
+      }
+      this.audioContext = context
+      this.audioDest = dest
+      this.outTrack = track
+    } catch {
+      /* fall back to sending the raw microphone track */
+    }
+  }
+
+  private appendNotice(text: string): void {
+    this.notice = this.notice ? `${this.notice} ${text}` : text
+  }
+
   private async acquireMic(initial: boolean): Promise<void> {
     if (this.micTrack) return
     try {
@@ -430,12 +494,29 @@ export class MeetingEngine {
       this.micTrack = track
       this.micAvailable = true
       track.enabled = !this.muted
+      if (this.audioContext && this.audioDest) {
+        const source = this.audioContext.createMediaStreamSource(stream)
+        const gain = this.audioContext.createGain()
+        gain.gain.value = this.muted ? 0 : 1
+        source.connect(gain)
+        gain.connect(this.audioDest)
+        this.micSource = source
+        this.micGain = gain
+      }
       track.onended = () => {
         if (this.micTrack !== track) return
         this.micTrack = null
         this.micStream = null
         this.micAvailable = false
         this.muted = false
+        try {
+          this.micSource?.disconnect()
+          this.micGain?.disconnect()
+        } catch {
+          /* already disconnected */
+        }
+        this.micSource = null
+        this.micGain = null
         this.sendState()
         this.publish()
       }
@@ -444,10 +525,132 @@ export class MeetingEngine {
       this.micStream = null
       this.micAvailable = false
       if (initial) {
-        this.notice =
+        this.appendNotice(
           'Microphone unavailable — joined without audio. You can still listen, chat and share your screen.'
+        )
       }
     }
+  }
+
+  private async captureSpeaker(): Promise<MediaStream> {
+    if (await window.smartide.meet.fakeMedia().catch(() => false)) {
+      return this.fakeSpeakerStream()
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error('System audio capture is unavailable.')
+    }
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+    for (const video of stream.getVideoTracks()) video.stop()
+    if (!stream.getAudioTracks().length) {
+      for (const item of stream.getTracks()) {
+        try {
+          item.stop()
+        } catch {
+          /* already stopped */
+        }
+      }
+      throw new Error('This system does not expose speaker audio to capture.')
+    }
+    return stream
+  }
+
+  private fakeSpeakerStream(): MediaStream {
+    const context = new AudioContext()
+    const oscillator = context.createOscillator()
+    const gain = context.createGain()
+    gain.gain.value = 0.02
+    oscillator.frequency.value = 440
+    const dest = context.createMediaStreamDestination()
+    oscillator.connect(gain)
+    gain.connect(dest)
+    oscillator.start()
+    this.fakeSpeakerCleanup = () => {
+      try {
+        oscillator.stop()
+        oscillator.disconnect()
+        gain.disconnect()
+      } catch {
+        /* already stopped */
+      }
+      void context.close().catch(() => undefined)
+    }
+    return dest.stream
+  }
+
+  private async startSpeaker(initial: boolean): Promise<void> {
+    if (this.speakerOn) return
+    try {
+      const stream = await this.captureSpeaker()
+      if (!this.audioContext || !this.audioDest) {
+        for (const item of stream.getTracks()) item.stop()
+        throw new Error('Audio mixing is unavailable.')
+      }
+      const track = stream.getAudioTracks()[0]
+      if (!track) {
+        for (const item of stream.getTracks()) item.stop()
+        throw new Error('No system audio track was found.')
+      }
+      this.speakerStream = stream
+      this.speakerTrack = track
+      track.onended = () => {
+        if (this.speakerTrack !== track) return
+        this.stopSpeaker()
+      }
+      const source = this.audioContext.createMediaStreamSource(stream)
+      const gain = this.audioContext.createGain()
+      gain.gain.value = 1
+      source.connect(gain)
+      gain.connect(this.audioDest)
+      this.speakerSource = source
+      this.speakerGain = gain
+      this.speakerOn = true
+      if (this.joined) this.sendState()
+      this.publish()
+    } catch (error) {
+      this.stopSpeaker(false)
+      const message = `Speaker audio is unavailable: ${errorMessage(error)}`
+      if (initial) this.appendNotice(message)
+      else this.error = message
+      this.publish()
+    }
+  }
+
+  private stopSpeaker(notify = true): void {
+    const wasOn = this.speakerOn
+    this.speakerOn = false
+    const track = this.speakerTrack
+    this.speakerTrack = null
+    const stream = this.speakerStream
+    this.speakerStream = null
+    if (track) track.onended = null
+    try {
+      this.speakerSource?.disconnect()
+      this.speakerGain?.disconnect()
+    } catch {
+      /* already disconnected */
+    }
+    this.speakerSource = null
+    this.speakerGain = null
+    this.fakeSpeakerCleanup?.()
+    this.fakeSpeakerCleanup = null
+    if (track) {
+      try {
+        track.stop()
+      } catch {
+        /* already stopped */
+      }
+    }
+    if (stream) {
+      for (const item of stream.getTracks()) {
+        try {
+          item.stop()
+        } catch {
+          /* already stopped */
+        }
+      }
+    }
+    if (notify && this.joined && wasOn) this.sendState()
+    if (notify) this.publish()
   }
 
   private waitForJoined(send: () => Promise<void>): Promise<void> {
@@ -494,6 +697,20 @@ export class MeetingEngine {
     for (const id of [...this.peers.keys()]) this.closePeer(id)
     this.stopScreenTracks()
     this.sharing = false
+    this.stopSpeaker(false)
+    try {
+      this.micSource?.disconnect()
+      this.micGain?.disconnect()
+    } catch {
+      /* already disconnected */
+    }
+    this.micSource = null
+    this.micGain = null
+    this.outTrack?.stop()
+    this.outTrack = null
+    if (this.audioContext) void this.audioContext.close().catch(() => undefined)
+    this.audioContext = null
+    this.audioDest = null
     const mic = this.micTrack
     const stream = this.micStream
     this.micTrack = null
@@ -640,7 +857,8 @@ export class MeetingEngine {
       ...self,
       audio: Boolean(this.micTrack),
       muted: this.muted,
-      sharing: this.sharing
+      sharing: this.sharing,
+      speaker: this.speakerOn
     })
     for (const peer of peers) {
       if (peer.id !== self.id) this.participants.set(peer.id, { ...peer })
@@ -765,7 +983,8 @@ export class MeetingEngine {
       }
     }
 
-    if (this.micTrack) pc.addTrack(this.micTrack, new MediaStream([this.micTrack]))
+    const sendTrack = this.outTrack ?? this.micTrack
+    if (sendTrack) pc.addTrack(sendTrack, new MediaStream([sendTrack]))
     if (this.screenTrack) pc.addTrack(this.screenTrack, new MediaStream([this.screenTrack]))
   }
 
@@ -918,7 +1137,8 @@ export class MeetingEngine {
     const state: MeetStateUpdate = {
       audio: Boolean(this.micTrack),
       muted: this.muted,
-      sharing: this.sharing
+      sharing: this.sharing,
+      speaker: this.speakerOn
     }
     window.smartide.meet.updateState(state)
   }
@@ -930,7 +1150,8 @@ export class MeetingEngine {
           ...selfRaw,
           audio: Boolean(this.micTrack),
           muted: this.muted,
-          sharing: this.sharing
+          sharing: this.sharing,
+          speaker: this.speakerOn
         }
       : null
     const peers: MeetPeerView[] = [...this.participants.values()]
@@ -959,6 +1180,7 @@ export class MeetingEngine {
       micAvailable: this.micAvailable,
       muted: this.muted,
       sharing: this.sharing,
+      speaker: this.speakerOn,
       localPreview: this.localPreview,
       sources: this.sources,
       loadingSources: this.loadingSources,
@@ -969,6 +1191,16 @@ export class MeetingEngine {
 
   private publish(): void {
     this.snapshot = this.buildSnapshot()
+    const status: MeetStatus = {
+      joined: this.joined,
+      muted: this.muted,
+      micAvailable: this.micAvailable
+    }
+    const key = `${status.joined}:${status.muted}:${status.micAvailable}`
+    if (key !== this.lastPublishedStatus) {
+      this.lastPublishedStatus = key
+      window.smartide.meet.publishStatus(status)
+    }
     for (const listener of this.listeners) listener()
   }
 }

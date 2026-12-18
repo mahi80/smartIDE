@@ -5,6 +5,7 @@ import type {
   EditorSnapshot,
   HighlightTarget,
   LicenseStatus,
+  MeetStatus,
   Mode,
   ProjectEntry,
   ProjectTree,
@@ -58,6 +59,11 @@ export function IdeApp(): ReactElement {
   const [collab, setCollab] = useState<CollabState>({ role: 'none' })
   const collabRoleRef = useRef<CollabState['role']>('none')
   const isGuest = collab.role === 'guest'
+  const [meetStatus, setMeetStatus] = useState<MeetStatus>({
+    joined: false,
+    muted: false,
+    micAvailable: false
+  })
   const [sideWidth, setSideWidth] = useState(() => loadLayoutNumber('smartide.layout.side', 260))
   const [chatWidth, setChatWidth] = useState(() => loadLayoutNumber('smartide.layout.chat', 384))
   const [browserWidth, setBrowserWidth] = useState(() => loadLayoutNumber('smartide.layout.browser', 520))
@@ -69,6 +75,21 @@ export function IdeApp(): ReactElement {
 
   useEffect(() => {
     return window.smartide.onIdeHighlight((target) => setHighlight({ ...target }))
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void window.smartide.meet
+      .status()
+      .then((status) => {
+        if (active) setMeetStatus(status)
+      })
+      .catch(() => undefined)
+    const off = window.smartide.meet.onStatus((status) => setMeetStatus(status))
+    return () => {
+      active = false
+      off()
+    }
   }, [])
 
   useEffect(() => {
@@ -494,6 +515,16 @@ export function IdeApp(): ReactElement {
           )}
         </div>
         <div className="ide-actions">
+          {isGuest && meetStatus.joined && (
+            <button
+              className={meetStatus.muted || !meetStatus.micAvailable ? 'on' : undefined}
+              onClick={() => window.smartide.meet.toggleMic()}
+              aria-pressed={meetStatus.muted || !meetStatus.micAvailable}
+              title="Meeting microphone — muted by default so the host does not hear you"
+            >
+              {!meetStatus.micAvailable ? 'Enable microphone' : meetStatus.muted ? 'Unmute mic' : 'Mute mic'}
+            </button>
+          )}
           {!isGuest && (
             <button onClick={() => void openFolder()} disabled={busy} title="Add another project folder">
               Add Project
