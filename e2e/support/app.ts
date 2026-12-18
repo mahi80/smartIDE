@@ -1,8 +1,9 @@
 import { test as base, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { resolvePython } from '../../src/main/pythonPath'
 import { FakeAnthropic } from './fakeAnthropic'
 
 export const REPO_ROOT = resolve(__dirname, '..', '..')
@@ -87,6 +88,13 @@ export async function launchSmartIde(fake: FakeAnthropic | null, options: Launch
     ELECTRON_DISABLE_SECURITY_WARNINGS: '1'
   })
   if (process.platform !== 'win32') env.SHELL = '/bin/bash'
+  if (process.platform === 'win32' && !options.env?.SMARTIDE_PYTHON) {
+    // The isolated LOCALAPPDATA hides the machine's Python from the app's own lookup.
+    const python = resolvePython()
+    if (spawnSync(python, ['--version'], { stdio: 'ignore', windowsHide: true, timeout: 10_000 }).status === 0) {
+      env.SMARTIDE_PYTHON = python
+    }
+  }
   if (fake) env.ANTHROPIC_BASE_URL = fake.url
   if (withKey && fake) env.ANTHROPIC_API_KEY = 'sk-ant-e2e-fake'
   Object.assign(env, options.env ?? {})

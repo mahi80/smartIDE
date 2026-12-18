@@ -76,7 +76,9 @@ test.describe('terminal', () => {
     const term = smart.ide.locator('.dock-terminal .xterm')
     await expect(term).toBeVisible({ timeout: 20_000 })
     await term.click()
-    await smart.ide.keyboard.type('pwd > pwd.out && echo E2E_$((40+2))\n')
+    await smart.ide.keyboard.type(
+      process.platform === 'win32' ? 'cd > pwd.out && echo E2E_42\n' : 'pwd > pwd.out && echo E2E_$((40+2))\n'
+    )
     await expect(smart.ide.locator('.dock-terminal .xterm-rows')).toContainText('E2E_42', { timeout: 20_000 })
     await expect.poll(() => existsSync(join(root, 'pwd.out'))).toBe(true)
     expect(readFileSync(join(root, 'pwd.out'), 'utf8').trim()).toBe(root)

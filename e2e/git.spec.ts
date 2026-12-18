@@ -224,27 +224,46 @@ test.describe('Git panel', () => {
     // ssh transport. A repo-local core.sshCommand stands in for ssh and runs the
     // remote command against a local folder: no network, no ssh daemon.
     const server = mkdtempSync(join(tmpdir(), 'smartide-e2e-sshsrv-'))
+    const serverPosix = server.replace(/\\/g, '/')
     const bare = join(server, 'team', 'demo.git')
     git('init', '-q', '--bare', '-b', 'main', bare)
     const fakeSsh = join(server, 'fake-ssh')
     writeFileSync(
       fakeSsh,
-      ['#!/bin/sh', '# simple ssh variant: $1 = host, $2 = remote command', `cd '${server}' || exit 1`, 'PATH="$(git --exec-path):$PATH" exec sh -c "$2"', ''].join('\n')
+      ['#!/bin/sh', '# simple ssh variant: $1 = host, $2 = remote command', `cd '${serverPosix}' || exit 1`, 'PATH="$(git --exec-path):$PATH" exec sh -c "$2"', ''].join('\n')
     )
     chmodSync(fakeSsh, 0o755)
     const root = makeProject({ 'a.txt': 'a' }, { git: true })
     const origin = 'e2e-host:team/demo.git'
-    gitOut(root, 'config', 'core.sshCommand', fakeSsh)
+    // Windows spawns the command through Git's sh, which needs forward slashes.
+    gitOut(root, 'config', 'core.sshCommand', process.platform === 'win32' ? `sh '${fakeSsh.replace(/\\/g, '/')}'` : fakeSsh)
     gitOut(root, 'config', 'ssh.variant', 'simple')
     gitOut(root, 'remote', 'add', 'origin', origin)
     gitOut(root, 'push', '-q', '-u', 'origin', 'main')
     writeFileSync(join(root, 'b.txt'), 'b')
 
+    // On Windows the app resolves its own git.exe, so a PATH wrapper never runs.
+    // Trace2 records the app's git argv and a pre-push hook records its env instead.
+    const recording = process.platform === 'win32' ? null : recordingGit()
+    const trace = join(server, 'git-trace.json')
+    const hookLog = join(server, 'hook-env.log')
+    if (!recording) {
+      writeFileSync(
+        join(root, '.git', 'hooks', 'pre-push'),
+        [
+          '#!/bin/sh',
+          `{ printf 'ARGS %s\\n' "$*"; env | grep -E '^GIT_CONFIG_(COUNT|KEY_|VALUE_)' || true; } >> '${hookLog.replace(/\\/g, '/')}'`,
+          ''
+        ].join('\n')
+      )
+    }
+
     // Tokens are configured, so a header would be added if the host matched.
-    const { bin, log } = recordingGit()
     const smart = await launchSmartIde(fake, {
       env: {
-        PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+        ...(recording
+          ? { PATH: `${recording.bin}${delimiter}${process.env.PATH ?? ''}` }
+          : { GIT_TRACE2_EVENT: trace.replace(/\\/g, '/') }),
         GITHUB_TOKEN: 'ghp_e2e_fake_token',
         GITLAB_TOKEN: 'glpat-e2e-fake-token'
       }
@@ -270,13 +289,29 @@ test.describe('Git panel', () => {
 
       // The app's own push and pull went through the recording git, with no
       // extra http header config at all.
-      expect(existsSync(log)).toBe(true)
-      const recorded = readFileSync(log, 'utf8')
-      expect(recorded).toMatch(/^ARGS -c core\.safecrlf=false push\b/m)
-      expect(recorded).toMatch(/^ARGS -c core\.safecrlf=false pull\b/m)
-      expect(recorded).not.toContain('GIT_CONFIG_COUNT')
-      expect(recorded).not.toContain('extraheader')
-      expect(recorded).not.toContain('Authorization')
+      if (recording) {
+        expect(existsSync(recording.log)).toBe(true)
+        const recorded = readFileSync(recording.log, 'utf8')
+        expect(recorded).toMatch(/^ARGS -c core\.safecrlf=false push\b/m)
+        expect(recorded).toMatch(/^ARGS -c core\.safecrlf=false pull\b/m)
+        expect(recorded).not.toContain('GIT_CONFIG_COUNT')
+        expect(recorded).not.toContain('extraheader')
+        expect(recorded).not.toContain('Authorization')
+      } else {
+        const events = readFileSync(trace, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => JSON.parse(line) as { event?: string; argv?: string[] })
+        const argv = events.filter((event) => event.event === 'start' && event.argv).map((event) => event.argv!.join(' '))
+        expect(argv.some((line) => / -c core\.safecrlf=false push\b/.test(line))).toBe(true)
+        expect(argv.some((line) => / -c core\.safecrlf=false pull\b/.test(line))).toBe(true)
+        expect(existsSync(hookLog)).toBe(true)
+        const env = readFileSync(hookLog, 'utf8')
+        expect(env).toMatch(/^ARGS origin\b/m)
+        expect(env).not.toContain('GIT_CONFIG_COUNT')
+        expect(env).not.toContain('extraheader')
+        expect(env).not.toContain('Authorization')
+      }
     } finally {
       await smart.close()
     }
