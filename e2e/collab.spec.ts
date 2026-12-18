@@ -23,6 +23,7 @@ async function openShare(smart: SmartIde) {
 
 test.describe('live session dialog', () => {
   test('sharing needs an open project', async ({ smart }) => {
+    await expect(smart.ide.locator('.ide-actions').getByRole('button', { name: /^(Share|Meet|Live|Guest|Reconnecting)$/ })).toHaveCount(0)
     const sheet = await openShare(smart)
     await expect(sheet).toContainText('Open a project folder first.')
     await expect(sheet.getByRole('button', { name: 'Start sharing' })).toBeDisabled()
