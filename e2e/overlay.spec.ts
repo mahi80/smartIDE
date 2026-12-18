@@ -121,6 +121,85 @@ test.describe('assistant overlay', () => {
     }, first.id)
     await expect(popup.locator('.interview-line').first()).toContainText('ANSWERED')
   })
+
+  test('Maya listens to the interviewer conversation and coaches in E', async ({ smart, fake }) => {
+    const firstReply =
+      'Say: The CAP theorem means a distributed store can only guarantee two of consistency, availability and partition tolerance.\n- Mention CP vs AP trade-offs.\nWatch out: the design document does not state the consistency model.'
+    const secondReply =
+      'Say: Use tokenization with a vault so card data never touches the underwriting service.\n- Mention PCI scope reduction.\n- Keep the vault keys in the HSM.'
+    fake.responder = (body) => {
+      const text = JSON.stringify(body)
+      if (text.includes('User question:')) {
+        return {
+          blocks: [{ type: 'text', text: 'Say: Lead with the AP trade-off, then explain the vault.' }]
+        }
+      }
+      if (!text.includes('New lines from the interviewer')) return undefined
+      return {
+        blocks: [{ type: 'text', text: text.includes('tokenization') ? secondReply : firstReply }]
+      }
+    }
+    const coach = smart.overlay.locator('.maya-coach')
+    await expect(coach).toBeVisible()
+    await expect(coach).toHaveAttribute('data-mood', 'idle')
+
+    await smart.overlay.evaluate(async () => {
+      await (window as any).smartide.transcript.append({
+        text: 'Explain the CAP theorem in distributed systems.',
+        question: true
+      })
+    })
+    const strip = coach.locator('.maya-coach-text')
+    await expect(strip).toContainText('Say: The CAP theorem', { timeout: 15_000 })
+    await expect(coach).toHaveAttribute('data-mood', 'happy')
+    const firstRequest = fake.messageRequests.find((request) =>
+      JSON.stringify(request.body).includes('New lines from the interviewer')
+    )
+    expect(firstRequest).toBeTruthy()
+    expect(JSON.stringify(firstRequest!.body)).toContain('Explain the CAP theorem in distributed systems.')
+
+    const before = fake.messageRequests.length
+    await smart.overlay.evaluate(async () => {
+      await (window as any).smartide.transcript.append({
+        text: 'We also need to cover PCI cardholder data.',
+        question: false
+      })
+      await (window as any).smartide.transcript.append({
+        text: 'How would you design tokenization for the underwriter?',
+        question: true
+      })
+    })
+    await expect(strip).toContainText('Say: Use tokenization', { timeout: 15_000 })
+    const coachRequests = fake.messageRequests
+      .slice(before)
+      .filter((request) => JSON.stringify(request.body).includes('New lines from the interviewer'))
+    expect(coachRequests).toHaveLength(1)
+    const secondBody = JSON.stringify(coachRequests[0].body)
+    expect(secondBody).toContain('We also need to cover PCI cardholder data.')
+    expect(secondBody).toContain('How would you design tokenization for the underwriter?')
+
+    await smart.overlay.getByRole('button', { name: 'Open Maya panel' }).click()
+    const dialog = smart.overlay.getByRole('dialog', { name: 'Maya coaching' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText('What I see')
+    await expect(dialog).toContainText('Interviewer transcript: 3 lines, 2 questions.')
+    await expect(dialog.locator('.maya-coach-trigger').last()).toContainText('tokenization')
+    await dialog.getByLabel('Ask Maya about the interview').fill('What should I lead with?')
+    await dialog.getByRole('button', { name: 'Send' }).click()
+    await expect(dialog.locator('.maya-item.maya-say').last()).toContainText(
+      'Lead with the AP trade-off',
+      { timeout: 15_000 }
+    )
+    await expect(dialog.locator('.maya-item.maya-user').last()).toContainText('What should I lead with?')
+    await smart.overlay.getByRole('button', { name: 'Close Maya coaching' }).click()
+    await expect(dialog).toHaveCount(0)
+
+    const modes = smart.overlay.locator('.composer .modes')
+    await modes.locator('button.mode').nth(1).click()
+    await expect(coach).toHaveCount(0)
+    await modes.locator('button.mode').nth(2).click()
+    await expect(coach).toBeVisible()
+  })
 })
 
 test.describe('settings', () => {

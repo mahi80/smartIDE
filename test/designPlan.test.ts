@@ -100,6 +100,25 @@ test('keeps dollar patterns in the plan prompt literal', () => {
   assert.equal(section.trim(), 'Budget cap is $& and $1 per claim; keep it literal.')
 })
 
+test('appends uploaded source documents to the plan prompt', () => {
+  const prompt = buildDesignPlanPrompt(template, 'Credit card underwriting assistant.', [
+    {
+      id: 'brd',
+      name: 'BRD-credit-card.pdf',
+      text: 'FR-40 Applicants upload pay stubs.\nNFR-40 Fraud checks finish under 300 ms.',
+      chars: 78,
+      truncated: false,
+      ocr: true
+    }
+  ])
+  assert.match(prompt, /Attached source documents/)
+  assert.ok(prompt.includes('### BRD-credit-card.pdf (78 chars, OCR)'))
+  assert.ok(prompt.includes('FR-40 Applicants upload pay stubs.'))
+  assert.ok(prompt.includes('appending FR-4, FR-5'))
+  assert.ok(DESIGN_PLAN_SYSTEM.includes('attached source documents'))
+  assert.ok(prompt.indexOf('Project prompt (already included verbatim in section 1):') < prompt.indexOf('Attached source documents'))
+})
+
 test('the plan system prompt requires the marker-wrapped complete document', () => {
   assert.ok(DESIGN_PLAN_SYSTEM.includes(DESIGN_DOC_START))
   assert.ok(DESIGN_PLAN_SYSTEM.includes(DESIGN_DOC_END))

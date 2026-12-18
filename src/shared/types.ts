@@ -403,6 +403,72 @@ export interface DesignReviseResult {
   canceled?: boolean
 }
 
+export interface DesignSourceInfo {
+  id: string
+  name: string
+  chars: number
+  truncated: boolean
+  ocr: boolean
+}
+
+export interface DesignSource extends DesignSourceInfo {
+  text: string
+}
+
+export interface DesignSourcesResult {
+  sources: DesignSourceInfo[]
+  errors: string[]
+}
+
+export interface DesignChangedEvent {
+  chars: number
+  at: number
+}
+
+export type MayaMood = 'idle' | 'working' | 'happy' | 'alert'
+
+export interface MayaGap {
+  severity: 'high' | 'medium' | 'low'
+  area: 'plan' | 'design' | 'both'
+  title: string
+  detail: string
+  fix: string
+}
+
+export interface MayaGapReport {
+  summary: string
+  gaps: MayaGap[]
+}
+
+export interface MayaGapRequest {
+  planPrompt: string
+}
+
+export interface MayaGapResult {
+  ok: boolean
+  report?: MayaGapReport
+  error?: string
+  canceled?: boolean
+}
+
+export interface MayaAskRequest {
+  question: string
+  context?: string
+}
+
+export interface MayaGuideRequest {
+  trigger: string
+  conversation: string
+  context?: string
+}
+
+export interface MayaAnswerResult {
+  ok: boolean
+  text?: string
+  error?: string
+  canceled?: boolean
+}
+
 export interface ChatAttachment {
   name: string
   mediaType: string
@@ -1223,8 +1289,21 @@ export interface SmartIdeApi {
   designSave(text: string): Promise<DesignDoc>
   designRevise(request: DesignReviseRequest): Promise<DesignReviseResult>
   designPlan(prompt: string): Promise<DesignReviseResult>
+  designSources(): Promise<DesignSourceInfo[]>
+  designAttachSources(): Promise<DesignSourcesResult>
+  designRemoveSource(id: string): Promise<DesignSourceInfo[]>
+  designClearSources(): Promise<DesignSourceInfo[]>
   designReviseCancel(): Promise<unknown>
   onDesignReviseDelta(callback: (delta: string) => void): () => void
+  onDesignChanged(callback: (event: DesignChangedEvent) => void): () => void
+  maya: {
+    ask(request: MayaAskRequest): Promise<MayaAnswerResult>
+    checkGaps(request: MayaGapRequest): Promise<MayaGapResult>
+    cancel(): Promise<unknown>
+    guide(request: MayaGuideRequest): Promise<MayaAnswerResult>
+    cancelGuide(): Promise<unknown>
+    onDelta(callback: (delta: string) => void): () => void
+  }
   toggleMaximize(): Promise<boolean>
   onMaximized(cb: (maximized: boolean) => void): () => void
   appVersion(): Promise<string>

@@ -9,7 +9,8 @@ import {
   Menu,
   screen,
   session,
-  shell
+  shell,
+  type WebContents
 } from 'electron'
 import Anthropic from '@anthropic-ai/sdk'
 import { execFile, execFileSync } from 'node:child_process'
@@ -34,6 +35,9 @@ import type {
   InterviewerCommand,
   InterviewerUiState,
   McpServerConfig,
+  MayaAskRequest,
+  MayaGapRequest,
+  MayaGuideRequest,
   MeetInputEvent,
   MeetServerEvent,
   MeetSignalPayload,
@@ -60,6 +64,20 @@ import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
 import { RemoteInput } from './collab/remoteInput'
 import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from './designChat'
+import {
+  askMaya,
+  cancelMaya,
+  cancelMayaGuide,
+  checkMayaGaps,
+  guideMayaConversation
+} from './maya'
+import {
+  attachDesignSources,
+  clearDesignSources,
+  designSourceTexts,
+  listDesignSources,
+  removeDesignSource
+} from './designSources'
 import { buildAcceptanceMatrix, formatAcceptanceSummary } from './acceptanceCore'
 import { exportAcceptancePdf } from './acceptance'
 import { pickChatAttachments } from './chatAttachments'
@@ -2073,9 +2091,11 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.designRead, () => readDesignDoc())
 
-  ipcMain.handle(IPC.designSave, (_event, text: unknown) =>
-    saveDesignDoc(String(text ?? ''))
-  )
+  ipcMain.handle(IPC.designSave, async (_event, text: unknown) => {
+    const saved = await saveDesignDoc(String(text ?? ''))
+    sendIde(IPC.designChanged, { chars: saved.text.length, at: Date.now() })
+    return saved
+  })
 
   const sendDesignDelta = (delta: string): void => {
     sendOverlay(IPC.designReviseDelta, delta)
@@ -2091,14 +2111,62 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.designPlan, async (_event, prompt: unknown) => {
-    const result = await generateDesignFromPlan(String(prompt ?? ''), sendDesignDelta)
+    const result = await generateDesignFromPlan(
+      String(prompt ?? ''),
+      sendDesignDelta,
+      await designSourceTexts()
+    )
     if (result.ok) await backupDesignDoc()
     return result
   })
 
+  ipcMain.handle(IPC.designSourcesList, () => listDesignSources())
+
+  ipcMain.handle(IPC.designSourcesAttach, () => attachDesignSources(dialogParent()))
+
+  ipcMain.handle(IPC.designSourcesRemove, (_event, id: unknown) =>
+    removeDesignSource(String(id ?? ''))
+  )
+
+  ipcMain.handle(IPC.designSourcesClear, () => clearDesignSources())
+
   ipcMain.handle(IPC.designReviseCancel, () => {
     cancelDesignRevise()
   })
+
+  const deltaTo = (sender: WebContents): ((delta: string) => void) => {
+    return (delta: string): void => {
+      if (!sender.isDestroyed()) sender.send(IPC.mayaDelta, delta)
+    }
+  }
+
+  const editorExcerpt = (): string => {
+    if (!editorSnapshot) return ''
+    const selection = editorSnapshot.selection?.text ?? ''
+    const body = (selection || editorSnapshot.windowText || '').trim()
+    if (!body) return ''
+    return `${editorSnapshot.name}${selection ? ' (highlighted selection)' : ''}:\n${body}`
+  }
+
+  ipcMain.handle(IPC.mayaAsk, (event, request: unknown) =>
+    askMaya((request ?? {}) as MayaAskRequest, deltaTo(event.sender))
+  )
+
+  ipcMain.handle(IPC.mayaCheckGaps, (event, request: unknown) =>
+    checkMayaGaps((request ?? {}) as MayaGapRequest, deltaTo(event.sender))
+  )
+
+  ipcMain.handle(IPC.mayaCancel, () => cancelMaya())
+
+  ipcMain.handle(IPC.mayaGuide, (event, request: unknown) =>
+    guideMayaConversation(
+      (request ?? {}) as MayaGuideRequest,
+      deltaTo(event.sender),
+      editorExcerpt()
+    )
+  )
+
+  ipcMain.handle(IPC.mayaGuideCancel, () => cancelMayaGuide())
 
   const acceptanceMatrix = async () => {
     const doc = await readDesignDoc().catch(() => ({ path: '', text: '' }))

@@ -22,6 +22,7 @@ import { GuideAvatar } from './GuideAvatar'
 import { highlightToHtml } from './highlight'
 import { InterviewerPanel } from './InterviewerPanel'
 import { MarkdownLite } from './MarkdownLite'
+import { MayaCoach } from './MayaCoach'
 import { MeetDialog } from './MeetDialog'
 import { MOD_ALT } from './platform'
 import { SettingsPanel } from './SettingsPanel'
@@ -95,6 +96,7 @@ export default function App(): ReactElement {
   const [collabRoots, setCollabRoots] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
   const [callItems, setCallItems] = useState<TranscriptEntry[]>([])
+  const [transcriptReady, setTranscriptReady] = useState(false)
   const [transcriptOpen, setTranscriptOpen] = useState(true)
   const [transcriptPath, setTranscriptPath] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
@@ -110,6 +112,13 @@ export default function App(): ReactElement {
     () => highlightToHtml(editor?.selection?.text ?? editor?.windowText ?? ''),
     [editor?.selection?.text, editor?.windowText]
   )
+  const lastAnswer = useMemo(() => {
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index]
+      if (item.role === 'assistant' && !item.error && item.text.trim()) return item.text
+    }
+    return ''
+  }, [items])
   const listenerRef = useRef<SystemAudioListener | null>(null)
   const startingRef = useRef(false)
   const autoAnswerRef = useRef(false)
@@ -539,9 +548,13 @@ export default function App(): ReactElement {
         if (cancelled) return
         setTranscriptPath(state.path)
         setCallItems((previous) => mergeEntries(state.entries, previous))
+        setTranscriptReady(true)
       })
       .catch((error) => {
-        if (!cancelled) setListenNotice(`Could not load the transcript: ${cleanError(error)}`)
+        if (!cancelled) {
+          setListenNotice(`Could not load the transcript: ${cleanError(error)}`)
+          setTranscriptReady(true)
+        }
       })
     return () => {
       cancelled = true
@@ -699,6 +712,16 @@ export default function App(): ReactElement {
           onAnswer={answerFromCall}
           onOpenFile={() => void openTranscriptFile()}
         />
+
+        {collab.role !== 'guest' && (
+          <MayaCoach
+            mode={mode}
+            listening={mode !== 'plan' && listening}
+            transcript={callItems}
+            ready={transcriptReady}
+            lastAnswer={lastAnswer}
+          />
+        )}
 
         <div className="messages" ref={listRef}>
           {items.map((item) => (

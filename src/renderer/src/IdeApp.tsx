@@ -22,6 +22,7 @@ import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 import { GitPanel } from './GitPanel'
 import { LicenseCard, LicenseDialog } from './LicenseCard'
+import { Maya } from './Maya'
 import { MOD } from './platform'
 import { RunsPanel } from './RunsPanel'
 import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
@@ -863,6 +864,8 @@ export function IdeApp(): ReactElement {
           <BrowserPanel open={browserOpen} width={browserWidth} onClose={() => setBrowserOpen(false)} />
         )}
       </div>
+
+      {!isGuest && <Maya />}
 
       <footer className="ide-foot">
         <span>

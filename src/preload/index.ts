@@ -34,8 +34,11 @@ import type {
   MeetStateUpdate,
   MeetStatus,
   DesignDoc,
+  DesignChangedEvent,
   DesignReviseRequest,
   DesignReviseResult,
+  DesignSourceInfo,
+  DesignSourcesResult,
   EditorFileChanged,
   EditorSnapshot,
   EvalProgress,
@@ -54,6 +57,11 @@ import type {
   McpSaveResult,
   McpServerConfig,
   McpServerView,
+  MayaAnswerResult,
+  MayaAskRequest,
+  MayaGapRequest,
+  MayaGapResult,
+  MayaGuideRequest,
   Mode,
   ModelListResult,
   OpenedFile,
@@ -146,9 +154,30 @@ contextBridge.exposeInMainWorld('smartide', {
     ipcRenderer.invoke(IPC.designRevise, request) as Promise<DesignReviseResult>,
   designPlan: (prompt: string) =>
     ipcRenderer.invoke(IPC.designPlan, prompt) as Promise<DesignReviseResult>,
+  designSources: () =>
+    ipcRenderer.invoke(IPC.designSourcesList) as Promise<DesignSourceInfo[]>,
+  designAttachSources: () =>
+    ipcRenderer.invoke(IPC.designSourcesAttach) as Promise<DesignSourcesResult>,
+  designRemoveSource: (id: string) =>
+    ipcRenderer.invoke(IPC.designSourcesRemove, id) as Promise<DesignSourceInfo[]>,
+  designClearSources: () =>
+    ipcRenderer.invoke(IPC.designSourcesClear) as Promise<DesignSourceInfo[]>,
   designReviseCancel: () => ipcRenderer.invoke(IPC.designReviseCancel),
   onDesignReviseDelta: (callback: (delta: string) => void) =>
     subscribe(IPC.designReviseDelta, callback),
+  onDesignChanged: (callback: (event: DesignChangedEvent) => void) =>
+    subscribe(IPC.designChanged, callback),
+  maya: {
+    ask: (request: MayaAskRequest) =>
+      ipcRenderer.invoke(IPC.mayaAsk, request) as Promise<MayaAnswerResult>,
+    checkGaps: (request: MayaGapRequest) =>
+      ipcRenderer.invoke(IPC.mayaCheckGaps, request) as Promise<MayaGapResult>,
+    cancel: () => ipcRenderer.invoke(IPC.mayaCancel),
+    guide: (request: MayaGuideRequest) =>
+      ipcRenderer.invoke(IPC.mayaGuide, request) as Promise<MayaAnswerResult>,
+    cancelGuide: () => ipcRenderer.invoke(IPC.mayaGuideCancel),
+    onDelta: (callback: (delta: string) => void) => subscribe(IPC.mayaDelta, callback)
+  },
   toggleMaximize: () => ipcRenderer.invoke(IPC.windowToggleMaximize) as Promise<boolean>,
   onMaximized: (callback: (maximized: boolean) => void) =>
     subscribe(IPC.windowMaximized, callback),

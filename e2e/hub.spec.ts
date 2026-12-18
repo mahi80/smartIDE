@@ -872,4 +872,170 @@ test.describe('Design tab in the assistant', () => {
     await expect(dock.locator('.chat-compose textarea')).toBeVisible()
     await expect(viewTabs.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
   })
+
+  test('uploads BRD, email and notes files into the Plan tab and generates from them', async ({ smart, fake }) => {
+    await openProject(smart, makeProject({ 'a.py': '' }))
+    const notesFile = join(smart.home, 'BRD-credit-card.md')
+    writeFileSync(
+      notesFile,
+      '# Business requirements\n- FR-40 Applicants upload pay stubs.\n- NFR-40 Fraud checks finish under 300 ms.\n'
+    )
+    const emailFile = join(smart.home, 'underwriting-email.eml')
+    writeFileSync(
+      emailFile,
+      'From: risk@example.com\nSubject: Underwriting rules\nManual review is required when the score is below 600.\n'
+    )
+
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByRole('tab', { name: 'Design' }).click()
+    await expect(dock.getByLabel('Plan prompt')).toBeVisible()
+    await expect(dock.getByRole('button', { name: 'Generate design' })).toBeDisabled()
+
+    await smart.pickOpen([notesFile, emailFile])
+    await dock.getByRole('button', { name: 'Upload documents' }).click()
+    await expect(dock.locator('.design-source')).toHaveCount(2)
+    await expect(dock.locator('.design-source-list')).toContainText('BRD-credit-card.md')
+    await expect(dock.locator('.design-source-list')).toContainText('underwriting-email.eml')
+    await expect(dock.getByRole('button', { name: 'Generate design' })).toBeEnabled()
+
+    fake.reply(
+      '# Credit card underwriting\n\n## 11. Functional requirements\n- FR-1 Applicants upload pay stubs.\n- FR-4 Manual review below a score of 600.\n'
+    )
+    await dock.getByRole('button', { name: 'Generate design' }).click()
+    await expect(dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 })
+    await expect(dock.getByLabel('Design document')).toHaveValue(/# Credit card underwriting/)
+
+    const sent = JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})
+    expect(sent).toContain('Attached source documents')
+    expect(sent).toContain('FR-40 Applicants upload pay stubs.')
+    expect(sent).toContain('Manual review is required when the score is below 600.')
+    expect(sent).toContain('appending FR-4, FR-5')
+
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Plan', exact: true }).click()
+    await dock.getByRole('button', { name: 'Remove underwriting-email.eml' }).click()
+    await expect(dock.locator('.design-source')).toHaveCount(1)
+    await expect(dock.locator('.design-source-list')).not.toContainText('underwriting-email.eml')
+    const remaining = await smart.ide.evaluate(() => window.smartide.designSources())
+    expect(remaining.map((source: { name: string }) => source.name)).toEqual(['BRD-credit-card.md'])
+
+    await dock.getByRole('button', { name: 'Clear' }).click()
+    await expect(dock.locator('.design-source')).toHaveCount(0)
+    await expect(dock.getByRole('button', { name: 'Generate design' })).toBeDisabled()
+  })
+})
+
+test.describe('Maya avatar', () => {
+  test('checks plan and design for gaps and applies approved fixes', async ({ smart, fake }) => {
+    await openProject(smart, makeProject({ 'a.py': '' }))
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByRole('tab', { name: 'Design' }).click()
+    const planPrompt = dock.getByLabel('Plan prompt')
+    await expect(planPrompt).toBeVisible()
+    await planPrompt.fill(
+      'Credit card underwriting app. FR-1 apply, FR-2 KYC. NFR-8 audit logs kept 180 days.'
+    )
+    await expect
+      .poll(() => smart.ide.evaluate(() => window.localStorage.getItem('smartide.design.planPrompt.v1')))
+      .toContain('Credit card underwriting app')
+
+    const avatar = smart.ide.getByRole('button', { name: 'Maya assistant' })
+    await expect(avatar).toBeVisible()
+    await expect(avatar).toHaveAttribute('data-mood', 'idle')
+    await avatar.click()
+    const panel = smart.ide.getByRole('dialog', { name: 'Maya' })
+    await expect(panel).toBeVisible()
+    await expect(panel.locator('.maya-see')).toContainText('Design document:')
+    await expect(panel.locator('.maya-see')).toContainText('Plan prompt:')
+
+    await panel.getByRole('button', { name: "What's running?" }).click()
+    await expect(panel.locator('.maya-say').last()).toContainText("Here's what I see:")
+
+    fake.reply(
+      JSON.stringify({
+        summary: 'Two gaps found between the plan and the design document.',
+        gaps: [
+          {
+            severity: 'high',
+            area: 'plan',
+            title: 'NFR-8 audit log retention missing',
+            detail: 'The plan asks for 180 days of audit logs but is not numbered.',
+            fix: 'Keep audit logs for 180 days.'
+          },
+          {
+            severity: 'high',
+            area: 'design',
+            title: 'NFR-9 fraud review SLA missing',
+            detail: 'The design document does not cover fraud review latency.',
+            fix: 'State that fraud checks finish within 300 ms.'
+          }
+        ]
+      })
+    )
+    await panel.getByRole('button', { name: 'Check plan & design' }).click()
+    await expect(panel.locator('.maya-gap')).toHaveCount(2, { timeout: 30_000 })
+    await expect(panel.locator('.maya-gap').first()).toContainText('NFR-8 audit log retention missing')
+    const gapRequest = JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})
+    expect(gapRequest).toContain('Credit card underwriting app')
+    expect(gapRequest).toContain('NFR-8 audit logs kept 180 days')
+    expect(gapRequest).toContain('Maya')
+
+    await panel.getByRole('button', { name: 'Add to plan' }).click()
+    const planProposal = panel.locator('.maya-proposal').last()
+    await expect(planProposal).toContainText('Add "NFR-8 audit log retention missing" to the plan prompt?')
+    await planProposal.getByRole('button', { name: 'Approve', exact: true }).click()
+    await expect(planProposal).toContainText('Added to the plan prompt in Design > Plan.')
+    await expect(planPrompt).toHaveValue(/NFR-8 audit log retention missing: Keep audit logs for 180 days\./)
+    const storedPlan = await smart.ide.evaluate(() =>
+      window.localStorage.getItem('smartide.design.planPrompt.v1')
+    )
+    expect(storedPlan).toContain('NFR-8 audit log retention missing: Keep audit logs for 180 days.')
+
+    fake.reply(
+      '<<<DESIGN_DOC\n# Design\n\n## Requirements\n- NFR-9 Fraud review finishes within 300 ms.\n>>>DESIGN_DOC'
+    )
+    await panel.getByRole('button', { name: 'Fix in design' }).click()
+    const fixProposal = panel.locator('.maya-proposal').last()
+    await expect(fixProposal).toContainText('Fix "NFR-9 fraud review SLA missing" in the design document?')
+    await fixProposal.getByRole('button', { name: 'Approve', exact: true }).click()
+    await expect(fixProposal).toContainText('Saved into the design document', { timeout: 30_000 })
+    const savedDoc = await smart.ide.evaluate(() => window.smartide.designDoc())
+    expect(savedDoc.text).toContain('NFR-9 Fraud review finishes within 300 ms.')
+
+    await panel.getByRole('button', { name: 'Close Maya' }).click()
+    await expect(smart.ide.getByRole('dialog', { name: 'Maya' })).toHaveCount(0)
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    await expect(dock.getByLabel('Design document')).toHaveValue(/NFR-9 Fraud review finishes within 300 ms/)
+  })
+
+  test('mood follows live work and pausing waits for approval', async ({ smart, fake }) => {
+    await openProject(smart, makeProject({ 'a.py': '' }))
+    const avatar = smart.ide.getByRole('button', { name: 'Maya assistant' })
+    await expect(avatar).toHaveAttribute('data-mood', 'idle')
+
+    fake.enqueue({ blocks: [{ type: 'text', text: 'late answer' }], delayMs: 6_000 })
+    await ask(smart, 'take your time')
+    await expect(smart.ide.locator('.chat-working')).toBeVisible()
+    await expect(avatar).toHaveAttribute('data-mood', 'working')
+
+    await avatar.click()
+    const panel = smart.ide.getByRole('dialog', { name: 'Maya' })
+    await panel.getByRole('button', { name: 'Pause everything' }).click()
+    const proposal = panel.locator('.maya-proposal').last()
+    await expect(proposal).toContainText('Pause active work?')
+    await proposal.getByRole('button', { name: 'Approve', exact: true }).click()
+    await expect(proposal).toContainText('Stopped the current assistant reply.')
+    await expect(smart.ide.locator('.chat-working')).toHaveCount(0)
+    await expect(avatar).toHaveAttribute('data-mood', 'idle')
+    await panel.getByRole('button', { name: 'Close Maya' }).click()
+
+    fake.enqueue({ blocks: [], status: 401 })
+    await ask(smart, 'hello?')
+    await expect(smart.ide.locator('.chat-entry.assistant.error')).toContainText('The API key was rejected (401)')
+    await expect(avatar).toHaveAttribute('data-mood', 'alert')
+
+    fake.reply('Back online.')
+    await ask(smart, 'again')
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Back online.')
+    await expect(avatar).toHaveAttribute('data-mood', 'happy')
+  })
 })

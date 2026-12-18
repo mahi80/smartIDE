@@ -56,7 +56,11 @@ module.exports = {
     },
     'python/**'
   ],
-  asarUnpack: ['node_modules/onnxruntime-node/**', 'node_modules/node-pty/**'],
+  asarUnpack: [
+    'node_modules/onnxruntime-node/**',
+    'node_modules/node-pty/**',
+    'node_modules/@llamaindex/**'
+  ],
   win: windowsCert
     ? {
         target: 'nsis',

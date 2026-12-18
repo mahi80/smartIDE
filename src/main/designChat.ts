@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { net } from 'electron'
-import type { DesignReviseResult } from '../shared/types'
+import type { DesignReviseResult, DesignSource } from '../shared/types'
+import { normalizeDesignSources } from '../shared/designSources'
 import { startClaudeCliRun } from './claudeCli'
 import {
   buildDesignRevisePrompt,
@@ -27,8 +28,20 @@ import {
 
 const MAX_TOKENS = 24000
 const CLI_TIMEOUT_MS = 600_000
+const DEFAULT_LIMIT_MESSAGE =
+  'The design document hit the model output limit. Ask for a smaller change or shorten the document.'
 const NO_KEY =
   'No Anthropic or OpenRouter API key. Add one in Settings, or set ANTHROPIC_API_KEY before launching SmartIDE.'
+
+export interface ModelStreamState {
+  canceled: boolean
+  stop: () => void
+}
+
+interface StreamOptions {
+  maxTokens?: number
+  limitMessage?: string
+}
 
 interface OpenRouterChunk {
   error?: { message?: string }
@@ -39,12 +52,7 @@ interface OpenRouterChunk {
   }>
 }
 
-interface ReviseState {
-  canceled: boolean
-  stop: () => void
-}
-
-let active: ReviseState | null = null
+let active: ModelStreamState | null = null
 
 export function cancelDesignRevise(): void {
   if (!active) return
@@ -70,11 +78,19 @@ export async function reviseDesignDocument(
 
 export async function generateDesignFromPlan(
   rawPrompt: string,
-  onDelta: (delta: string) => void
+  onDelta: (delta: string) => void,
+  sources: ReadonlyArray<DesignSource> = []
 ): Promise<DesignReviseResult> {
   const prompt = String(rawPrompt ?? '').replace(/\r\n/g, '\n').trim()
-  if (prompt.length < 8) return { ok: false, error: 'Describe your project in 3-4 lines first.' }
+  const docs = normalizeDesignSources(sources)
+  if (prompt.length < 8 && !docs.length) {
+    return { ok: false, error: 'Describe your project in 3-4 lines first, or upload a BRD, notes or transcript.' }
+  }
   if (prompt.length > 4000) return { ok: false, error: 'Keep the plan prompt under 4,000 characters.' }
+  const planPrompt =
+    prompt.length >= 8
+      ? prompt
+      : 'Build the project described in the attached source documents (BRD, emails, meeting notes or transcripts).'
   let template: string
   try {
     template = await readDesignTemplate()
@@ -83,7 +99,7 @@ export async function generateDesignFromPlan(
   }
   return runDesignGeneration(
     DESIGN_PLAN_SYSTEM,
-    buildDesignPlanPrompt(template, prompt),
+    buildDesignPlanPrompt(template, planPrompt, docs),
     'Generated the design document from the plan.',
     'The model did not return a complete design document. Nothing was changed.',
     onDelta
@@ -99,7 +115,7 @@ async function runDesignGeneration(
 ): Promise<DesignReviseResult> {
   if (active) return { ok: false, error: 'The design document is already being updated.' }
 
-  const state: ReviseState = { canceled: false, stop: () => undefined }
+  const state: ModelStreamState = { canceled: false, stop: () => undefined }
   active = state
   const emit = (delta: string): void => {
     if (!delta) return
@@ -111,65 +127,7 @@ async function runDesignGeneration(
   }
 
   try {
-    const provider = resolveProvider()
-    let raw = ''
-    if (provider === 'qoder') {
-      const run = startQoderRun({
-        prompt: `${system}\n\n${prompt}`,
-        model: resolveQoderModel(),
-        onText: emit,
-        timeoutMs: CLI_TIMEOUT_MS
-      })
-      state.stop = () => run.cancel()
-      raw = await run.done
-    } else if (provider === 'claude-cli') {
-      const run = startClaudeCliRun({
-        prompt: `${system}\n\n${prompt}`,
-        model: resolveClaudeCliModel(),
-        onText: emit,
-        timeoutMs: CLI_TIMEOUT_MS
-      })
-      state.stop = () => run.cancel()
-      raw = await run.done
-    } else if (isCompatProvider(provider)) {
-      const target = await resolveCompatTarget(provider)
-      raw = await compatRevise(
-        {
-          url: target.endpoint,
-          headers: target.headers,
-          model: target.model,
-          label: target.label,
-          host: target.host,
-          maxTokensField: target.maxTokensField,
-          includeUsage: target.includeUsage
-        },
-        system,
-        prompt,
-        emit,
-        state
-      )
-    } else if (provider === 'bedrock') {
-      const config = resolveBedrockConfig()
-      if (!config) {
-        throw new Error(
-          'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
-        )
-      }
-      const controller = new AbortController()
-      state.stop = () => controller.abort()
-      const result = await bedrockText({
-        config,
-        model: resolveBedrockModel(),
-        system,
-        prompt,
-        maxTokens: 8192,
-        signal: controller.signal
-      })
-      if (result.text) emit(result.text)
-      raw = result.text
-    } else {
-      raw = await anthropicOrOpenRouter(system, prompt, emit, state)
-    }
+    const raw = await streamModelText(system, prompt, emit, state)
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
     const parsed = parseRevisedDesign(raw, fallbackSummary)
     if (!parsed) return { ok: false, error: parseError }
@@ -183,17 +141,88 @@ async function runDesignGeneration(
   }
 }
 
+export async function streamModelText(
+  system: string,
+  prompt: string,
+  emit: (delta: string) => void,
+  state: ModelStreamState,
+  options: StreamOptions = {}
+): Promise<string> {
+  const provider = resolveProvider()
+  if (provider === 'qoder') {
+    const run = startQoderRun({
+      prompt: `${system}\n\n${prompt}`,
+      model: resolveQoderModel(),
+      onText: emit,
+      timeoutMs: CLI_TIMEOUT_MS
+    })
+    state.stop = () => run.cancel()
+    return run.done
+  }
+  if (provider === 'claude-cli') {
+    const run = startClaudeCliRun({
+      prompt: `${system}\n\n${prompt}`,
+      model: resolveClaudeCliModel(),
+      onText: emit,
+      timeoutMs: CLI_TIMEOUT_MS
+    })
+    state.stop = () => run.cancel()
+    return run.done
+  }
+  if (isCompatProvider(provider)) {
+    const target = await resolveCompatTarget(provider)
+    return compatRevise(
+      {
+        url: target.endpoint,
+        headers: target.headers,
+        model: target.model,
+        label: target.label,
+        host: target.host,
+        maxTokensField: target.maxTokensField,
+        includeUsage: target.includeUsage
+      },
+      system,
+      prompt,
+      emit,
+      state,
+      options
+    )
+  }
+  if (provider === 'bedrock') {
+    const config = resolveBedrockConfig()
+    if (!config) {
+      throw new Error(
+        'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
+      )
+    }
+    const controller = new AbortController()
+    state.stop = () => controller.abort()
+    const result = await bedrockText({
+      config,
+      model: resolveBedrockModel(),
+      system,
+      prompt,
+      maxTokens: Math.min(options.maxTokens ?? MAX_TOKENS, 8192),
+      signal: controller.signal
+    })
+    if (result.text) emit(result.text)
+    return result.text
+  }
+  return anthropicOrOpenRouter(system, prompt, emit, state, options)
+}
+
 async function anthropicOrOpenRouter(
   system: string,
   prompt: string,
   emit: (delta: string) => void,
-  state: ReviseState
+  state: ModelStreamState,
+  options: StreamOptions
 ): Promise<string> {
   const apiKey = resolveApiKey()
   let directError: unknown = null
   if (apiKey) {
     try {
-      return await anthropicRevise(apiKey, system, prompt, emit, state)
+      return await anthropicRevise(apiKey, system, prompt, emit, state, options)
     } catch (error) {
       if (state.canceled) throw error
       directError = error
@@ -202,7 +231,7 @@ async function anthropicOrOpenRouter(
   const fallbackKey = resolveOpenRouterKey()
   if (!fallbackKey) throw directError ?? new Error(NO_KEY)
   try {
-    return await openRouterRevise(fallbackKey, system, prompt, emit, state)
+    return await openRouterRevise(fallbackKey, system, prompt, emit, state, options)
   } catch (error) {
     if (state.canceled) throw error
     if (directError) {
@@ -219,12 +248,13 @@ async function anthropicRevise(
   system: string,
   prompt: string,
   emit: (delta: string) => void,
-  state: ReviseState
+  state: ModelStreamState,
+  options: StreamOptions
 ): Promise<string> {
   const client = new Anthropic({ apiKey })
   const stream = client.messages.stream({
     model: resolveModel(),
-    max_tokens: MAX_TOKENS,
+    max_tokens: options.maxTokens ?? MAX_TOKENS,
     system,
     messages: [{ role: 'user', content: prompt }]
   })
@@ -241,9 +271,7 @@ async function anthropicRevise(
     if (text) emit(text)
   }
   if (final.stop_reason === 'max_tokens') {
-    throw new Error(
-      'The design document hit the model output limit. Ask for a smaller change or shorten the document.'
-    )
+    throw new Error(options.limitMessage ?? DEFAULT_LIMIT_MESSAGE)
   }
   return text
 }
@@ -253,7 +281,8 @@ async function openRouterRevise(
   system: string,
   prompt: string,
   emit: (delta: string) => void,
-  state: ReviseState
+  state: ModelStreamState,
+  options: StreamOptions
 ): Promise<string> {
   return compatRevise(
     {
@@ -271,7 +300,8 @@ async function openRouterRevise(
     system,
     prompt,
     emit,
-    state
+    state,
+    options
   )
 }
 
@@ -288,7 +318,8 @@ async function compatRevise(
   system: string,
   prompt: string,
   emit: (delta: string) => void,
-  state: ReviseState
+  state: ModelStreamState,
+  options: StreamOptions
 ): Promise<string> {
   const controller = new AbortController()
   state.stop = () => controller.abort()
@@ -300,7 +331,7 @@ async function compatRevise(
       headers: target.headers,
       body: JSON.stringify({
         model: target.model,
-        [target.maxTokensField ?? 'max_tokens']: MAX_TOKENS,
+        [target.maxTokensField ?? 'max_tokens']: options.maxTokens ?? MAX_TOKENS,
         stream: true,
         ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
         messages: [
@@ -354,9 +385,7 @@ async function compatRevise(
     }
   }
   if (truncated) {
-    throw new Error(
-      'The design document hit the model output limit. Ask for a smaller change or shorten the document.'
-    )
+    throw new Error(options.limitMessage ?? DEFAULT_LIMIT_MESSAGE)
   }
   return text
 }
@@ -365,7 +394,7 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function friendlyError(error: unknown): string {
+export function friendlyError(error: unknown): string {
   if (!(error instanceof Error)) return String(error)
   if (/Qoder CLI not found|Claude Code CLI not found|not signed in/i.test(error.message)) {
     return error.message

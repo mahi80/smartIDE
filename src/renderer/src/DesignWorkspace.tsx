@@ -5,6 +5,7 @@ import type {
   AcceptanceMatrix,
   AcceptanceStatus,
   DesignDoc,
+  DesignSourceInfo,
   EvalProgress,
   EvalReport
 } from '../../shared/types'
@@ -29,6 +30,16 @@ const ACCEPTANCE_STATUS_LABEL: Record<AcceptanceStatus, string> = {
 }
 
 let nextId = 1
+
+const PLAN_PROMPT_KEY = 'smartide.design.planPrompt.v1'
+
+function readStoredPlanPrompt(): string {
+  try {
+    return window.localStorage.getItem(PLAN_PROMPT_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
 
 function AcceptanceScreenshots({
   evidence
@@ -105,12 +116,21 @@ export function DesignWorkspace({
   const [evalProgress, setEvalProgress] = useState<EvalProgress | null>(null)
   const [evalError, setEvalError] = useState<string | null>(null)
   const [evalNotice, setEvalNotice] = useState<string | null>(null)
-  const [planPrompt, setPlanPrompt] = useState('')
+  const [planPrompt, setPlanPrompt] = useState(readStoredPlanPrompt)
+  const [sources, setSources] = useState<DesignSourceInfo[]>([])
+  const [sourcesBusy, setSourcesBusy] = useState(false)
+  const [sourcesNotice, setSourcesNotice] = useState<string | null>(null)
   const [designProgress, setDesignProgress] = useState(0)
   const designDeltaRef = useRef(0)
   const designProgressAtRef = useRef(0)
   const designChatRef = useRef<HTMLDivElement>(null)
+  const designDocRef = useRef<DesignDoc | null>(null)
+  const designDraftRef = useRef('')
+  const designBusyRef = useRef(false)
   const designDirty = designDoc !== null && designDraft !== designDoc.text
+  designDocRef.current = designDoc
+  designDraftRef.current = designDraft
+  designBusyRef.current = designBusy
 
   useEffect(() => {
     let cancelled = false
@@ -130,9 +150,56 @@ export function DesignWorkspace({
   }, [])
 
   useEffect(() => {
+    let cancelled = false
+    void window.smartide
+      .designSources()
+      .then((list) => {
+        if (!cancelled) setSources(list)
+      })
+      .catch((error) => {
+        if (!cancelled) setSourcesNotice(cleanError(error))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
     const log = designChatRef.current
     if (log) log.scrollTop = log.scrollHeight
   }, [designChat, designProgress])
+
+  useEffect(() => {
+    try {
+      if (planPrompt) window.localStorage.setItem(PLAN_PROMPT_KEY, planPrompt)
+      else window.localStorage.removeItem(PLAN_PROMPT_KEY)
+    } catch {
+      /* storage unavailable */
+    }
+    window.dispatchEvent(new Event('smartide:plan-prompt-changed'))
+  }, [planPrompt])
+
+  useEffect(() => {
+    const adopt = (): void => setPlanPrompt(readStoredPlanPrompt())
+    window.addEventListener('smartide:plan-prompt', adopt)
+    return () => window.removeEventListener('smartide:plan-prompt', adopt)
+  }, [])
+
+  useEffect(() => {
+    return window.smartide.onDesignChanged(() => {
+      void window.smartide
+        .designDoc()
+        .then((doc) => {
+          if (designBusyRef.current) return
+          if (designDraftRef.current !== (designDocRef.current?.text ?? '')) return
+          designDocRef.current = doc
+          designDraftRef.current = doc.text
+          setDesignDoc(doc)
+          setDesignDraft(doc.text)
+        })
+        .catch(() => undefined)
+    })
+  }, [])
 
   useEffect(() => {
     const offDelta = window.smartide.onDesignReviseDelta((delta: string) => {
@@ -280,18 +347,66 @@ export function DesignWorkspace({
     }
   }
 
+  const attachSources = async (): Promise<void> => {
+    if (sourcesBusy || designBusy) return
+    setSourcesBusy(true)
+    setSourcesNotice(null)
+    try {
+      const result = await window.smartide.designAttachSources()
+      setSources(result.sources)
+      if (result.errors.length) setSourcesNotice(result.errors.join(' '))
+    } catch (error) {
+      setSourcesNotice(cleanError(error))
+    } finally {
+      setSourcesBusy(false)
+    }
+  }
+
+  const removeSource = async (id: string): Promise<void> => {
+    if (sourcesBusy || designBusy) return
+    setSourcesBusy(true)
+    setSourcesNotice(null)
+    try {
+      setSources(await window.smartide.designRemoveSource(id))
+    } catch (error) {
+      setSourcesNotice(cleanError(error))
+    } finally {
+      setSourcesBusy(false)
+    }
+  }
+
+  const clearSources = async (): Promise<void> => {
+    if (sourcesBusy || designBusy) return
+    setSourcesBusy(true)
+    setSourcesNotice(null)
+    try {
+      setSources(await window.smartide.designClearSources())
+    } catch (error) {
+      setSourcesNotice(cleanError(error))
+    } finally {
+      setSourcesBusy(false)
+    }
+  }
+
   const generateDesign = async (): Promise<void> => {
     const prompt = planPrompt.trim()
-    if (!prompt || designBusy || designDoc === null) return
+    if ((!prompt && sources.length === 0) || designBusy || designDoc === null) return
     setDesignBusy(true)
     setDesignStatus(null)
     designDeltaRef.current = 0
     designProgressAtRef.current = 0
     setDesignProgress(0)
+    const attachedLabel = sources.length
+      ? `Attached: ${sources.map((source) => source.name).join(', ')}`
+      : ''
     const assistantId = nextId++
     setDesignChat((previous) => [
       ...previous,
-      { id: nextId++, role: 'user', text: prompt },
+      {
+        id: nextId++,
+        role: 'user',
+        text: prompt ? (attachedLabel ? `${prompt}\n\n${attachedLabel}` : prompt) : attachedLabel
+      },
       { id: assistantId, role: 'assistant', text: '', streaming: true }
     ])
     const finish = (patch: Partial<DesignChatItem>): void => {
@@ -445,13 +560,67 @@ export function DesignWorkspace({
               disabled={designBusy}
             />
           </label>
+          <div className="design-sources">
+            <div className="design-sources-head">
+              <span>Source documents — BRD, emails, meeting notes, transcripts</span>
+              <div className="design-sources-actions">
+                {sources.length > 0 && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => void clearSources()}
+                    disabled={designBusy || sourcesBusy}
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => void attachSources()}
+                  disabled={designBusy || sourcesBusy}
+                  title="Attach BRD, emails, notes, transcripts, PDFs, Word files or images (scanned pages are read on CPU with OCRia-nano-1.5)"
+                >
+                  {sourcesBusy ? 'Reading…' : 'Upload documents'}
+                </button>
+              </div>
+            </div>
+            {sources.length > 0 && (
+              <ul className="design-source-list">
+                {sources.map((source) => (
+                  <li key={source.id} className="design-source">
+                    <span className="design-source-name" title={source.name}>
+                      {source.name}
+                    </span>
+                    <span className="design-source-meta">
+                      {source.chars.toLocaleString()} chars
+                      {source.truncated ? ' · truncated' : ''}
+                      {source.ocr ? ' · OCR' : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => void removeSource(source.id)}
+                      disabled={designBusy || sourcesBusy}
+                      aria-label={`Remove ${source.name}`}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {sourcesNotice && <p className="hint design-sources-note">{sourcesNotice}</p>}
+          </div>
           <p className="hint">
-            Fills the full design template — RAG, LangGraph router, security guardrails, MCP
-            server policy, agent tool-call authorization via Key Vault, DeepEval and custom
-            evaluation, observability, cloud hosting (Azure Container Apps by default), CI/CD,
-            performance testing, SonarQube, coverage, ruff/pylint, requirements, decisions and
-            milestones. Default architecture checks are filled for every cloud. You can edit
-            the result afterwards.
+            Optional: upload a BRD, emails, meeting notes or transcripts (PDF, Word, Markdown, TXT,
+            EML, VTT, SRT; images and scanned PDFs are OCR'd on CPU with OCRia-nano-1.5). Fills the
+            full design template — RAG, LangGraph router, security guardrails, MCP server policy,
+            agent tool-call authorization via Key Vault, DeepEval and custom evaluation,
+            observability, cloud hosting (Azure Container Apps by default), CI/CD, performance
+            testing, SonarQube, coverage, ruff/pylint, requirements, decisions and milestones.
+            Default architecture checks are filled for every cloud. You can edit the result
+            afterwards.
           </p>
           {designChat.length > 0 && (
             <div className="design-chat-log design-plan-log" ref={designChatRef}>
@@ -480,8 +649,8 @@ export function DesignWorkspace({
               <button
                 className="primary"
                 onClick={() => void generateDesign()}
-                disabled={!planPrompt.trim() || designDoc === null}
-                title="Generate the design document from this prompt (Ctrl+Enter)"
+                disabled={(!planPrompt.trim() && sources.length === 0) || designDoc === null}
+                title="Generate the design document from this prompt and uploaded documents (Ctrl+Enter)"
               >
                 Generate design
               </button>

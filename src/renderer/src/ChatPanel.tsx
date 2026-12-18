@@ -168,6 +168,10 @@ export function ChatPanel({
   const [input, setInput] = useState('')
   const [mode, setMode] = useState<Mode>('explain')
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('smartide:chat-busy', { detail: busy }))
+  }, [busy])
   const [status, setStatus] = useState<SettingsStatus | null>(null)
   const [usage, setUsage] = useState<ChatUsageInfo | null>(null)
   const [models, setModels] = useState<ModelOption[]>([])
