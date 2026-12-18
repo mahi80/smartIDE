@@ -139,6 +139,7 @@ export const IPC = {
   collabUpdate: 'collab:update',
   collabProjects: 'collab:projects',
   collabRoots: 'collab:roots',
+  collabKnownRoots: 'collab:known-roots',
   meetJoin: 'meet:join',
   meetLeave: 'meet:leave',
   meetState: 'meet:state',

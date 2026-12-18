@@ -67,13 +67,16 @@ export class CollabClient {
   private zipProgress: ((received: number, total: number) => void) | null = null
   private meetWanted: { audio: boolean; muted: boolean; sharing: boolean } | null = null
   private readonly sendIde: (channel: string, ...args: unknown[]) => void
+  private readonly sendMeet: (channel: string, ...args: unknown[]) => void
   private readonly notify: (update: CollabUpdate) => void
 
   constructor(
     sendIde: (channel: string, ...args: unknown[]) => void,
-    notify: (update: CollabUpdate) => void
+    notify: (update: CollabUpdate) => void,
+    sendMeet: (channel: string, ...args: unknown[]) => void = sendIde
   ) {
     this.sendIde = sendIde
+    this.sendMeet = sendMeet
     this.notify = notify
   }
 
@@ -180,7 +183,7 @@ export class CollabClient {
     this.notify({ state: { role: 'none' }, notice: 'Left the shared session.' })
     this.settleChat()
     this.meetWanted = null
-    this.sendIde(IPC.meetEvent, { type: 'meet.reset' })
+    this.sendMeet(IPC.meetEvent, { type: 'meet.reset' })
     return { role: 'none' }
   }
 
@@ -315,7 +318,7 @@ export class CollabClient {
     if (!message || typeof message !== 'object') return
 
     if (typeof message.type === 'string' && message.type.startsWith('meet.')) {
-      this.sendIde(IPC.meetEvent, message)
+      this.sendMeet(IPC.meetEvent, message)
       return
     }
 
@@ -523,7 +526,7 @@ export class CollabClient {
     this.socket = null
     this.meetWanted = null
     if (wasActive) this.settleChat()
-    if (wasActive) this.sendIde(IPC.meetEvent, { type: 'meet.reset' })
+    if (wasActive) this.sendMeet(IPC.meetEvent, { type: 'meet.reset' })
     if (wasActive) this.notify({ state: { role: 'none' }, notice })
   }
 

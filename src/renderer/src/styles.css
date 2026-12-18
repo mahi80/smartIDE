@@ -106,6 +106,8 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 6px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
   flex: none;
@@ -135,7 +137,15 @@ button:disabled {
 
 .win-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
+}
+
+.titlebar .win-actions button.on {
+  background: rgba(95, 124, 247, 0.18);
+  border-color: rgba(95, 124, 247, 0.45);
+  color: #dfe6ff;
 }
 
 .tabs {

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
   ReactElement
 } from 'react'
 import type {
+  CollabState,
   EditorSnapshot,
   InterviewerCommand,
   Mode,
@@ -16,11 +17,14 @@ import type {
 import { stripHighlightTag } from '../../shared/highlightTag'
 import { isCodeQuestion, isCodingTask } from '../../shared/interviewIntent'
 import { SystemAudioListener } from './audio'
+import { CollabDialog } from './CollabDialog'
 import { DesignWorkspace } from './DesignWorkspace'
 import { GuideAvatar } from './GuideAvatar'
 import { highlightToHtml } from './highlight'
 import { InterviewerPanel } from './InterviewerPanel'
 import { MarkdownLite } from './MarkdownLite'
+import { MeetDialog } from './MeetDialog'
+import { meeting } from './meeting'
 import { MOD_ALT } from './platform'
 import { SettingsPanel } from './SettingsPanel'
 
@@ -89,6 +93,11 @@ export default function App(): ReactElement {
   const [designOpen, setDesignOpen] = useState(false)
   const [designVisited, setDesignVisited] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
+  const [collabOpen, setCollabOpen] = useState(false)
+  const [meetOpen, setMeetOpen] = useState(false)
+  const [collab, setCollab] = useState<CollabState>({ role: 'none' })
+  const [collabRoots, setCollabRoots] = useState<string[]>([])
+  const meetView = useSyncExternalStore(meeting.subscribe, meeting.getSnapshot)
   const [notice, setNotice] = useState<string | null>(null)
   const [callItems, setCallItems] = useState<TranscriptEntry[]>([])
   const [transcriptOpen, setTranscriptOpen] = useState(true)
@@ -562,6 +571,38 @@ export default function App(): ReactElement {
     setMaxed(await window.smartide.toggleMaximize())
   }
 
+  useEffect(() => {
+    let cancelled = false
+    void window.smartide.collab
+      .status()
+      .then((state) => {
+        if (!cancelled) setCollab(state)
+      })
+      .catch(() => undefined)
+    const off = window.smartide.collab.onUpdate((update) => {
+      setCollab(update.state)
+      if (update.notice) setNotice(update.notice)
+    })
+    return () => {
+      cancelled = true
+      off()
+    }
+  }, [])
+
+  const openCollab = async (): Promise<void> => {
+    setCollabOpen(true)
+    try {
+      const [state, roots] = await Promise.all([
+        window.smartide.collab.status(),
+        window.smartide.collab.roots()
+      ])
+      setCollab(state)
+      setCollabRoots(roots)
+    } catch {
+      /* keep the state we already have */
+    }
+  }
+
   const startMirrorDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
     mirrorDragRef.current = {
       startY: event.clientY,
@@ -599,6 +640,29 @@ export default function App(): ReactElement {
             onOpenSettings={openSettings}
             onOpenDesign={openDesign}
           />
+          <button
+            className={collab.role !== 'none' ? 'on' : 'ghost'}
+            onClick={() => void openCollab()}
+            data-guide-target="share"
+            title="Share this workspace over the internet or join a live session (overlay only, excluded from screen capture)"
+          >
+            {collab.role === 'host'
+              ? collab.host?.guests.length
+                ? `L=${collab.host.guests.length}`
+                : 'Live'
+              : collab.role === 'guest'
+                ? collab.guest?.reconnecting
+                  ? 'Reconnecting'
+                  : 'Guest'
+                : 'Share'}
+          </button>
+          <button
+            className={meetOpen || meetView.joined ? 'on' : 'ghost'}
+            onClick={() => setMeetOpen(true)}
+            title="Meeting room — microphone, screen share and editor-style chat for the live session (overlay only, excluded from screen capture)"
+          >
+            Meet
+          </button>
           <button
             className="ghost"
             onClick={() => void toggleMaximize()}
@@ -812,6 +876,30 @@ export default function App(): ReactElement {
           status={status}
           onClose={() => setSettingsOpen(false)}
           onStatus={setStatus}
+        />
+      )}
+
+      {collabOpen && (
+        <CollabDialog
+          roots={collabRoots}
+          state={collab}
+          onState={(state) => setCollab(state)}
+          onOpenMeet={() => {
+            setCollabOpen(false)
+            setMeetOpen(true)
+          }}
+          onClose={() => setCollabOpen(false)}
+        />
+      )}
+
+      {meetOpen && (
+        <MeetDialog
+          state={collab}
+          onOpenSession={() => {
+            setMeetOpen(false)
+            void openCollab()
+          }}
+          onClose={() => setMeetOpen(false)}
         />
       )}
     </div>

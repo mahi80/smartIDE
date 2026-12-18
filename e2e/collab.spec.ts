@@ -15,8 +15,8 @@ import {
 import { fakeCloudflared } from './support/fakeCloudflared'
 
 async function openShare(smart: SmartIde) {
-  await smart.ide.locator('.ide-actions').getByRole('button', { name: /^(Share|Live|L=\d+|Guest|Reconnecting)$/ }).click()
-  const sheet = smart.ide.locator('.ide-sheet')
+  await smart.overlay.locator('.titlebar').getByRole('button', { name: /^(Share|Live|L=\d+|Guest|Reconnecting)$/ }).click()
+  const sheet = smart.overlay.locator('.ide-sheet')
   await expect(sheet.getByRole('heading', { name: 'Live session' })).toBeVisible()
   return sheet
 }
@@ -42,7 +42,7 @@ test.describe('live session dialog', () => {
     await sheet.getByPlaceholder('https://….trycloudflare.com/#…').fill('not a link')
     await sheet.getByRole('button', { name: 'Join', exact: true }).click()
     await expect(sheet.locator('.hint.warn')).toBeVisible()
-    await expect(smart.ide.locator('.ide-actions').getByRole('button', { name: 'Share' })).toBeVisible()
+    await expect(smart.overlay.locator('.titlebar').getByRole('button', { name: 'Share' })).toBeVisible()
   })
 })
 
@@ -59,7 +59,7 @@ test.describe('live session between two SmartIDE instances', () => {
       const inviteInput = hostSheet.locator('label.field', { hasText: 'Invite link' }).locator('input')
       await expect(inviteInput).toHaveValue(/^https:\/\/e2e-tunnel\.trycloudflare\.com\/#.+/, { timeout: 30_000 })
       await expect(hostSheet).toContainText('No one connected yet')
-      await expect(host.ide.locator('.ide-actions').getByRole('button', { name: 'Live' })).toBeVisible()
+      await expect(host.overlay.locator('.titlebar').getByRole('button', { name: 'Live' })).toBeVisible()
 
       const port = readFileSync(cf.portFile, 'utf8').trim()
       const invite = (await inviteInput.inputValue()).replace('https://e2e-tunnel.trycloudflare.com', `http://127.0.0.1:${port}`)
@@ -74,12 +74,12 @@ test.describe('live session between two SmartIDE instances', () => {
       await guestSheet.getByRole('button', { name: 'Close' }).click()
 
       // The host sees the guest.
-      await expect(host.ide.locator('.ide-actions').getByRole('button', { name: 'L=1' })).toBeVisible()
+      await expect(host.overlay.locator('.titlebar').getByRole('button', { name: 'L=1' })).toBeVisible()
       await expect(hostSheet.locator('.collab-guest')).toHaveText(['Ada'])
 
       // The guest sees the host's project tree, without host-only actions.
       await expect(guest.ide.locator('.ide-project-title')).toHaveText(basename(root))
-      await expect(guest.ide.locator('.ide-actions').getByRole('button', { name: 'Guest' })).toBeVisible()
+      await expect(guest.overlay.locator('.titlebar').getByRole('button', { name: 'Guest' })).toBeVisible()
       await expect(guest.ide.getByRole('button', { name: 'Add Project' })).toHaveCount(0)
       await expect(guest.ide.getByRole('button', { name: 'Git', exact: true })).toHaveCount(0)
       await expect(guest.ide.locator('.dock-terminal')).toContainText('The terminal runs on the host')
@@ -94,13 +94,13 @@ test.describe('live session between two SmartIDE instances', () => {
       // Leaving restores the guest's own workspace and frees the host's slot.
       const again = await openShare(guest)
       await again.getByRole('button', { name: 'Leave session' }).click()
-      await expect(guest.ide.locator('.ide-actions').getByRole('button', { name: 'Share' })).toBeVisible({ timeout: 20_000 })
+      await expect(guest.overlay.locator('.titlebar').getByRole('button', { name: 'Share' })).toBeVisible({ timeout: 20_000 })
       await expect(guest.ide.locator('.ide-project-row')).toHaveCount(0)
-      await expect(host.ide.locator('.ide-actions').getByRole('button', { name: 'Live' })).toBeVisible({ timeout: 20_000 })
+      await expect(host.overlay.locator('.titlebar').getByRole('button', { name: 'Live' })).toBeVisible({ timeout: 20_000 })
 
       // The host stops sharing.
       await hostSheet.getByRole('button', { name: 'Stop sharing' }).click()
-      await expect(host.ide.locator('.ide-actions').getByRole('button', { name: 'Share' })).toBeVisible()
+      await expect(host.overlay.locator('.titlebar').getByRole('button', { name: 'Share' })).toBeVisible()
     } finally {
       await guest?.close()
       await host.close()

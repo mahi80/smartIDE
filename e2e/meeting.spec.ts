@@ -10,15 +10,15 @@ import {
 import { fakeCloudflared } from './support/fakeCloudflared'
 
 async function openShare(smart: SmartIde) {
-  await smart.ide.locator('.ide-actions').getByRole('button', { name: /^(Share|Live|L=\d+|Guest|Reconnecting)$/ }).click()
-  const sheet = smart.ide.locator('.ide-sheet')
+  await smart.overlay.locator('.titlebar').getByRole('button', { name: /^(Share|Live|L=\d+|Guest|Reconnecting)$/ }).click()
+  const sheet = smart.overlay.locator('.ide-sheet')
   await expect(sheet.getByRole('heading', { name: 'Live session' })).toBeVisible()
   return sheet
 }
 
 async function openMeet(smart: SmartIde) {
-  await smart.ide.locator('.ide-actions').getByRole('button', { name: 'Meet', exact: true }).click()
-  const sheet = smart.ide.locator('.meet-sheet')
+  await smart.overlay.locator('.titlebar').getByRole('button', { name: 'Meet', exact: true }).click()
+  const sheet = smart.overlay.locator('.meet-sheet')
   await expect(sheet.getByRole('heading', { name: 'Meeting' })).toBeVisible()
   return sheet
 }
@@ -68,7 +68,7 @@ test('meeting room shares audio, screen and editor-style chat between host and g
     await expect
       .poll(
         () =>
-          guest!.ide.evaluate(() => {
+          guest!.overlay.evaluate(() => {
             const el = document.querySelector('audio[data-meet-audio="host"]') as HTMLAudioElement | null
             const stream = el?.srcObject as MediaStream | null
             return stream ? stream.getAudioTracks().length : 0
@@ -95,7 +95,7 @@ test('meeting room shares audio, screen and editor-style chat between host and g
     expect(textStyle.fontFamily.toLowerCase()).toContain('mono')
     await guestMeet.locator('.meet-message .meet-copy').last().click()
     await expect
-      .poll(() => guest!.ide.evaluate(() => window.smartide.readClipboard()))
+      .poll(() => guest!.overlay.evaluate(() => window.smartide.readClipboard()))
       .toBe(code)
     await guestMeet.getByRole('button', { name: 'Collapse chat' }).click()
     await expect(guestMeet).not.toHaveClass(/chat-expanded/)
@@ -182,7 +182,7 @@ test('meeting room shares audio, screen and editor-style chat between host and g
     await expect(layer).toBeVisible({ timeout: 20_000 })
     const box = await layer.boundingBox()
     expect(box).not.toBeNull()
-    await guest.ide.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
+    await guest.overlay.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
     await expect
       .poll(
         async () => {
@@ -202,8 +202,8 @@ test('meeting room shares audio, screen and editor-style chat between host and g
     expect(Number(leftDown!.y)).toBeLessThan(0.6)
 
     // Typing goes through as text plus Enter as a key press.
-    await guest.ide.keyboard.type('const answer = 42')
-    await guest.ide.keyboard.press('Enter')
+    await guest.overlay.keyboard.type('const answer = 42')
+    await guest.overlay.keyboard.press('Enter')
     await expect
       .poll(
         async () => {
@@ -245,7 +245,7 @@ test('meeting room shares audio, screen and editor-style chat between host and g
     await expect(layer).toHaveCount(0)
     const beforeRevoked = (await readInputLog()).length
     await controlTile.locator('video').click()
-    await guest.ide.keyboard.type('x')
+    await guest.overlay.keyboard.type('x')
     await guest.ide.waitForTimeout(400)
     expect((await readInputLog()).length).toBe(beforeRevoked)
 
@@ -268,7 +268,7 @@ test('meeting room shares audio, screen and editor-style chat between host and g
     await guestMeet.getByRole('button', { name: 'Leave meeting' }).click()
     await expect(guestMeet.getByRole('button', { name: 'Join meeting' })).toBeVisible()
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toHaveCount(0, { timeout: 10_000 })
-    await expect(guest.ide.locator('.ide-actions').getByRole('button', { name: 'Guest' })).toBeVisible()
+    await expect(guest.overlay.locator('.titlebar').getByRole('button', { name: 'Guest' })).toBeVisible()
     await guestMeet.getByRole('button', { name: 'Join meeting' }).click()
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toBeVisible({ timeout: 20_000 })
     await expect(hostMeet.locator('.meet-peer[data-peer="Ada"]')).toHaveAttribute('data-connection', 'connected', { timeout: 30_000 })

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type {
   CollabState,
@@ -17,9 +17,6 @@ import { ArtifactsDialog } from './ArtifactsPanel'
 import { HubDialog } from './HubDialog'
 import { CloneDialog } from './CloneDialog'
 import { CodeGraphDialog } from './CodeGraphDialog'
-import { CollabDialog } from './CollabDialog'
-import { MeetDialog } from './MeetDialog'
-import { meeting } from './meeting'
 import { EditorPane } from './EditorPane'
 import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
 import { GitPanel } from './GitPanel'
@@ -58,10 +55,7 @@ export function IdeApp(): ReactElement {
   const [focusRun, setFocusRun] = useState<{ id: string; at: number } | null>(null)
   const [activeRuns, setActiveRuns] = useState(0)
   const [runTrees, setRunTrees] = useState<Array<{ id: string; title: string; tree: ProjectTree }>>([])
-  const [collabOpen, setCollabOpen] = useState(false)
-  const [meetOpen, setMeetOpen] = useState(false)
   const [collab, setCollab] = useState<CollabState>({ role: 'none' })
-  const meetView = useSyncExternalStore(meeting.subscribe, meeting.getSnapshot)
   const collabRoleRef = useRef<CollabState['role']>('none')
   const isGuest = collab.role === 'guest'
   const [sideWidth, setSideWidth] = useState(() => loadLayoutNumber('smartide.layout.side', 260))
@@ -297,7 +291,6 @@ export function IdeApp(): ReactElement {
       collabRoleRef.current = update.state.role
       setCollab(update.state)
       if (update.projects) setProjects(update.projects)
-      if (update.notice) setNotice(update.notice)
       if (previous === 'guest' && update.state.role === 'none') void loadStoredProjects()
     })
     return () => {
@@ -307,20 +300,8 @@ export function IdeApp(): ReactElement {
   }, [])
 
   useEffect(() => {
-    if (collab.role !== 'host') return
     window.smartide.collab.syncRoots(projects.map((tree) => tree.root))
-  }, [collab.role, projects])
-
-  const openCollab = async (): Promise<void> => {
-    setCollabOpen(true)
-    try {
-      const state = await window.smartide.collab.status()
-      collabRoleRef.current = state.role
-      setCollab(state)
-    } catch {
-      /* keep the state we already have */
-    }
-  }
+  }, [projects])
 
   const toggleDir = (root: string, relative: string): void => {
     const key = dirKey(root, relative)
@@ -545,28 +526,6 @@ export function IdeApp(): ReactElement {
               Graph
             </button>
           )}
-          <button
-            className={collab.role !== 'none' ? 'on' : undefined}
-            onClick={() => void openCollab()}
-            title="Share this workspace over the internet or join a live session"
-          >
-            {collab.role === 'host'
-              ? collab.host?.guests.length
-                ? `L=${collab.host.guests.length}`
-                : 'Live'
-              : collab.role === 'guest'
-                ? collab.guest?.reconnecting
-                  ? 'Reconnecting'
-                  : 'Guest'
-                : 'Share'}
-          </button>
-          <button
-            className={meetOpen || meetView.joined ? 'on' : undefined}
-            onClick={() => setMeetOpen(true)}
-            title="Meeting room — microphone, screen share and editor-style chat for the live session"
-          >
-            Meet
-          </button>
           <button
             onClick={() => setArtifactsOpen(true)}
             title="Artifacts — design doc, implementation plans, walkthroughs and HTML/markdown files with search"
@@ -930,31 +889,6 @@ export function IdeApp(): ReactElement {
           projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
           initialRoot={graphOpen}
           onClose={() => setGraphOpen(null)}
-        />
-      )}
-      {collabOpen && (
-        <CollabDialog
-          roots={projects.map((tree) => tree.root)}
-          state={collab}
-          onState={(state) => {
-            collabRoleRef.current = state.role
-            setCollab(state)
-          }}
-          onOpenMeet={() => {
-            setCollabOpen(false)
-            setMeetOpen(true)
-          }}
-          onClose={() => setCollabOpen(false)}
-        />
-      )}
-      {meetOpen && (
-        <MeetDialog
-          state={collab}
-          onOpenSession={() => {
-            setMeetOpen(false)
-            void openCollab()
-          }}
-          onClose={() => setMeetOpen(false)}
         />
       )}
       {licenseOpen && (

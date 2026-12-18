@@ -216,6 +216,7 @@ let stt: SttService | null = null
 let phone: PhoneBridge | null = null
 let collabHost: CollabHost | null = null
 let collabGuest: CollabClient | null = null
+let collabRootsCache: string[] = []
 let remoteInput: RemoteInput | null = null
 let mode: Mode = 'explain'
 let ignoringMouse = false
@@ -444,7 +445,7 @@ function getRemoteInput(): RemoteInput {
 function failRemoteControl(message: string): void {
   remoteInput?.stop()
   if (collabHost?.active) collabHost.hostMeetControlStop()
-  sendIde(IPC.meetEvent, { type: 'meet.error', message })
+  sendOverlay(IPC.meetEvent, { type: 'meet.error', message })
 }
 
 function meetHostSink(event: MeetServerEvent): void {
@@ -461,7 +462,7 @@ function meetHostSink(event: MeetServerEvent): void {
   } else if (event.type === 'meet.reset') {
     remoteInput?.stop()
   }
-  sendIde(IPC.meetEvent, event)
+  sendOverlay(IPC.meetEvent, event)
 }
 
 function isInterviewerCommand(value: unknown): value is InterviewerCommand {
@@ -1479,12 +1480,15 @@ function registerIpc(): void {
   ipcMain.handle(IPC.collabProjects, () => (collabGuest?.isActive ? collabGuest.projectTrees : []))
 
   ipcMain.on(IPC.collabRoots, (_event, roots: unknown) => {
-    if (!collabHost?.active) return
     const list = Array.isArray(roots)
       ? roots.filter((root): root is string => typeof root === 'string' && root.trim().length > 0)
       : []
+    collabRootsCache = list
+    if (!collabHost?.active) return
     void collabHost.updateRoots(list)
   })
+
+  ipcMain.handle(IPC.collabKnownRoots, () => collabRootsCache)
 
   ipcMain.handle(
     IPC.collabStart,
@@ -1494,6 +1498,7 @@ function registerIpc(): void {
         const list = Array.isArray(roots)
           ? roots.filter((root): root is string => typeof root === 'string' && root.trim().length > 0)
           : []
+        collabRootsCache = list
         collabHost ??= new CollabHost(
           (update) => pushCollab(update),
           (filePath, content) => sendIde(IPC.editorFileChanged, { path: filePath, content, live: true }),
@@ -1548,7 +1553,7 @@ function registerIpc(): void {
     async (_event, invite: unknown, name: unknown): Promise<CollabActionResult> => {
       try {
         if (collabHost?.active) throw new Error('Stop sharing before joining another session.')
-        collabGuest ??= new CollabClient(sendIde, (update) => pushCollab(update))
+        collabGuest ??= new CollabClient(sendIde, (update) => pushCollab(update), sendOverlay)
         const state = await collabGuest.join(String(invite ?? ''), String(name ?? ''))
         return { ok: true, state }
       } catch (error) {
@@ -1664,7 +1669,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.collabDownloadZip, async (): Promise<SavedFile | null> => {
     if (!collabGuest?.isActive) throw new Error('Join a shared session first.')
     const zip = await collabGuest.downloadProject((received, total) =>
-      sendIde(IPC.collabZipProgress, { received, total })
+      sendOverlay(IPC.collabZipProgress, { received, total })
     )
     const override = process.env.SMARTIDE_ZIP_DIR?.trim()
     let target: string
