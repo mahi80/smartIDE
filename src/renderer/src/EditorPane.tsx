@@ -287,8 +287,49 @@ const lightHighlightStyle = HighlightStyle.define([
   { tag: [tags.invalid], color: '#82071e' }
 ])
 
+const blueEditorTheme = EditorView.theme(
+  {
+    '&': { height: '100%', backgroundColor: '#0a1b36', color: '#e6f0ff' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-scroller': { fontFamily: 'var(--mono)', overflow: 'auto' },
+    '.cm-content': { padding: '8px 0', caretColor: '#579dff' },
+    '.cm-gutters': { backgroundColor: '#0d2444', color: '#7b93b5', border: 'none' },
+    '.cm-activeLine': { backgroundColor: 'rgba(133, 184, 255, 0.07)' },
+    '.cm-activeLineGutter': { backgroundColor: 'rgba(133, 184, 255, 0.12)', color: '#9fadbc' },
+    '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
+      backgroundColor: 'rgba(56, 139, 255, 0.35)'
+    },
+    '.cm-ai-highlight': {
+      backgroundColor: 'rgba(255, 196, 0, 0.22)',
+      borderRadius: '2px',
+      boxShadow: 'inset 0 0 0 1px rgba(255, 196, 0, 0.5)'
+    }
+  },
+  { dark: true }
+)
+
+const blueHighlightStyle = HighlightStyle.define([
+  { tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword, tags.definitionKeyword, tags.moduleKeyword, tags.modifier, tags.self, tags.null, tags.atom, tags.bool], color: '#ff7b86' },
+  { tag: [tags.string, tags.docString, tags.character, tags.attributeValue, tags.regexp, tags.escape, tags.url], color: '#98c379' },
+  { tag: [tags.number, tags.integer, tags.float, tags.unit, tags.color], color: '#79b8ff' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment], color: '#8fa3bd', fontStyle: 'italic' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.labelName], color: '#c9a6ff' },
+  { tag: [tags.typeName, tags.className, tags.namespace], color: '#f5a97f' },
+  { tag: [tags.propertyName, tags.variableName, tags.definition(tags.variableName), tags.local(tags.variableName)], color: '#e6f0ff' },
+  { tag: [tags.tagName], color: '#57d9a3' },
+  { tag: [tags.attributeName, tags.meta, tags.annotation, tags.processingInstruction], color: '#79b8ff' },
+  { tag: [tags.operator, tags.punctuation, tags.separator, tags.bracket, tags.paren, tags.brace, tags.squareBracket], color: '#9fadbc' },
+  { tag: [tags.heading, tags.heading1, tags.heading2, tags.heading3, tags.heading4, tags.heading5, tags.heading6], color: '#79b8ff', fontWeight: '600' },
+  { tag: [tags.link], color: '#85b8ff', textDecoration: 'underline' },
+  { tag: [tags.emphasis], fontStyle: 'italic' },
+  { tag: [tags.strong], fontWeight: '600' },
+  { tag: [tags.invalid], color: '#ff8f8f' }
+])
+
 function editorThemeFor(mode: ThemeMode): Extension {
-  return mode === 'light' ? [lightEditorTheme, syntaxHighlighting(lightHighlightStyle)] : [oneDark, darkEditorTheme]
+  if (mode === 'light') return [lightEditorTheme, syntaxHighlighting(lightHighlightStyle)]
+  if (mode === 'blue') return [blueEditorTheme, syntaxHighlighting(blueHighlightStyle)]
+  return [oneDark, darkEditorTheme]
 }
 
 function cleanError(error: unknown): string {

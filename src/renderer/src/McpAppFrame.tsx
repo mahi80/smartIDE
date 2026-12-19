@@ -20,7 +20,9 @@ interface McpAppFrameProps {
 function currentTheme(): 'light' | 'dark' {
   if (typeof document === 'undefined') return 'light'
   const root = document.documentElement
-  if (root.dataset.theme === 'dark' || root.classList.contains('dark')) return 'dark'
+  const mode = root.dataset.theme
+  if (mode === 'dark' || mode === 'blue' || root.classList.contains('dark')) return 'dark'
+  if (mode === 'light') return 'light'
   try {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   } catch {

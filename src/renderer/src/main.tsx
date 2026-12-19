@@ -7,6 +7,7 @@ import { RunsMonitor } from './RunsMonitor'
 import { initTheme } from './theme'
 import './styles.css'
 import './light-theme.css'
+import './blue-theme.css'
 
 initTheme()
 

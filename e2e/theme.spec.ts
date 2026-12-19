@@ -23,7 +23,7 @@ test.describe('theme', () => {
     await expect(toggle).toHaveText('Light theme')
     await toggle.click()
     await expect(ide.locator('html')).toHaveAttribute('data-theme', 'light')
-    await expect(toggle).toHaveText('Dark theme')
+    await expect(toggle).toHaveText('Blue theme')
     expect(await ide.evaluate(() => localStorage.getItem('smartide.theme'))).toBe('light')
     expect(await ide.evaluate(() => document.documentElement.style.colorScheme)).toBe('light')
     expect(await ide.locator('.ide').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(238, 241, 245)')
@@ -131,5 +131,58 @@ test.describe('theme', () => {
     await expect
       .poll(async () => history.evaluate((el) => getComputedStyle(el).backgroundColor))
       .toBe('rgb(227, 231, 239)')
+  })
+
+  test('blue theme recolors the workbench with dark Atlassian-blue surfaces and syncs across windows', async ({ smart, fake }) => {
+    const root = makeProject({ 'main.py': 'def greet(name):\n    return "hi " + name\n' })
+    await openProject(smart, root)
+    await treeRow(smart, 'main.py').click()
+    const { ide, overlay } = smart
+    const toggle = ide.locator('.ide-theme-toggle')
+    await expect(toggle).toHaveText('Light theme')
+    await toggle.click()
+    await expect(toggle).toHaveText('Blue theme')
+    await toggle.click()
+    await expect(ide.locator('html')).toHaveAttribute('data-theme', 'blue')
+    await expect(toggle).toHaveText('Dark theme')
+    expect(await ide.evaluate(() => localStorage.getItem('smartide.theme'))).toBe('blue')
+    expect(await ide.evaluate(() => document.documentElement.style.colorScheme)).toBe('dark')
+    expect(await ide.locator('.ide').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(15, 41, 78)')
+    expect(await ide.locator('.ide-side').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(13, 36, 68)')
+
+    const editorKeyword = editor(smart).locator('span').filter({ hasText: /^def$/ }).first()
+    await expect(editorKeyword).toBeVisible()
+    expect(await editorKeyword.evaluate((el) => getComputedStyle(el).color)).toBe('rgb(255, 123, 134)')
+    expect(await ide.locator('.editor-host .cm-editor').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+      'rgb(10, 27, 54)'
+    )
+    expect(
+      await ide.locator('.editor-host .cm-gutters').evaluate((el) => getComputedStyle(el).backgroundColor)
+    ).toBe('rgb(13, 36, 68)')
+
+    fake.reply('Entry point:\n\n```python\ndef greet(name):\n    return "hi " + name\n```')
+    const composer = ide.locator('.chat-compose textarea')
+    await composer.fill('Show the entry point')
+    await composer.press('Enter')
+    const codeBlock = ide.locator('.md .tok-keyword').first()
+    await expect(codeBlock).toHaveText('def')
+    expect(await codeBlock.evaluate((el) => getComputedStyle(el).color)).toBe('rgb(255, 123, 134)')
+    expect(await ide.locator('.md .code').first().evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+      'rgb(10, 27, 54)'
+    )
+
+    await expect(overlay.locator('html')).toHaveAttribute('data-theme', 'blue')
+    await overlay.locator('.titlebar').getByRole('button', { name: 'Settings' }).click()
+    const panel = overlay.locator('.sheet').filter({ has: overlay.getByRole('heading', { name: 'Settings' }) }).first()
+    const group = panel.getByRole('group', { name: 'Theme' })
+    await expect(group.getByRole('button', { name: 'Blue' })).toHaveAttribute('aria-pressed', 'true')
+    await group.getByRole('button', { name: 'Dark' }).click()
+    await expect(ide.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await expect(overlay.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await group.getByRole('button', { name: 'Blue' }).click()
+    await expect(ide.locator('html')).toHaveAttribute('data-theme', 'blue')
+    await expect(overlay.locator('html')).toHaveAttribute('data-theme', 'blue')
+    expect(await ide.evaluate(() => localStorage.getItem('smartide.theme'))).toBe('blue')
+    expect(await editorKeyword.evaluate((el) => getComputedStyle(el).color)).toBe('rgb(255, 123, 134)')
   })
 })

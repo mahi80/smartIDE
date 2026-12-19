@@ -1255,10 +1255,19 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           >
             Light
           </button>
+          <button
+            type="button"
+            className={theme === 'blue' ? 'seg on' : 'seg'}
+            aria-pressed={theme === 'blue'}
+            onClick={() => setThemeMode('blue')}
+          >
+            Blue
+          </button>
         </div>
         <p className="hint">
-          Light theme uses pale surfaces with darker syntax colors for the editor, assistant code
-          blocks and terminal. Your choice applies to every SmartIDE window.
+          Light theme uses pale surfaces with darker syntax colors; Blue theme uses dark
+          Atlassian-blue surfaces. Your choice applies to the editor, assistant code blocks,
+          terminal and every SmartIDE window.
         </p>
 
         <span className="field-label">Overlay window</span>

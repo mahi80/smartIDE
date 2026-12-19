@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 
-export type ThemeMode = 'dark' | 'light'
+export type ThemeMode = 'dark' | 'light' | 'blue'
 
 const THEME_KEY = 'smartide.theme'
 const THEME_EVENT = 'smartide:theme-changed'
 
 function normalizeTheme(value: unknown): ThemeMode {
-  return value === 'light' ? 'light' : 'dark'
+  return value === 'light' || value === 'blue' ? value : 'dark'
 }
 
 export function readTheme(): ThemeMode {
@@ -19,7 +19,7 @@ export function readTheme(): ThemeMode {
 
 export function applyTheme(mode: ThemeMode): void {
   document.documentElement.dataset.theme = mode
-  document.documentElement.style.colorScheme = mode
+  document.documentElement.style.colorScheme = mode === 'light' ? 'light' : 'dark'
 }
 
 export function setTheme(mode: ThemeMode): void {

@@ -29,7 +29,10 @@ import { MOD } from './platform'
 import { RunsPanel } from './RunsPanel'
 import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
 import { sameProjectRoot } from './designScope'
-import { useTheme } from './theme'
+import { useTheme, type ThemeMode } from './theme'
+
+const THEME_NEXT: Record<ThemeMode, ThemeMode> = { dark: 'light', light: 'blue', blue: 'dark' }
+const THEME_LABELS: Record<ThemeMode, string> = { dark: 'Dark', light: 'Light', blue: 'Blue' }
 
 function cleanError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
@@ -619,11 +622,11 @@ export function IdeApp(): ReactElement {
           <button
             type="button"
             className="ide-theme-toggle"
-            onClick={() => setThemeMode(theme === 'dark' ? 'light' : 'dark')}
-            title={theme === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme'}
-            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            onClick={() => setThemeMode(THEME_NEXT[theme])}
+            title={`Switch to the ${THEME_LABELS[THEME_NEXT[theme]]} theme`}
+            aria-label={`Switch to ${THEME_LABELS[THEME_NEXT[theme]]} theme`}
           >
-            {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+            {`${THEME_LABELS[THEME_NEXT[theme]]} theme`}
           </button>
           {isGuest && meetStatus.joined && (
             <button

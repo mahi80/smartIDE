@@ -33,6 +33,33 @@ function terminalTheme(mode: ThemeMode) {
       scrollbarSliderActiveBackground: 'rgba(31, 35, 40, 0.46)'
     }
   }
+  if (mode === 'blue') {
+    return {
+      background: '#0a1b36',
+      foreground: '#deebff',
+      cursor: '#579dff',
+      selectionBackground: 'rgba(56, 139, 255, 0.35)',
+      black: '#1b2a47',
+      red: '#ff7b86',
+      green: '#98c379',
+      yellow: '#e5c07b',
+      blue: '#61afef',
+      magenta: '#c678dd',
+      cyan: '#56b6c2',
+      white: '#c7d5ee',
+      brightBlack: '#5c7398',
+      brightRed: '#ff9aa2',
+      brightGreen: '#b6e3a0',
+      brightYellow: '#ffd79a',
+      brightBlue: '#8cc8ff',
+      brightMagenta: '#e0a6f0',
+      brightCyan: '#7fd6e0',
+      brightWhite: '#ffffff',
+      scrollbarSliderBackground: 'rgba(179, 212, 255, 0.25)',
+      scrollbarSliderHoverBackground: 'rgba(179, 212, 255, 0.4)',
+      scrollbarSliderActiveBackground: 'rgba(179, 212, 255, 0.55)'
+    }
+  }
   return {
     background: '#07090d',
     foreground: '#d6dbe7',
