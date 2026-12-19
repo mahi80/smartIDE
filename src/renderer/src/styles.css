@@ -1506,6 +1506,10 @@ body.resizing-y {
   border-left-color: #6f8dff;
 }
 
+.acceptance-row.walked {
+  border-left-color: #3bb6c4;
+}
+
 .acceptance-row.in_progress,
 .acceptance-row.pending {
   border-left-color: #e8b04a;
@@ -1562,6 +1566,12 @@ body.resizing-y {
   color: #a9bcff;
   background: rgba(111, 141, 255, 0.14);
   border-color: rgba(111, 141, 255, 0.4);
+}
+
+.acceptance-badge.walked {
+  color: #8fe3ec;
+  background: rgba(59, 182, 196, 0.14);
+  border-color: rgba(59, 182, 196, 0.42);
 }
 
 .acceptance-badge.in_progress,
@@ -1678,6 +1688,35 @@ body.resizing-y {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.acceptance-walkthroughs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.acceptance-walkthrough {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px dashed rgba(59, 182, 196, 0.45);
+  border-radius: 6px;
+  background: rgba(59, 182, 196, 0.05);
+}
+
+.acceptance-walkthrough-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #cdd3df;
+}
+
+.acceptance-walkthrough-head .hint {
+  text-align: right;
 }
 
 .acceptance-citation {
@@ -3311,7 +3350,7 @@ body.resizing-y {
 
 .chat-tool {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
   min-width: 0;
   padding: 4px 8px;
@@ -3321,6 +3360,71 @@ body.resizing-y {
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--line);
   border-radius: 6px;
+}
+
+.chat-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mcp-app-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.mcp-app-wrap.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  border-radius: 0;
+  border: 0;
+  background: var(--bg);
+}
+
+.mcp-app-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.mcp-app-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #c3cad8;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.mcp-app-mode {
+  padding: 1px 6px;
+  font-size: 10px;
+}
+
+.mcp-app-frame {
+  display: block;
+  width: 100%;
+  min-height: 80px;
+  border: 0;
+  background: #fff;
+}
+
+.mcp-app-wrap.fullscreen .mcp-app-frame {
+  flex: 1;
+  height: calc(100vh - 28px);
+  max-height: none;
 }
 
 .chat-tool-dot {
@@ -6788,6 +6892,24 @@ button.bw-event-url:hover {
   background: rgba(240, 190, 90, 0.1);
 }
 
+.hub-pill-queued {
+  color: var(--muted);
+  border-color: var(--line);
+  border-style: dashed;
+}
+
+.hub-cloud-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hub-cloud-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 .hub-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -7933,6 +8055,24 @@ button.bw-event-url:hover {
   border: 1px solid var(--line);
 }
 
+.maya-say .md {
+  gap: 4px;
+}
+
+.maya-say .prose {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.maya-say .prose .md-list {
+  margin: 2px 0;
+  padding-left: 16px;
+}
+
+.maya-say .prose .md-list li + li {
+  margin-top: 2px;
+}
+
 .maya-say.maya-error {
   color: #ffb4ae;
   background: rgba(248, 81, 73, 0.12);
@@ -8453,6 +8593,54 @@ button.bw-event-url:hover {
 .bw-event-kind.screenshot {
   background: #0f2a2e;
   color: #7fdbe8;
+}
+
+.bw-recording-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  margin: 0 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.bw-req-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.bw-req-item {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 10.5px;
+  color: #cdd3df;
+  cursor: pointer;
+}
+
+.bw-req-item input {
+  margin: 0;
+  flex: none;
+}
+
+.bw-req-id {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #a9bcff;
+}
+
+.bw-req-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #8c96aa;
 }
 
 .bw-event-thumb {

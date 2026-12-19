@@ -222,7 +222,7 @@ export function interpretMayaMessage(text: string): MayaIntent {
 }
 
 export const MAYA_HELP_TEXT = [
-  'I watch the IDE while you work: the assistant reply, background runs, approvals waiting, the plan prompt and the design document.',
+  '- I watch the IDE while you work: the assistant reply, background runs, approvals waiting, the plan prompt and the design document.',
   '- "Check plan & design" reviews the plan prompt, uploaded BRD/notes and saved design document for missing or conflicting requirements.',
   '- "What\'s running?" lists active runs, approvals and doc status.',
   '- "Pause everything" stops the current assistant reply, the design rewrite and pauses running agents — only after you approve.',
@@ -372,10 +372,32 @@ export function appendPlanRequirement(current: string, addition: string): Append
 export const MAYA_CHAT_SYSTEM = `You are Maya, the floating assistant inside the SmartIDE desktop app.
 You see a live summary of what the IDE is doing (assistant activity, background runs, approvals waiting, plan prompt and design document status) and a brief of the saved design document.
 Rules:
-- Answer the user's question directly and concisely: short paragraphs or at most 5 bullets.
+- Always answer as a bullet list: 1 to 5 short "- " bullets, one concise point per bullet.
+- Do not use introductory or concluding paragraphs; start directly with the first bullet.
 - Do not claim you performed actions. You only observe and suggest; mutations happen only when the user approves an action card or clicks a button in your panel.
-- Never invent file contents, run results, requirements or document sections that are not in the provided context. If the context does not say, say so.
-- Keep formatting light: plain text or simple "-" bullets; no code fences unless showing one short requirement line.`
+- Never invent file contents, run results, requirements or document sections that are not in the provided context. If the context does not say, say so in a bullet.
+- Keep formatting light: simple "-" bullets only; no headings, no code fences unless showing one short requirement line.`
+
+export function ensureMayaBullets(text: string): string {
+  const raw = String(text ?? '')
+    .replace(/\r\n?/g, '\n')
+    .trim()
+  if (!raw) return raw
+  const lines = raw.split('\n')
+  if (lines.some((line) => /^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) || raw.includes('```')) {
+    return raw
+  }
+  const bullets: string[] = []
+  for (const line of lines) {
+    const clean = line.replace(/\s+/g, ' ').trim()
+    if (!clean) continue
+    for (const sentence of clean.split(/(?<=[.!?])\s+(?=[A-Z0-9"'(`])/)) {
+      const part = sentence.trim()
+      if (part) bullets.push(`- ${part}`)
+    }
+  }
+  return bullets.join('\n')
+}
 
 export function buildMayaChatPrompt(input: {
   question: string

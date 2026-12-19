@@ -6,8 +6,9 @@ import type {
 } from 'react'
 import { createPortal } from 'react-dom'
 import type { MayaGap, PlanInfo, RunInfo } from '../../shared/types'
+import { MarkdownLite } from './MarkdownLite'
 import { MayaGirl, MOOD_PALETTE } from './MayaAvatar'
-import { readPlanPrompt, writePlanPrompt } from './designScope'
+import { readPlanPrompt, sameProjectRoot, writePlanPrompt } from './designScope'
 import {
   appendPlanRequirement,
   buildMayaContext,
@@ -348,6 +349,13 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
   }, [projectRoot])
 
   useEffect(() => {
+    if (!projectRoot) {
+      setRuns([])
+      return
+    }
+    let cancelled = false
+    const inScope = (root: string | null | undefined): boolean =>
+      sameProjectRoot(root, projectRoot)
     const applyRun = (run: RunInfo): void => {
       setRuns((previous) => {
         const index = previous.findIndex((item) => item.id === run.id)
@@ -359,11 +367,15 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
     }
     void window.smartide.runs
       .list()
-      .then(setRuns)
+      .then((list) => {
+        if (!cancelled) setRuns(list.filter((run) => inScope(run.root)))
+      })
       .catch(() => undefined)
-    return window.smartide.runs.onEvent((event) => {
-      if (event.type === 'status' || event.type === 'done') applyRun(event.run)
-      else if (event.type === 'removed') {
+    const off = window.smartide.runs.onEvent((event) => {
+      if (event.type === 'status' || event.type === 'done') {
+        if (!inScope(event.run.root)) return
+        applyRun(event.run)
+      } else if (event.type === 'removed') {
         setRuns((previous) => previous.filter((run) => run.id !== event.runId))
       } else if (event.type === 'error') {
         setRuns((previous) =>
@@ -373,15 +385,29 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
         )
       }
     })
-  }, [])
+    return () => {
+      cancelled = true
+      off()
+    }
+  }, [projectRoot])
 
   useEffect(() => {
+    if (!projectRoot) {
+      setPlans([])
+      return
+    }
+    let cancelled = false
+    const inScope = (root: string | null | undefined): boolean =>
+      sameProjectRoot(root, projectRoot)
     void window.smartide.plans
       .list()
-      .then(setPlans)
+      .then((list) => {
+        if (!cancelled) setPlans(list.filter((plan) => inScope(plan.root)))
+      })
       .catch(() => undefined)
-    return window.smartide.plans.onEvent((event) => {
+    const off = window.smartide.plans.onEvent((event) => {
       if (event.type === 'plan') {
+        if (!inScope(event.plan.root)) return
         setPlans((previous) => {
           const index = previous.findIndex((plan) => plan.id === event.plan.id)
           if (index < 0) return [...previous, event.plan]
@@ -393,20 +419,39 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
         setPlans((previous) => previous.filter((plan) => plan.id !== event.planId))
       }
     })
-  }, [])
+    return () => {
+      cancelled = true
+      off()
+    }
+  }, [projectRoot])
 
   useEffect(() => {
     if (!open) return
+    let cancelled = false
     refreshDesign()
     setPlanPromptChars(projectRoot ? readPlanPrompt(projectRoot).length : 0)
+    if (!projectRoot) {
+      setRuns([])
+      setPlans([])
+      return
+    }
+    const inScope = (root: string | null | undefined): boolean =>
+      sameProjectRoot(root, projectRoot)
     void window.smartide.runs
       .list()
-      .then(setRuns)
+      .then((list) => {
+        if (!cancelled) setRuns(list.filter((run) => inScope(run.root)))
+      })
       .catch(() => undefined)
     void window.smartide.plans
       .list()
-      .then(setPlans)
+      .then((list) => {
+        if (!cancelled) setPlans(list.filter((plan) => inScope(plan.root)))
+      })
       .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
   }, [open, refreshDesign, projectRoot])
 
   useEffect(() => {
@@ -805,13 +850,13 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
       )
     }
     if (item.kind === 'maya') {
-      const placeholder = item.placeholder ?? ''
+      const body = item.text || item.placeholder || ''
       return (
         <div
           key={item.id}
           className={`maya-item maya-say${item.error ? ' maya-error' : ''}${item.streaming ? ' maya-streaming' : ''}`}
         >
-          {item.text || placeholder}
+          {item.error || item.streaming ? body : <MarkdownLite text={body} />}
           {item.streaming && <span className="maya-caret" aria-hidden="true" />}
         </div>
       )

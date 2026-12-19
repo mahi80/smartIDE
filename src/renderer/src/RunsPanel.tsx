@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type {
   ChatApprovalRequest,
@@ -20,6 +20,7 @@ import { planLayers, planProgress } from '../../shared/plan'
 import { OVERRIDE_PROVIDERS } from '../../shared/modelSpec'
 import { DemoPanel } from './DemoPanel'
 import { MarkdownLite } from './MarkdownLite'
+import { sameProjectRoot } from './designScope'
 
 interface Props {
   open: boolean
@@ -374,12 +375,21 @@ export function RunsPanel({
     }
   }, [])
 
+  const scopedRuns = useMemo(
+    () => (root ? runs.filter((entry) => sameProjectRoot(entry.root, root)) : []),
+    [runs, root]
+  )
+  const scopedPlans = useMemo(
+    () => (root ? plans.filter((entry) => sameProjectRoot(entry.root, root)) : []),
+    [plans, root]
+  )
+
   useEffect(() => {
-    const active = runs.filter((run) =>
+    const active = scopedRuns.filter((run) =>
       ['queued', 'running', 'waiting', 'paused'].includes(run.status)
     ).length
     onActiveCount(active)
-  }, [runs, onActiveCount])
+  }, [scopedRuns, onActiveCount])
 
   useEffect(() => {
     if (!projects.length) {
@@ -391,10 +401,22 @@ export function RunsPanel({
     )
   }, [projects])
 
-  const current = runs.find((run) => run.id === selected) ?? runs[0] ?? null
+  useEffect(() => {
+    setSelected((previous) =>
+      scopedRuns.some((run) => run.id === previous) ? previous : (scopedRuns[0]?.id ?? null)
+    )
+  }, [scopedRuns])
+
+  useEffect(() => {
+    setPlanId((previous) =>
+      scopedPlans.some((plan) => plan.id === previous) ? previous : (scopedPlans[0]?.id ?? null)
+    )
+  }, [scopedPlans])
+
+  const current = scopedRuns.find((run) => run.id === selected) ?? scopedRuns[0] ?? null
   const currentEntries = current ? entries[current.id] ?? [] : []
   const currentDiff = current ? diffs[current.id] : undefined
-  const currentPlan = plans.find((plan) => plan.id === planId) ?? plans[0] ?? null
+  const currentPlan = scopedPlans.find((plan) => plan.id === planId) ?? scopedPlans[0] ?? null
   const progress = currentPlan ? planProgress(currentPlan.steps) : { done: 0, total: 0 }
   const layers = currentPlan ? planLayers(currentPlan.steps) : []
   const planLabel = (id: string): string =>
@@ -521,7 +543,7 @@ export function RunsPanel({
   const planAction = async (
     kind: 'approve' | 'resume' | 'cancel' | 'merge' | 'remove'
   ): Promise<void> => {
-    const plan = plans.find((entry) => entry.id === planId) ?? plans[0]
+    const plan = scopedPlans.find((entry) => entry.id === planId) ?? scopedPlans[0]
     if (!plan || planBusy) return
     if (kind === 'remove' && !window.confirm('Dismiss this plan? Its run worktrees stay on disk.')) {
       return
@@ -634,7 +656,7 @@ export function RunsPanel({
       <div className="runs-head">
         <span className="runs-title">Runs</span>
         <span className="runs-count">
-          {runs.filter((run) => ['queued', 'running', 'waiting', 'paused'].includes(run.status)).length}{' '}
+          {scopedRuns.filter((run) => ['queued', 'running', 'waiting', 'paused'].includes(run.status)).length}{' '}
           active
           · max 10
         </span>
@@ -659,8 +681,8 @@ export function RunsPanel({
       </div>
 
       <div className="runs-tabs">
-        {runs.length === 0 && <span className="runs-tab-empty">No runs yet</span>}
-        {runs.map((run) => (
+        {scopedRuns.length === 0 && <span className="runs-tab-empty">No runs yet</span>}
+        {scopedRuns.map((run) => (
           <button
             key={run.id}
             className={`runs-tab ${current?.id === run.id ? 'on' : ''}`}
@@ -730,14 +752,14 @@ export function RunsPanel({
                 {validation.issues.length ? ` · ${validation.issues.length} warn` : ' · ok'}
               </span>
             )}
-            {plans.length > 1 && (
+            {scopedPlans.length > 1 && (
               <select
                 className="runs-plan-select"
                 value={currentPlan.id}
                 onChange={(event) => setPlanId(event.target.value)}
                 aria-label="Select plan"
               >
-                {plans.map((plan) => (
+                {scopedPlans.map((plan) => (
                   <option key={plan.id} value={plan.id}>
                     {plan.title}
                   </option>

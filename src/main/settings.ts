@@ -698,6 +698,30 @@ export function saveBedrockCreds(
   return getSettingsStatus()
 }
 
+function sanitizeMcpUrl(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const raw = value.trim()
+  if (!raw || raw.length > 2048) return ''
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    if (url.username || url.password) return ''
+    return url.toString()
+  } catch {
+    return ''
+  }
+}
+
+function sanitizeMcpHeaders(value: unknown): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (/^[A-Za-z0-9-]{1,80}$/.test(key) && typeof entry === 'string') headers[key] = entry
+    }
+  }
+  return headers
+}
+
 function sanitizeMcpServers(value: unknown): McpServerConfig[] {
   if (!Array.isArray(value)) return []
   const servers: McpServerConfig[] = []
@@ -705,22 +729,30 @@ function sanitizeMcpServers(value: unknown): McpServerConfig[] {
     if (!item || typeof item !== 'object') continue
     const raw = item as Record<string, unknown>
     const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) continue
+    const transport = raw.transport === 'http' ? 'http' : 'stdio'
     const command = typeof raw.command === 'string' ? raw.command.trim() : ''
-    if (!/^[A-Za-z0-9_-]{1,40}$/.test(name) || !command) continue
+    const url = transport === 'http' ? sanitizeMcpUrl(raw.url) : ''
+    if (transport === 'stdio' && !command) continue
+    if (transport === 'http' && !url) continue
     const args = Array.isArray(raw.args)
       ? raw.args.filter((arg): arg is string => typeof arg === 'string')
       : []
     const env: Record<string, string> = {}
-    if (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) {
+    if (transport === 'stdio' && raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) {
       for (const [key, entry] of Object.entries(raw.env as Record<string, unknown>)) {
         if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && typeof entry === 'string') env[key] = entry
       }
     }
+    const headers = transport === 'http' ? sanitizeMcpHeaders(raw.headers) : {}
     servers.push({
       name,
       command,
       args,
       env,
+      transport,
+      ...(url ? { url } : {}),
+      ...(transport === 'http' ? { headers } : {}),
       enabled: raw.enabled !== false
     })
   }
@@ -744,6 +776,9 @@ function mcpView(server: McpServerConfig): McpServerView {
     command: server.command,
     args: server.args,
     envKeys: Object.keys(server.env ?? {}),
+    transport: server.transport === 'http' ? 'http' : 'stdio',
+    ...(server.url ? { url: server.url } : {}),
+    headerKeys: Object.keys(server.headers ?? {}),
     enabled: server.enabled
   }
 }
@@ -758,7 +793,7 @@ export function resolveClaudeMcpServers(): Record<
 > {
   const map: Record<string, { command: string; args: string[]; env: Record<string, string> }> = {}
   for (const server of resolveMcpServers()) {
-    if (!server.enabled) continue
+    if (!server.enabled || server.transport === 'http' || !server.command) continue
     map[server.name] = { command: server.command, args: server.args, env: server.env ?? {} }
   }
   return map
@@ -775,9 +810,17 @@ export function saveMcpServers(inputs: McpServerConfig[]): McpServerView[] {
     }
     if (seen.has(server.name)) throw new Error(`Duplicate MCP server name "${server.name}".`)
     seen.add(server.name)
-    const keepEnv = (inputs.find((input) => input?.name === server.name)?.keepEnv ?? false) === true
-    const env = keepEnv ? existing.get(server.name)?.env ?? {} : server.env ?? {}
-    servers.push({ ...server, env })
+    const previous = existing.get(server.name)
+    const submitted = inputs.find((input) => input?.name === server.name)
+    const keepEnv = (submitted?.keepEnv ?? false) === true
+    const keepHeaders = (submitted?.keepHeaders ?? false) === true
+    const env = keepEnv ? previous?.env ?? {} : server.env ?? {}
+    if (server.transport === 'http') {
+      const headers = keepHeaders ? previous?.headers ?? {} : server.headers ?? {}
+      servers.push({ ...server, env: {}, headers })
+    } else {
+      servers.push({ ...server, env })
+    }
   }
   if (servers.length && !safeStorage.isEncryptionAvailable()) {
     throw new Error('Encrypted credential storage is unavailable on this system.')

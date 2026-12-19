@@ -1,6 +1,6 @@
 {
   "name": "smartide",
-  "version": "0.1.55",
+  "version": "0.1.56",
   "private": true,
   "description": "Screen-aware AI coding overlay",
   "main": "./out/main/index.js",
@@ -13,6 +13,7 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "cli": "node cli/smartide.mjs",
+    "cloud:agentd": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON cloud/agentd.mjs",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/**/*.test.ts\"",
     "test:e2e": "electron-vite build && playwright test",
     "test:all": "npm run typecheck && npm test && npm run test:e2e",

@@ -997,7 +997,12 @@ export function IdeApp(): ReactElement {
           <SplitGrip axis="x" onDelta={resizeBrowser} label="Resize the browser" />
         )}
         {!isGuest && (
-          <BrowserPanel open={browserOpen} width={browserWidth} onClose={() => setBrowserOpen(false)} />
+          <BrowserPanel
+            open={browserOpen}
+            width={browserWidth}
+            projectRoot={activeRoot}
+            onClose={() => setBrowserOpen(false)}
+          />
         )}
       </div>
 

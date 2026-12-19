@@ -3,6 +3,12 @@ import type { ReactElement } from 'react'
 import type {
   AutomationRecord,
   AutomationSaveInput,
+  CloudAgentConnection,
+  CloudAgentJob,
+  CloudAgentJobInput,
+  CloudAgentProvider,
+  CloudAgentSnapshot,
+  CloudAgentTestResult,
   PluginCatalogResult,
   Provider,
   RemoteBrowseResult,
@@ -26,14 +32,15 @@ interface HubDialogProps {
   onClose: () => void
 }
 
-type HubTab = 'agents' | 'workflows' | 'automations' | 'plugins' | 'remote'
+type HubTab = 'agents' | 'workflows' | 'automations' | 'plugins' | 'remote' | 'cloud'
 
 const TABS: Array<{ id: HubTab; label: string; title: string }> = [
   { id: 'agents', label: 'Agents', title: 'Subagent roles available to chat, plans, workflows and automations' },
   { id: 'workflows', label: 'Workflows', title: 'Multi-step agent workflows with per-step model choice and dependencies' },
   { id: 'automations', label: 'Automations', title: 'Scheduled background runs on a project' },
   { id: 'plugins', label: 'Plugins', title: 'Plugin marketplace — installable skill bundles' },
-  { id: 'remote', label: 'Remote', title: 'Remote SSH hosts — test, browse and run commands' }
+  { id: 'remote', label: 'Remote', title: 'Remote SSH hosts — test, browse and run commands' },
+  { id: 'cloud', label: 'Cloud', title: 'Always-on cloud agents — a standalone daemon runs jobs outside the desktop app' }
 ]
 
 const PROVIDER_LABEL: Record<Provider, string> = {
@@ -1479,6 +1486,355 @@ function RemoteTab(): ReactElement {
 }
 
 /* ------------------------------------------------------------------ */
+/* Cloud agents                                                        */
+/* ------------------------------------------------------------------ */
+
+interface CloudJobDraft {
+  title: string
+  repo: string
+  provider: '' | CloudAgentProvider
+  model: string
+  task: string
+}
+
+const EMPTY_CLOUD_JOB: CloudJobDraft = { title: '', repo: '', provider: '', model: '', task: '' }
+
+function CloudTab(): ReactElement {
+  const [connection, setConnection] = useState<CloudAgentConnection | null>(null)
+  const [endpointDraft, setEndpointDraft] = useState('')
+  const [tokenDraft, setTokenDraft] = useState('')
+  const [testing, setTesting] = useState(false)
+  const [savingConn, setSavingConn] = useState(false)
+  const [testResult, setTestResult] = useState<CloudAgentTestResult | null>(null)
+  const [connNote, setConnNote] = useState<string | null>(null)
+  const [snapshot, setSnapshot] = useState<CloudAgentSnapshot | null>(null)
+  const [draft, setDraft] = useState<CloudJobDraft>(EMPTY_CLOUD_JOB)
+  const [creating, setCreating] = useState(false)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const [error, setError] = useState<string | null>(null)
+
+  async function refresh(): Promise<void> {
+    try {
+      setSnapshot(await window.smartide.cloudAgents.snapshot())
+    } catch (err) {
+      setSnapshot((prev) => (prev ? { ...prev, error: cleanError(err) } : prev))
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    void window.smartide.cloudAgents
+      .status()
+      .then((next) => {
+        if (cancelled) return
+        setConnection(next)
+        setEndpointDraft(next.endpoint)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(cleanError(err))
+      })
+    void refresh()
+    const timer = window.setInterval(() => {
+      void refresh()
+    }, 2500)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  async function testConnection(): Promise<void> {
+    setTesting(true)
+    setError(null)
+    setTestResult(null)
+    setConnNote(null)
+    try {
+      const result = await window.smartide.cloudAgents.test({
+        endpoint: endpointDraft.trim(),
+        token: tokenDraft.trim() || undefined
+      })
+      setTestResult(result)
+      if (result.ok) await refresh()
+    } catch (err) {
+      setError(cleanError(err))
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  async function saveConnection(): Promise<void> {
+    setSavingConn(true)
+    setError(null)
+    setConnNote(null)
+    try {
+      const next = await window.smartide.cloudAgents.save({
+        endpoint: endpointDraft.trim(),
+        token: tokenDraft.trim() || undefined
+      })
+      setConnection(next)
+      setEndpointDraft(next.endpoint)
+      setTokenDraft('')
+      setConnNote('Connection saved.')
+      await refresh()
+    } catch (err) {
+      setError(cleanError(err))
+    } finally {
+      setSavingConn(false)
+    }
+  }
+
+  async function createJob(): Promise<void> {
+    setCreating(true)
+    setError(null)
+    try {
+      const input: CloudAgentJobInput = {
+        title: draft.title.trim() || undefined,
+        repo: draft.repo.trim(),
+        task: draft.task.trim(),
+        provider: draft.provider || undefined,
+        model: draft.model.trim() || undefined
+      }
+      const job = await window.smartide.cloudAgents.create(input)
+      setDraft((prev) => ({ ...prev, title: '', task: '' }))
+      setExpanded((prev) => ({ ...prev, [job.id]: true }))
+      await refresh()
+    } catch (err) {
+      setError(cleanError(err))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  async function cancelJob(id: string): Promise<void> {
+    setBusy(`${id}:cancel`)
+    setError(null)
+    try {
+      await window.smartide.cloudAgents.cancel(id)
+      await refresh()
+    } catch (err) {
+      setError(cleanError(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function removeJob(id: string): Promise<void> {
+    setBusy(`${id}:delete`)
+    setError(null)
+    try {
+      await window.smartide.cloudAgents.remove(id)
+      await refresh()
+    } catch (err) {
+      setError(cleanError(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const jobs = snapshot?.jobs ?? []
+
+  return (
+    <div className="hub-tab-body">
+      <p className="hint">
+        Cloud agents run on a standalone daemon (<code>npm run cloud:agentd</code>) that keeps working when SmartIDE is
+        closed. Jobs clone a repository into the daemon workspace, edit it with a model, and leave a local commit on a
+        <code> smartide-cloud/&lt;job&gt;</code> branch — nothing is pushed.
+      </p>
+      {error && <p className="hint warn">{error}</p>}
+
+      <div className="hub-section">
+        <h3>Daemon connection</h3>
+        <p className="hint">
+          Start the daemon with <code>SMARTIDE_CLOUD_TOKEN=&lt;your token&gt; npm run cloud:agentd</code>. The token is
+          stored encrypted and never shown again.
+        </p>
+        <div className="hub-grid">
+          <label className="field">
+            <span className="field-label">Endpoint</span>
+            <input
+              value={endpointDraft}
+              placeholder="http://127.0.0.1:8791"
+              onChange={(event) => setEndpointDraft(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">Daemon token</span>
+            <input
+              type="password"
+              autoComplete="off"
+              value={tokenDraft}
+              placeholder={connection?.tokenSet ? 'Saved token — leave blank to keep' : 'Daemon token'}
+              onChange={(event) => setTokenDraft(event.target.value)}
+            />
+          </label>
+        </div>
+        <div className="hub-form-actions">
+          <button className="ghost" disabled={testing || savingConn} onClick={() => void testConnection()}>
+            {testing ? 'Testing…' : 'Test connection'}
+          </button>
+          <button className="primary" disabled={testing || savingConn} onClick={() => void saveConnection()}>
+            {savingConn ? 'Saving…' : 'Save connection'}
+          </button>
+          {connNote && <span className="hint">{connNote}</span>}
+        </div>
+        {testResult && (
+          <p className={`hint ${testResult.ok ? '' : 'warn'}`}>
+            {testResult.ok
+              ? `Connection OK${testResult.version ? ` — daemon v${testResult.version}` : ''}, token accepted.`
+              : testResult.error || 'Connection failed.'}
+          </p>
+        )}
+        {snapshot && (
+          <p className={`hint ${snapshot.error ? 'warn' : ''}`}>
+            {snapshot.reachable
+              ? `Daemon reachable${snapshot.version ? ` (v${snapshot.version})` : ''}.`
+              : 'Daemon unreachable.'}{' '}
+            {snapshot.tokenSet ? 'Token saved.' : 'No token saved yet.'}
+            {snapshot.error ? ` ${snapshot.error}` : ''}
+          </p>
+        )}
+      </div>
+
+      <div className="hub-section">
+        <h3>Jobs</h3>
+        <div className="hub-list">
+          {jobs.map((job: CloudAgentJob) => {
+            const active = job.status === 'queued' || job.status === 'running'
+            const open = expanded[job.id] ?? false
+            const isBusy = busy?.startsWith(`${job.id}:`) ?? false
+            const log = job.events
+              .map((event) => `${new Date(event.at).toLocaleTimeString([], { hour12: false })} [${event.kind}] ${event.text}`)
+              .join('\n')
+            return (
+              <div className="hub-card" key={job.id} data-job-id={job.id} data-job-status={job.status}>
+                <div className="hub-card-head">
+                  <div>
+                    <strong>{job.title || job.id}</strong>
+                    <span className={`hub-pill hub-pill-${job.status}`}>{job.status}</span>
+                    <span className="hub-tag">
+                      {job.provider && job.model
+                        ? `${job.provider}:${job.model}`
+                        : job.provider || job.model || 'auto provider'}
+                    </span>
+                    <span className="hub-tag">{job.repo}</span>
+                    <span className="hub-tag">{formatWhen(job.createdAt)}</span>
+                  </div>
+                  <div className="hub-card-actions">
+                    <button
+                      className="ghost"
+                      onClick={() => setExpanded((prev) => ({ ...prev, [job.id]: !open }))}
+                    >
+                      {open ? 'Hide events' : 'Show events'}
+                    </button>
+                    {active ? (
+                      <button className="ghost danger" disabled={isBusy} onClick={() => void cancelJob(job.id)}>
+                        {busy === `${job.id}:cancel` ? 'Cancelling…' : 'Cancel'}
+                      </button>
+                    ) : (
+                      <button className="ghost danger" disabled={isBusy} onClick={() => void removeJob(job.id)}>
+                        {busy === `${job.id}:delete` ? 'Deleting…' : 'Delete'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {job.status === 'queued' && <p className="hint">Waiting for a free daemon worker…</p>}
+                {job.status === 'running' && <p className="hint">Running on the cloud daemon…</p>}
+                {job.error && <p className="hint warn">{job.error}</p>}
+                {job.result && (
+                  <div className="hub-cloud-result">
+                    <span className="field-label">Result</span>
+                    <pre className="hub-output">{job.result}</pre>
+                  </div>
+                )}
+                {(job.branch || job.commit || job.changedFiles.length > 0) && (
+                  <div className="hub-cloud-meta">
+                    {job.branch && <span className="hub-tag">branch {job.branch}</span>}
+                    {job.commit && <span className="hub-tag">commit {job.commit.slice(0, 10)}</span>}
+                    {job.changedFiles.map((file) => (
+                      <span className="hub-tag" key={file}>
+                        {file}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {open && <pre className="hub-output">{log || '(no events yet)'}</pre>}
+              </div>
+            )
+          })}
+          {jobs.length === 0 && (
+            <p className="hint">
+              {snapshot?.reachable ? 'No cloud jobs yet.' : 'Connect to a daemon to see its jobs.'}
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="hub-section">
+        <h3>Start a cloud job</h3>
+        <div className="hub-grid">
+          <label className="field">
+            <span className="field-label">Title (optional)</span>
+            <input
+              value={draft.title}
+              placeholder="Fix failing tests"
+              onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">Repository URL</span>
+            <input
+              value={draft.repo}
+              placeholder="https://github.com/owner/repo.git"
+              onChange={(event) => setDraft({ ...draft, repo: event.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">Provider</span>
+            <select
+              value={draft.provider}
+              onChange={(event) =>
+                setDraft({ ...draft, provider: event.target.value as '' | CloudAgentProvider })
+              }
+            >
+              <option value="">Auto (daemon environment)</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="openai">OpenAI-compatible</option>
+            </select>
+          </label>
+          <label className="field">
+            <span className="field-label">Model (optional)</span>
+            <input
+              value={draft.model}
+              placeholder="Provider default"
+              onChange={(event) => setDraft({ ...draft, model: event.target.value })}
+            />
+          </label>
+          <label className="field hub-grid-wide">
+            <span className="field-label">Task</span>
+            <textarea
+              rows={4}
+              value={draft.task}
+              placeholder="Describe the change the cloud agent should make…"
+              onChange={(event) => setDraft({ ...draft, task: event.target.value })}
+            />
+          </label>
+        </div>
+        <div className="hub-form-actions">
+          <button
+            className="primary"
+            disabled={creating || !draft.task.trim() || !draft.repo.trim()}
+            onClick={() => void createJob()}
+          >
+            {creating ? 'Starting…' : 'Start job'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
 /* Dialog shell                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -1517,6 +1873,7 @@ export function HubDialog({ projects, onClose }: HubDialogProps): ReactElement {
           {tab === 'automations' && <AutomationsTab projects={projects} />}
           {tab === 'plugins' && <PluginsTab />}
           {tab === 'remote' && <RemoteTab />}
+          {tab === 'cloud' && <CloudTab />}
         </div>
       </div>
     </div>

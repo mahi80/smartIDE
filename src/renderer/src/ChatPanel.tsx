@@ -29,6 +29,7 @@ import { MicListener } from './audio'
 import { DesignWorkspace } from './DesignWorkspace'
 import { sameProjectRoot } from './designScope'
 import { MarkdownLite } from './MarkdownLite'
+import { McpAppFrame } from './McpAppFrame'
 
 const MODE_LETTER: Record<Mode, string> = { plan: 'P', solve: 'S', explain: 'E' }
 
@@ -215,6 +216,7 @@ export function ChatPanel({
   const sendRef = useRef<(text?: string) => void>(() => undefined)
   const handleVoiceRef = useRef<(samples: Float32Array) => Promise<void>>(async () => undefined)
   const entriesRef = useRef<Entry[]>(entries)
+  const appContextsRef = useRef<Map<string, string>>(new Map())
   entriesRef.current = entries
   const activeIdRef = useRef<string | null>(activeId)
   activeIdRef.current = activeId
@@ -222,6 +224,10 @@ export function ChatPanel({
   useEffect(() => {
     busyRef.current = busy
   }, [busy])
+
+  useEffect(() => {
+    appContextsRef.current.clear()
+  }, [activeId, activeRoot])
 
   useEffect(() => {
     return () => {
@@ -654,6 +660,10 @@ export function ChatPanel({
       (activePath === activeRoot ||
         activePath!.startsWith(`${activeRoot}\\`) ||
         activePath!.startsWith(`${activeRoot}/`))
+    const appContext = [...appContextsRef.current.values()]
+      .filter(Boolean)
+      .join('\n\n')
+      .trim()
     const context: ChatContext = {
       roots: projects.map((tree) => tree.root),
       activeRoot,
@@ -663,6 +673,7 @@ export function ChatPanel({
       snapshot: editorInActive ? readSnapshot() : null,
       mode,
       attachments: attachments.length ? attachments : undefined,
+      ...(appContext ? { appContext: appContext.slice(0, 12_000) } : {}),
       ...(sideMode ? { btw: true } : {})
     }
     if (overrideText === undefined) setInput('')
@@ -987,10 +998,16 @@ export function ChatPanel({
       conversation.preview.toLowerCase().includes(query)
     )
   })
+  const scopedPlans = activeRoot
+    ? plans.filter((plan) => sameProjectRoot(plan.root, activeRoot))
+    : []
+  const scopedAgentRuns = activeRoot
+    ? agentRuns.filter((run) => sameProjectRoot(run.root, activeRoot))
+    : []
   const agentPlan =
-    plans.find((plan) => plan.status === 'running' || plan.status === 'interrupted') ??
-    plans.find((plan) => plan.steps.some((step) => step.runId)) ??
-    plans[0] ??
+    scopedPlans.find((plan) => plan.status === 'running' || plan.status === 'interrupted') ??
+    scopedPlans.find((plan) => plan.steps.some((step) => step.runId)) ??
+    scopedPlans[0] ??
     null
 
   const toggleAgent = (run: RunInfo | null, status: string): void => {
@@ -1195,7 +1212,7 @@ export function ChatPanel({
       {!guest && agentPlan && agentPlan.steps.length > 0 && activeSideId === null && (
         <div className="chat-agents" aria-label="Plan agents">
           {agentPlan.steps.map((step) => {
-            const run = step.runId ? agentRuns.find((item) => item.id === step.runId) ?? null : null
+            const run = step.runId ? scopedAgentRuns.find((item) => item.id === step.runId) ?? null : null
             const status = run?.status ?? step.status
             const state = agentState(status)
             const canToggle = Boolean(run) && ['running', 'waiting', 'paused'].includes(status)
@@ -1308,12 +1325,31 @@ export function ChatPanel({
           }
           if (entry.kind === 'tool') {
             return (
-              <div key={`t-${entry.id}`} className={`chat-tool ${entry.status}`}>
-                <span className="chat-tool-dot" />
-                <span className="chat-tool-label" title={entry.label}>
-                  {entry.label}
-                </span>
-                {entry.detail && <span className="chat-tool-detail">{entry.detail}</span>}
+              <div
+                key={`t-${entry.id}`}
+                className={`chat-tool ${entry.status}${entry.app ? ' has-app' : ''}`}
+              >
+                <div className="chat-tool-row">
+                  <span className="chat-tool-dot" />
+                  <span className="chat-tool-label" title={entry.label}>
+                    {entry.label}
+                  </span>
+                  {entry.detail && <span className="chat-tool-detail">{entry.detail}</span>}
+                </div>
+                {entry.app && !guest && (
+                  <McpAppFrame
+                    app={entry.app}
+                    onMessage={(text) => {
+                      if (busyRef.current) return
+                      const trimmed = text.trim()
+                      if (trimmed) sendRef.current(trimmed)
+                    }}
+                    onModelContext={(appId, text) => {
+                      if (text.trim()) appContextsRef.current.set(appId, text.trim())
+                      else appContextsRef.current.delete(appId)
+                    }}
+                  />
+                )}
               </div>
             )
           }

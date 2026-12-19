@@ -15,6 +15,7 @@ import { normalizeAddressInput } from '../../shared/urlPolicy'
 interface BrowserPanelProps {
   open: boolean
   width: number
+  projectRoot?: string | null
   onClose: () => void
 }
 
@@ -67,7 +68,7 @@ function RecordingThumb({ path }: { path: string }): ReactElement | null {
   return <img className="bw-event-thumb" src={src} alt="Browser screenshot artifact" />
 }
 
-export function BrowserPanel({ open, width, onClose }: BrowserPanelProps): ReactElement {
+export function BrowserPanel({ open, width, projectRoot, onClose }: BrowserPanelProps): ReactElement {
   const [snapshot, setSnapshot] = useState<BrowserSnapshot>(EMPTY_SNAPSHOT)
   const [address, setAddress] = useState('')
   const [addressFocused, setAddressFocused] = useState(false)
@@ -80,6 +81,9 @@ export function BrowserPanel({ open, width, onClose }: BrowserPanelProps): React
   const [historyQuery, setHistoryQuery] = useState('')
   const [recordings, setRecordings] = useState<BrowserRecordingSummary[]>([])
   const [recordingDetail, setRecordingDetail] = useState<BrowserRecordingDetail | null>(null)
+  const [reqOptions, setReqOptions] = useState<Array<{ id: string; text: string }>>([])
+  const [reqDraft, setReqDraft] = useState<string[]>([])
+  const [reqSaving, setReqSaving] = useState(false)
   const [cookies, setCookies] = useState<BrowserCookieInfo | null>(null)
   const [allowDraft, setAllowDraft] = useState('')
   const [denyDraft, setDenyDraft] = useState('')
@@ -206,6 +210,10 @@ export function BrowserPanel({ open, width, onClose }: BrowserPanelProps): React
   useEffect(() => {
     if (drawer !== 'recordings') return
     setRecordingDetail(null)
+  }, [drawer])
+
+  useEffect(() => {
+    if (drawer !== 'recordings') return
     void api.recordings().then(setRecordings).catch(() => undefined)
   }, [drawer, api, snapshot.recording.active, snapshot.recording.eventCount])
 
@@ -296,19 +304,79 @@ export function BrowserPanel({ open, width, onClose }: BrowserPanelProps): React
   const zoomPercent = Math.round((activeTab?.zoom ?? 1) * 100)
 
   const startRecording = async (): Promise<void> => {
-    await api.recordingStart()
-    flash('Session recording started.')
+    await api.recordingStart(projectRoot ?? null)
+    flash(
+      projectRoot
+        ? 'Session recording started — frames and a walkthrough will be saved to this project.'
+        : 'Session recording started.'
+    )
   }
 
   const stopRecording = async (): Promise<void> => {
     const detail = await api.recordingStop()
-    flash(detail ? `Recording saved with ${detail.eventCount} events.` : 'No recording was active.')
+    flash(
+      detail
+        ? `Recording saved with ${detail.eventCount} events${detail.frameCount ? ` and ${detail.frameCount} frames` : ''}.`
+        : 'No recording was active.'
+    )
     void api.recordings().then(setRecordings).catch(() => undefined)
   }
 
   const viewRecording = (id: string): void => {
-    void api.recordingGet(id).then((detail) => setRecordingDetail(detail))
+    void api.recordingGet(id)
+      .then((detail) => {
+        if (!detail) {
+          flash('That recording could not be loaded.')
+          return
+        }
+        setRecordingDetail(detail)
+        setReqDraft(detail.requirements ?? [])
+      })
+      .catch((error: unknown) => {
+        flash(error instanceof Error ? error.message : String(error))
+      })
   }
+
+  const saveRecordingRequirements = async (): Promise<void> => {
+    if (!recordingDetail || reqSaving) return
+    setReqSaving(true)
+    try {
+      const updated = await api.recordingSetRequirements(recordingDetail.id, reqDraft)
+      if (updated) {
+        setRecordingDetail(updated)
+        setReqDraft(updated.requirements ?? [])
+      }
+      void api.recordings().then(setRecordings).catch(() => undefined)
+      flash('Walkthrough requirements saved for the Acceptance matrix.')
+    } catch (error) {
+      flash(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReqSaving(false)
+    }
+  }
+
+  const revealRecordingWalkthrough = async (id: string): Promise<void> => {
+    const ok = await api.recordingReveal(id)
+    if (!ok) flash('No walkthrough file saved for this recording.')
+  }
+
+  useEffect(() => {
+    if (drawer !== 'recordings' || !recordingDetail || !projectRoot) return
+    let cancelled = false
+    window.smartide.acceptance
+      .matrix(projectRoot)
+      .then((matrix) => {
+        if (!cancelled) {
+          setReqOptions(
+            matrix.requirements.map((row) => ({ id: row.requirementId, text: row.text }))
+          )
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [drawer, recordingDetail?.id, projectRoot])
 
   const removeRecording = async (id: string): Promise<void> => {
     await api.recordingDelete(id)
@@ -684,8 +752,65 @@ export function BrowserPanel({ open, width, onClose }: BrowserPanelProps): React
                     <span className="bw-row-sub">
                       {formatWhen(recordingDetail.startedAt)} · {recordingDetail.eventCount} events ·{' '}
                       {recordingDetail.urlCount} URLs
+                      {recordingDetail.frameCount ? ` · ${recordingDetail.frameCount} frames` : ''}
                     </span>
                   </div>
+                  {projectRoot && (
+                    <div className="bw-recording-tags">
+                      <div className="bw-label">Tag requirements for the Acceptance matrix</div>
+                      {(() => {
+                        const known = new Map(reqOptions.map((option) => [option.id, option.text]))
+                        const ids = [...new Set([...reqOptions.map((option) => option.id), ...reqDraft])]
+                        return ids.length ? (
+                          <div className="bw-req-list">
+                            {ids.map((id) => (
+                              <label key={id} className="bw-req-item" title={known.get(id) ?? id}>
+                                <input
+                                  type="checkbox"
+                                  checked={reqDraft.includes(id)}
+                                  onChange={() =>
+                                    setReqDraft((previous) =>
+                                      previous.includes(id)
+                                        ? previous.filter((item) => item !== id)
+                                        : [...previous, id]
+                                    )
+                                  }
+                                />
+                                <span className="bw-req-id">{id}</span>
+                                {known.get(id) && (
+                                  <span className="bw-req-text">{known.get(id)}</span>
+                                )}
+                              </label>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="bw-empty-note">
+                            No design requirements found yet. Save a design document to tag
+                            requirements.
+                          </div>
+                        )
+                      })()}
+                      <div className="bw-settings-actions">
+                        <button
+                          type="button"
+                          className="bw-pill primary"
+                          disabled={reqSaving}
+                          onClick={() => void saveRecordingRequirements()}
+                        >
+                          {reqSaving ? 'Saving…' : 'Save tags'}
+                        </button>
+                        {recordingDetail.walkthrough && (
+                          <button
+                            type="button"
+                            className="bw-pill"
+                            onClick={() => void revealRecordingWalkthrough(recordingDetail.id)}
+                          >
+                            Show walkthrough
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   {recordingDetail.events.map((event, index) => (
                     <div key={index} className="bw-event">
                       <span className={`bw-event-kind ${event.kind}`}>{event.kind}</span>
@@ -730,9 +855,11 @@ export function BrowserPanel({ open, width, onClose }: BrowserPanelProps): React
                     <div key={rec.id} className="bw-row bw-row-static">
                       <span className="bw-row-title">
                         {new Date(rec.startedAt).toLocaleString()} · {rec.eventCount} events · {rec.urlCount} URLs
+                        {rec.frameCount ? ` · ${rec.frameCount} frames` : ''}
                       </span>
                       <span className="bw-row-sub">
                         {rec.endedAt ? `Ended ${formatWhen(rec.endedAt)}` : 'Still recording'}
+                        {rec.requirements?.length ? ` · ${rec.requirements.join(', ')}` : ''}
                       </span>
                       <div className="bw-row-actions">
                         <button type="button" className="bw-pill" onClick={() => viewRecording(rec.id)}>

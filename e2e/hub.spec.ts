@@ -1052,4 +1052,84 @@ test.describe('Maya avatar', () => {
     await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Back online.')
     await expect(avatar).toHaveAttribute('data-mood', 'happy')
   })
+
+  test('shows only the active project plan and renders answers as bullets', async ({ smart, fake }) => {
+    const first = makeProject({ 'a.py': '' })
+    const second = makeProject({ 'b.py': '' })
+    await openProject(smart, first)
+    const plan = {
+      title: 'Scoped plan title',
+      steps: [
+        {
+          id: 'step-1',
+          title: 'Scoped plan step',
+          task: 'Update a.py',
+          dependsOn: []
+        },
+        {
+          id: 'step-2',
+          title: 'Scoped plan followup',
+          task: 'Check a.py',
+          dependsOn: ['step-1']
+        }
+      ]
+    }
+    fake.responder = (body) => {
+      if (!body.stream) {
+        return { blocks: [{ type: 'text', text: '```json\n' + JSON.stringify(plan) + '\n```' }] }
+      }
+      return undefined
+    }
+    const { ide } = smart
+    await ide.locator('.ide-actions').getByRole('button', { name: /^Runs/ }).click()
+    const runs = ide.locator('.ide-runs')
+    await expect(runs).not.toHaveClass(/closed/)
+    await runs.getByRole('group', { name: 'Composer mode' }).getByRole('button', { name: 'Plan' }).click()
+    await runs.locator('.runs-compose textarea').fill('Scope this plan to the first project')
+    await runs.getByRole('button', { name: 'Make plan' }).click()
+    await expect(runs.locator('.runs-plan-name')).toHaveText('Scoped plan title', { timeout: 30_000 })
+    await runs.getByRole('button', { name: 'Hide runs' }).click()
+
+    let avatar = ide.getByRole('button', { name: 'Maya assistant' })
+    await avatar.click()
+    let panel = ide.getByRole('dialog', { name: 'Maya' })
+    await expect(panel.locator('.maya-see')).toContainText('Plan "Scoped plan title"')
+    await expect(ide.locator('.chat-agents')).toContainText('Scoped plan step')
+
+    fake.reply('The assistant is idle. No background runs are active.')
+    await panel.getByLabel('Ask Maya').fill('Tell me about the design.')
+    await panel.getByRole('button', { name: 'Send', exact: true }).click()
+    const answer = panel.locator('.maya-say').last()
+    await expect(answer.locator('ul.md-list li')).toHaveCount(2, { timeout: 15_000 })
+    await expect(answer.locator('ul.md-list li').first()).toContainText('The assistant is idle.')
+    await expect(answer.locator('ul.md-list li').last()).toContainText('No background runs are active.')
+    expect(JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})).toContain(
+      'Always answer as a bullet list'
+    )
+
+    await openProject(smart, second)
+    await expect(avatar).toBeVisible()
+    await expect(ide.locator('.chat-agents')).toHaveCount(0)
+    await avatar.click()
+    panel = ide.getByRole('dialog', { name: 'Maya' })
+    await expect(panel.locator('.maya-see')).not.toContainText('Scoped plan title')
+    await expect(panel.locator('.maya-see')).toContainText('Nothing is running right now.')
+
+    await ide.getByLabel('Active project').selectOption(first)
+    avatar = ide.getByRole('button', { name: 'Maya assistant' })
+    await avatar.click()
+    panel = ide.getByRole('dialog', { name: 'Maya' })
+    await expect(panel.locator('.maya-see')).toContainText('Plan "Scoped plan title"')
+    await expect(ide.locator('.chat-agents')).toContainText('Scoped plan step')
+
+    await ide.getByRole('button', { name: `Close ${first.split(/[\\/]/).pop()}`, exact: true }).click()
+    await expect(ide.locator('.chat-agents')).toHaveCount(0)
+    await ide.getByRole('button', { name: `Close ${second.split(/[\\/]/).pop()}`, exact: true }).click()
+    await expect(ide.locator('.ide-path')).toHaveText('No folder open')
+    avatar = ide.getByRole('button', { name: 'Maya assistant' })
+    await avatar.click()
+    panel = ide.getByRole('dialog', { name: 'Maya' })
+    await expect(panel.locator('.maya-see')).not.toContainText('Scoped plan title')
+    await expect(panel.locator('.maya-see')).toContainText('Nothing is running right now.')
+  })
 })

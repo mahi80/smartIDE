@@ -255,11 +255,12 @@ export interface CodeGraphModel {
 }
 
 const STATUS_SEVERITY: Record<AcceptanceStatus, number> = {
-  failed: 7,
-  uncovered: 6,
-  pending: 5,
-  in_progress: 4,
-  implemented: 3,
+  failed: 8,
+  uncovered: 7,
+  pending: 6,
+  in_progress: 5,
+  implemented: 4,
+  walked: 3,
   tested: 2,
   verified: 1
 }

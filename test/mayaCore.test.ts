@@ -7,11 +7,14 @@ import {
   buildMayaCoachPrompt,
   buildMayaContext,
   buildMayaStatus,
+  ensureMayaBullets,
   formatCoachConversation,
   gapFixInstruction,
   interpretMayaMessage,
   isCoachWorthy,
+  MAYA_CHAT_SYSTEM,
   MAYA_COACH_SYSTEM,
+  MAYA_HELP_TEXT,
   MAX_PLAN_PROMPT_CHARS,
   parseGapReport,
   planRequirementLine,
@@ -305,6 +308,22 @@ test('buildMayaChatPrompt embeds context, brief and question', () => {
   assert.match(prompt, /What Maya currently sees in the IDE:\n- Assistant: idle\./)
   assert.match(prompt, /FR-1 apply\./)
   assert.match(prompt, /User question:\nWhat is running\?/)
+})
+
+test('Maya chat answers are instructed and normalized to bullet points', () => {
+  assert.match(MAYA_CHAT_SYSTEM, /Always answer as a bullet list/i)
+  assert.match(MAYA_CHAT_SYSTEM, /start directly with the first bullet/i)
+  assert.match(MAYA_HELP_TEXT, /^- I watch the IDE/m)
+  assert.equal(
+    ensureMayaBullets('The assistant is idle. No runs are active.'),
+    '- The assistant is idle.\n- No runs are active.'
+  )
+  assert.equal(
+    ensureMayaBullets('- Already a bullet\n- Second point'),
+    '- Already a bullet\n- Second point'
+  )
+  assert.equal(ensureMayaBullets('```\ncode one. code two.\n```'), '```\ncode one. code two.\n```')
+  assert.equal(ensureMayaBullets('   '), '')
 })
 
 test('isCoachWorthy skips filler and keeps real interviewer lines', () => {

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import {
   app,
@@ -17,6 +17,7 @@ import {
   type BrowserSiteRules
 } from '../shared/urlPolicy'
 import type {
+  AcceptanceWalkthrough,
   BrowserCookieInfo,
   BrowserDownloadInfo,
   BrowserEvent,
@@ -28,6 +29,16 @@ import type {
   BrowserSnapshot,
   BrowserTabState
 } from '../shared/types'
+import {
+  MAX_WALKTHROUGH_FRAMES,
+  WALKTHROUGH_MARKDOWN_NAME,
+  buildAcceptanceWalkthrough,
+  buildWalkthroughMarkdown,
+  frameFileName,
+  isSafeRecordingId,
+  normalizeWalkthroughRequirements,
+  walkthroughFrames
+} from '../shared/walkthroughCore.ts'
 import { logLine } from './log'
 import { resolveUrlAllowlist } from './settings'
 
@@ -150,6 +161,22 @@ const PAGE_HELPERS = `
 
 interface StoredRecording extends BrowserRecordingDetail {}
 
+interface ActiveRecording {
+  id: string
+  startedAt: number
+  root: string | null
+  requirements: string[]
+  events: BrowserRecordingEvent[]
+  frameIndex: number
+  frameQueue: Promise<void>
+}
+
+function sameRootPath(a: string, b: string): boolean {
+  const left = resolve(a)
+  const right = resolve(b)
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+
 function browserDir(): string {
   return join(app.getPath('userData'), 'browser')
 }
@@ -197,30 +224,46 @@ export class BrowserController {
   private history: BrowserHistoryItem[] = []
   private rules: BrowserSiteRules = { allow: [], deny: [] }
   private recordings: StoredRecording[] = []
-  private activeRecording: { startedAt: number; events: BrowserRecordingEvent[] } | null = null
+  private activeRecording: ActiveRecording | null = null
   private blocked: BrowserSnapshot['blocked'] = null
   private findListenerAttached = new WeakSet<WebContentsView['webContents']>()
-  private loaded = false
+  private loading: Promise<void> | null = null
 
   constructor(getWindow: () => BrowserWindow | null) {
     this.getWindow = getWindow
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return
-    this.loaded = true
-    const dir = browserDir()
-    const [history, rules, recordings] = await Promise.all([
-      readJson<BrowserHistoryItem[]>(join(dir, 'history.json'), []),
-      readJson<BrowserSiteRules>(join(dir, 'rules.json'), { allow: [], deny: [] }),
-      readJson<StoredRecording[]>(join(dir, 'recordings.json'), [])
-    ])
-    this.history = Array.isArray(history) ? history.slice(0, MAX_HISTORY) : []
-    this.rules = {
-      allow: normalizeSiteRules(rules?.allow),
-      deny: normalizeSiteRules(rules?.deny)
+  private ensureLoaded(): Promise<void> {
+    if (!this.loading) {
+      this.loading = (async () => {
+        const dir = browserDir()
+        const [history, rules, recordings] = await Promise.all([
+          readJson<BrowserHistoryItem[]>(join(dir, 'history.json'), []),
+          readJson<BrowserSiteRules>(join(dir, 'rules.json'), { allow: [], deny: [] }),
+          readJson<StoredRecording[]>(join(dir, 'recordings.json'), [])
+        ])
+        // Keep entries recorded or saved while the initial read was in flight.
+        const mergeById = <T extends { id: string }>(current: T[], loaded: T[], limit: number): T[] => {
+          const seen = new Set(current.map((item) => item.id))
+          return [...current, ...loaded.filter((item) => !seen.has(item.id))].slice(0, limit)
+        }
+        this.history = mergeById(
+          this.history,
+          Array.isArray(history) ? history.slice(0, MAX_HISTORY) : [],
+          MAX_HISTORY
+        )
+        this.rules = {
+          allow: normalizeSiteRules(rules?.allow),
+          deny: normalizeSiteRules(rules?.deny)
+        }
+        this.recordings = mergeById(
+          this.recordings,
+          Array.isArray(recordings) ? recordings.slice(0, MAX_RECORDINGS) : [],
+          MAX_RECORDINGS
+        )
+      })().catch(() => undefined)
     }
-    this.recordings = Array.isArray(recordings) ? recordings.slice(0, MAX_RECORDINGS) : []
+    return this.loading
   }
 
   private ensureSession(): Session {
@@ -360,10 +403,69 @@ export class BrowserController {
     }
   }
 
-  private record(event: Omit<BrowserRecordingEvent, 'at'>): void {
-    if (!this.activeRecording) return
-    if (this.activeRecording.events.length >= MAX_RECORDING_EVENTS) return
-    this.activeRecording.events.push({ at: Date.now(), ...event })
+  private record(event: Omit<BrowserRecordingEvent, 'at'>): BrowserRecordingEvent | null {
+    if (!this.activeRecording) return null
+    if (this.activeRecording.events.length >= MAX_RECORDING_EVENTS) return null
+    const entry: BrowserRecordingEvent = { at: Date.now(), ...event }
+    this.activeRecording.events.push(entry)
+    return entry
+  }
+
+  private walkthroughDir(root: string, id: string): string | null {
+    if (!isSafeRecordingId(id)) return null
+    const base = resolve(root)
+    const dir = resolve(base, '.smartide', 'artifacts', 'walkthroughs', id)
+    if (!dir.startsWith(base + sep)) return null
+    return dir
+  }
+
+  private scheduleAutoFrame(event: BrowserRecordingEvent | null, tab: TabEntry): Promise<void> {
+    const active = this.activeRecording
+    if (!event || !active || !active.root) return Promise.resolve()
+    if (event.artifact) return Promise.resolve()
+    if (event.kind !== 'action' && event.kind !== 'navigate') return Promise.resolve()
+    if (active.frameIndex >= MAX_WALKTHROUGH_FRAMES) return Promise.resolve()
+    const slot = active.frameIndex + 1
+    active.frameIndex = slot
+    const root = active.root
+    const id = active.id
+    const kind = event.kind
+    const task = active.frameQueue.then(async () => {
+      try {
+        if (kind === 'navigate') {
+          const wc = tab.view.webContents
+          const deadline = Date.now() + 1500
+          while (!wc.isDestroyed() && wc.isLoading() && Date.now() < deadline) {
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 120))
+          }
+          await new Promise((resolveDelay) => setTimeout(resolveDelay, 120))
+        }
+        const target = this.activeTab() ?? tab
+        if (!target || target.view.webContents.isDestroyed()) return
+        const image = await this.captureTab(target)
+        const png = image.toPNG()
+        if (!png.length) return
+        const dir = this.walkthroughDir(root, id)
+        if (!dir) return
+        await mkdir(dir, { recursive: true })
+        const name = frameFileName(slot, kind)
+        const file = join(dir, name)
+        await writeFile(file, png)
+        const meta = {
+          caption: event.detail || event.title || kind + ' frame',
+          title: event.title || '',
+          url: event.url || '',
+          kind,
+          capturedAt: Date.now()
+        }
+        await writeFile(join(dir, name.replace(/\.png$/i, '.json')), JSON.stringify(meta, null, 2), 'utf8')
+        if (!event.artifact) event.artifact = file
+      } catch {
+        /* walkthrough frames are best effort */
+      }
+    })
+    active.frameQueue = task.catch(() => undefined)
+    return task
   }
 
   private decide(url: string): { allowed: boolean; url?: string; reason?: string } {
@@ -471,7 +573,8 @@ export class BrowserController {
       const title = wc.getTitle()
       tab.state.title = title || url
       this.addHistory(url, tab.state.title, tabId)
-      this.record({ kind: 'navigate', url, title: tab.state.title })
+      const navigateEvent = this.record({ kind: 'navigate', url, title: tab.state.title })
+      void this.scheduleAutoFrame(navigateEvent, tab)
       this.emitState()
     })
     wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
@@ -848,13 +951,14 @@ export class BrowserController {
        el.click();
        return { label, href };`
     )
-    this.record({
+    const actionEvent = this.record({
       kind: 'action',
       url: preUrl,
       title: preTitle || undefined,
       detail: `click ${result.label}${result.href ? ` -> ${String(result.href).slice(0, 160)}` : ''}`
     })
     await this.settleAfterAction(tab)
+    await this.scheduleAutoFrame(actionEvent, tab)
     const newDownloads = this.downloads.slice(0, Math.max(0, this.downloads.length - downloadsBefore))
     const downloadNote = newDownloads.length
       ? `\nDownload${newDownloads.length === 1 ? '' : 's'}: ${newDownloads
@@ -885,7 +989,7 @@ export class BrowserController {
        return { label: describe(el) };`
     )
     const preUrl = wc.getURL() || tab.state.url
-    this.record({
+    const actionEvent = this.record({
       kind: 'action',
       url: preUrl,
       title: wc.getTitle() || tab.state.title || undefined,
@@ -893,6 +997,7 @@ export class BrowserController {
     })
     if (input.submit === true) this.sendKey(wc, 'Enter', [])
     await this.settleAfterAction(tab)
+    await this.scheduleAutoFrame(actionEvent, tab)
     return this.actionSummary(tab, `Typed ${text.length} character(s) into ${result.label}${input.submit === true ? ' and pressed Enter' : ''}`)
   }
 
@@ -904,13 +1009,14 @@ export class BrowserController {
     const modifiers = this.normalizeModifiers(input.modifiers)
     this.sendKey(wc, key, modifiers)
     const combo = `${modifiers.join('+')}${modifiers.length ? '+' : ''}${key}`
-    this.record({
+    const actionEvent = this.record({
       kind: 'action',
       url: wc.getURL() || tab.state.url,
       title: wc.getTitle() || tab.state.title || undefined,
       detail: `press ${combo}`
     })
     await this.settleAfterAction(tab)
+    await this.scheduleAutoFrame(actionEvent, tab)
     return this.actionSummary(tab, `Pressed ${combo}`)
   }
 
@@ -956,12 +1062,13 @@ export class BrowserController {
       result.mode === 'element'
         ? `scroll into view ${result.label ?? result.mode}`
         : `scroll ${result.mode} ${amount}px`
-    this.record({
+    const actionEvent = this.record({
       kind: 'action',
       url: wc.getURL() || tab.state.url,
       title: wc.getTitle() || tab.state.title || undefined,
       detail
     })
+    await this.scheduleAutoFrame(actionEvent, tab)
     const atBottom = result.scrollY + result.innerHeight >= result.scrollHeight - 4
     return this.actionSummary(
       tab,
@@ -999,13 +1106,14 @@ export class BrowserController {
        el.dispatchEvent(new Event('change', { bubbles: true }));
        return { label: describe(el), value: option.value, option: norm(option.textContent || option.value) };`
     )
-    this.record({
+    const actionEvent = this.record({
       kind: 'action',
       url: wc.getURL() || tab.state.url,
       title: wc.getTitle() || tab.state.title || undefined,
       detail: `select ${result.option} in ${result.label}`
     })
     await this.settleAfterAction(tab)
+    await this.scheduleAutoFrame(actionEvent, tab)
     return this.actionSummary(tab, `Selected "${result.option}" (value=${result.value}) in ${result.label}`)
   }
 
@@ -1359,25 +1467,134 @@ export class BrowserController {
     return this.rules
   }
 
-  startRecording(): void {
+  startRecording(root?: unknown): void {
     if (this.activeRecording) return
-    this.activeRecording = { startedAt: Date.now(), events: [] }
+    const rootPath = typeof root === 'string' && root.trim() ? resolve(root.trim()) : null
+    const startedAt = Date.now()
+    const id = `rec-${startedAt.toString(36)}-${randomBytes(2).toString('hex')}`
+    this.activeRecording = {
+      id,
+      startedAt,
+      root: rootPath,
+      requirements: [],
+      events: [],
+      frameIndex: 0,
+      frameQueue: Promise.resolve()
+    }
     this.record({ kind: 'tab', detail: `recording started (${this.activeTabId ?? 'no tab'})` })
     this.emitState()
   }
 
+  private async writeWalkthrough(
+    id: string,
+    root: string,
+    startedAt: number,
+    endedAt: number,
+    requirements: string[],
+    events: BrowserRecordingEvent[]
+  ): Promise<string | null> {
+    const dir = this.walkthroughDir(root, id)
+    if (!dir) return null
+    const artifact = join(dir, WALKTHROUGH_MARKDOWN_NAME)
+    const normalized = normalizeWalkthroughRequirements(requirements)
+    const frames = walkthroughFrames(events)
+    const walkthrough = buildAcceptanceWalkthrough({
+      id,
+      root,
+      startedAt,
+      endedAt,
+      events,
+      requirements: normalized,
+      artifact
+    })
+    const markdown = buildWalkthroughMarkdown({
+      id,
+      title: walkthrough.title,
+      root,
+      startedAt,
+      endedAt,
+      requirements: normalized,
+      events,
+      frames,
+      linkFor: (frame) => {
+        const rel = relative(dir, resolve(frame.artifact)).replace(/\\/g, '/')
+        return rel && !rel.startsWith('..') ? rel : basename(frame.artifact)
+      }
+    })
+    await mkdir(dir, { recursive: true })
+    await writeFile(artifact, markdown, 'utf8')
+    return artifact
+  }
+
+  private summarizeRecording(
+    item: StoredRecording | BrowserRecordingDetail
+  ): BrowserRecordingSummary {
+    const events = 'events' in item ? item.events : []
+    return {
+      id: item.id,
+      startedAt: item.startedAt,
+      endedAt: item.endedAt,
+      eventCount: item.eventCount,
+      urlCount: item.urlCount,
+      root: item.root ?? null,
+      requirements: normalizeWalkthroughRequirements(item.requirements ?? []),
+      frameCount: item.frameCount ?? walkthroughFrames(events).length,
+      walkthrough: item.walkthrough ?? null
+    }
+  }
+
+  private activeRecordingDetail(): BrowserRecordingDetail | null {
+    const active = this.activeRecording
+    if (!active) return null
+    const events = active.events
+    return {
+      id: active.id,
+      startedAt: active.startedAt,
+      endedAt: null,
+      eventCount: events.length,
+      urlCount: new Set(events.map((event) => event.url).filter(Boolean)).size,
+      root: active.root,
+      requirements: [...active.requirements],
+      frameCount: walkthroughFrames(events).length,
+      walkthrough: null,
+      events
+    }
+  }
+
   async stopRecording(): Promise<BrowserRecordingDetail | null> {
+    await this.ensureLoaded()
     const active = this.activeRecording
     if (!active) return null
     this.activeRecording = null
-    const id = `rec-${active.startedAt.toString(36)}-${randomBytes(2).toString('hex')}`
+    await active.frameQueue
     const events = active.events
+    const endedAt = Date.now()
+    const requirements = normalizeWalkthroughRequirements(active.requirements)
+    let walkthrough: string | null = null
+    if (active.root) {
+      try {
+        walkthrough = await this.writeWalkthrough(
+          active.id,
+          active.root,
+          active.startedAt,
+          endedAt,
+          requirements,
+          events
+        )
+      } catch {
+        /* walkthrough export is best effort */
+      }
+    }
     const detail: StoredRecording = {
-      id,
+      id: active.id,
       startedAt: active.startedAt,
-      endedAt: Date.now(),
+      endedAt,
       eventCount: events.length,
       urlCount: new Set(events.map((event) => event.url).filter(Boolean)).size,
+      root: active.root,
+      requirements,
+      frameCount: walkthroughFrames(events).length,
+      walkthrough,
       events
     }
     this.recordings = [detail, ...this.recordings].slice(0, MAX_RECORDINGS)
@@ -1387,21 +1604,12 @@ export class BrowserController {
   }
 
   private recordingSummaries(): BrowserRecordingSummary[] {
-    const summaries: BrowserRecordingSummary[] = this.recordings.map((item) => ({
-      id: item.id,
-      startedAt: item.startedAt,
-      endedAt: item.endedAt,
-      eventCount: item.eventCount,
-      urlCount: item.urlCount
-    }))
-    if (this.activeRecording) {
-      summaries.unshift({
-        id: 'active',
-        startedAt: this.activeRecording.startedAt,
-        endedAt: null,
-        eventCount: this.activeRecording.events.length,
-        urlCount: new Set(this.activeRecording.events.map((event) => event.url).filter(Boolean)).size
-      })
+    const summaries: BrowserRecordingSummary[] = this.recordings.map((item) =>
+      this.summarizeRecording(item)
+    )
+    const active = this.activeRecordingDetail()
+    if (active) {
+      summaries.unshift(this.summarizeRecording(active))
     }
     return summaries
   }
@@ -1412,21 +1620,88 @@ export class BrowserController {
 
   getRecording(id: unknown): BrowserRecordingDetail | null {
     if (id === 'active' && this.activeRecording) {
-      const events = this.activeRecording.events
-      return {
-        id: 'active',
-        startedAt: this.activeRecording.startedAt,
-        endedAt: null,
-        eventCount: events.length,
-        urlCount: new Set(events.map((event) => event.url).filter(Boolean)).size,
-        events
+      return this.activeRecordingDetail()
+    }
+    const item = this.recordings.find((entry) => entry.id === id)
+    if (!item) return null
+    const summary = this.summarizeRecording(item)
+    return { ...summary, endedAt: item.endedAt, events: item.events }
+  }
+
+  async setRecordingRequirements(id: unknown, requirements: unknown): Promise<BrowserRecordingDetail | null> {
+    await this.ensureLoaded()
+    const normalized = normalizeWalkthroughRequirements(requirements)
+    if (id === 'active' && this.activeRecording) {
+      this.activeRecording.requirements = normalized
+      this.emitState()
+      return this.activeRecordingDetail()
+    }
+    const item = this.recordings.find((entry) => entry.id === id)
+    if (!item) return null
+    item.requirements = normalized
+    if (item.root && item.walkthrough) {
+      try {
+        item.walkthrough = await this.writeWalkthrough(
+          item.id,
+          item.root,
+          item.startedAt,
+          item.endedAt ?? Date.now(),
+          normalized,
+          item.events
+        )
+      } catch {
+        /* keep the previous walkthrough when rewrite fails */
       }
     }
-    return this.recordings.find((item) => item.id === id) ?? null
+    await writeJson(join(browserDir(), 'recordings.json'), this.recordings)
+    this.emitState()
+    const summary = this.summarizeRecording(item)
+    return { ...summary, endedAt: item.endedAt, events: item.events }
+  }
+
+  revealRecording(id: unknown): boolean {
+    const item = this.recordings.find((entry) => entry.id === id)
+    if (!item?.walkthrough) return false
+    try {
+      shell.showItemInFolder(item.walkthrough)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  listWalkthroughs(root?: string | null): AcceptanceWalkthrough[] {
+    if (typeof root !== 'string' || !root.trim()) return []
+    const wanted = root.trim()
+    const out: AcceptanceWalkthrough[] = []
+    for (const item of this.recordings) {
+      if (!item.root || !item.walkthrough) continue
+      if (!sameRootPath(item.root, wanted)) continue
+      out.push(
+        buildAcceptanceWalkthrough({
+          id: item.id,
+          root: item.root,
+          startedAt: item.startedAt,
+          endedAt: item.endedAt ?? item.startedAt,
+          events: item.events,
+          requirements: item.requirements ?? [],
+          artifact: item.walkthrough
+        })
+      )
+    }
+    return out
   }
 
   async deleteRecording(id: unknown): Promise<void> {
-    this.recordings = this.recordings.filter((item) => item.id !== id)
+    await this.ensureLoaded()
+    const item = this.recordings.find((entry) => entry.id === id)
+    this.recordings = this.recordings.filter((entry) => entry.id !== id)
+    if (item?.root && isSafeRecordingId(item.id)) {
+      const dir = this.walkthroughDir(item.root, item.id)
+      if (dir) {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      }
+    }
     await writeJson(join(browserDir(), 'recordings.json'), this.recordings)
     this.emitState()
   }

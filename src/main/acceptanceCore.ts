@@ -3,6 +3,7 @@ import type {
   AcceptanceMatrix,
   AcceptanceRow,
   AcceptanceStatus,
+  AcceptanceWalkthrough,
   DesignRequirement,
   GateCheck,
   PlanInfo,
@@ -11,6 +12,7 @@ import type {
   VerifyStatus
 } from '../shared/types.ts'
 import { normalizeRequirementIds } from '../shared/plan.ts'
+import { walkthroughFrameImageKey } from '../shared/walkthroughCore.ts'
 
 const MAX_REQUIREMENTS = 80
 const MAX_TEXT = 400
@@ -303,8 +305,11 @@ function evidenceFiles(evidence: AcceptanceEvidence[]): string[] {
   return unique(evidence.flatMap((item) => item.files))
 }
 
-export function deriveAcceptanceStatus(evidence: AcceptanceEvidence[]): AcceptanceStatus {
-  if (!evidence.length) return 'uncovered'
+export function deriveAcceptanceStatus(
+  evidence: AcceptanceEvidence[],
+  walkthroughs: AcceptanceWalkthrough[] = []
+): AcceptanceStatus {
+  if (!evidence.length) return walkthroughs.length ? 'walked' : 'uncovered'
   const failed = evidence.some(
     (item) =>
       item.stepStatus === 'failed' ||
@@ -321,7 +326,7 @@ export function deriveAcceptanceStatus(evidence: AcceptanceEvidence[]): Acceptan
     if (evidence.every((item) => item.gateStatus === 'passed' || item.verificationStatus === 'passed')) {
       return 'tested'
     }
-    return 'implemented'
+    return walkthroughs.length ? 'walked' : 'implemented'
   }
   if (
     evidence.some(
@@ -343,43 +348,59 @@ function stepLabels(evidence: AcceptanceEvidence[]): string {
   return unique(evidence.map((item) => item.stepLabel || item.stepId)).join(', ')
 }
 
+function walkthroughBit(walkthroughs: AcceptanceWalkthrough[]): string {
+  const first = walkthroughs[0]
+  const title =
+    (first.title || first.id).replace(/\s+/g, ' ').trim().slice(0, 80) || first.id
+  const extra = walkthroughs.length > 1 ? ` (+${walkthroughs.length - 1} more)` : ''
+  return `browser walkthrough "${title}" captured (${first.frames.length} frames, ${first.urlCount} URLs)${extra}`
+}
+
 export function buildAcceptanceCitation(
   requirement: Pick<DesignRequirement, 'id' | 'section'>,
-  evidence: AcceptanceEvidence[]
+  evidence: AcceptanceEvidence[],
+  walkthroughs: AcceptanceWalkthrough[] = []
 ): string {
   const base = requirement.section
     ? `Design ${requirement.section} ${requirement.id}`
     : `Design ${requirement.id}`
-  if (!evidence.length) return `${base}, not yet covered by a plan step`
+  const walked = walkthroughs.length > 0
+  if (!evidence.length) {
+    return walked
+      ? `${base}, ${walkthroughBit(walkthroughs)}`
+      : `${base}, not yet covered by a plan step`
+  }
   const labels = stepLabels(evidence)
   const status = deriveAcceptanceStatus(evidence)
+  let citation: string
   if (status === 'failed') {
     if (evidence.some((item) => item.verificationStatus === 'failed' || item.verificationStatus === 'error')) {
-      return `${base}, implemented in step ${labels}, demo verification failed`
+      citation = `${base}, implemented in step ${labels}, demo verification failed`
+    } else if (evidence.some((item) => item.gateStatus === 'failed')) {
+      citation = `${base}, implemented in step ${labels}, gate failing`
+    } else {
+      citation = `${base}, step ${labels} failed`
     }
-    if (evidence.some((item) => item.gateStatus === 'failed')) {
-      return `${base}, implemented in step ${labels}, gate failing`
-    }
-    return `${base}, step ${labels} failed`
-  }
-  if (status === 'verified') {
+  } else if (status === 'verified') {
     const testBit = testCheckPassed(evidence) ? 'test passing' : 'gate passing'
-    return `${base}, implemented in step ${labels}, ${testBit}, demo verified`
-  }
-  if (status === 'tested') {
+    citation = `${base}, implemented in step ${labels}, ${testBit}, demo verified`
+  } else if (status === 'tested') {
     const testBit = testCheckPassed(evidence) ? 'test passing' : 'gate passing'
-    return `${base}, implemented in step ${labels}, ${testBit}, demo not verified`
+    citation = `${base}, implemented in step ${labels}, ${testBit}, demo not verified`
+  } else if (status === 'implemented') {
+    citation = `${base}, implemented in step ${labels}, not yet verified`
+  } else if (status === 'in_progress') {
+    citation = `${base}, mapped to step ${labels}, in progress`
+  } else if (status === 'pending') {
+    citation = `${base}, planned in step ${labels}, pending`
+  } else {
+    citation = `${base}, not yet covered by a plan step`
   }
+  if (!walked) return citation
   if (status === 'implemented') {
-    return `${base}, implemented in step ${labels}, not yet verified`
+    return `${base}, implemented in step ${labels}, ${walkthroughBit(walkthroughs)}`
   }
-  if (status === 'in_progress') {
-    return `${base}, mapped to step ${labels}, in progress`
-  }
-  if (status === 'pending') {
-    return `${base}, planned in step ${labels}, pending`
-  }
-  return `${base}, not yet covered by a plan step`
+  return `${citation}, ${walkthroughBit(walkthroughs)}`
 }
 
 function buildEvidence(
@@ -416,12 +437,14 @@ export function buildAcceptanceMatrix(
   doc: string,
   plans: PlanInfo[],
   runs: RunInfo[],
-  now = Date.now()
+  now = Date.now(),
+  walkthroughs: AcceptanceWalkthrough[] = []
 ): AcceptanceMatrix {
   const requirements = parseDesignRequirements(doc)
   const requirementIds = new Set(requirements.map((requirement) => requirement.id))
   const runsById = new Map(runs.map((run) => [run.id, run]))
   const byRequirement = new Map<string, AcceptanceEvidence[]>()
+  const walkthroughsByRequirement = new Map<string, AcceptanceWalkthrough[]>()
   const orphanIds: string[] = []
 
   for (const plan of plans) {
@@ -433,23 +456,33 @@ export function buildAcceptanceMatrix(
       }
     }
   }
+  for (const walkthrough of walkthroughs) {
+    for (const id of normalizeRequirementIds(walkthrough.requirements)) {
+      if (!walkthroughsByRequirement.has(id)) walkthroughsByRequirement.set(id, [])
+      const list = walkthroughsByRequirement.get(id)!
+      if (!list.some((item) => item.id === walkthrough.id)) list.push(walkthrough)
+    }
+  }
 
   const rows: AcceptanceRow[] = requirements.map((requirement) => {
     const evidence = byRequirement.get(requirement.id) ?? []
+    const tagged = walkthroughsByRequirement.get(requirement.id) ?? []
     return {
       requirementId: requirement.id,
       kind: requirement.kind,
       text: requirement.text,
       section: requirement.section,
       sectionTitle: requirement.sectionTitle,
-      status: deriveAcceptanceStatus(evidence),
+      status: deriveAcceptanceStatus(evidence, tagged),
       steps: evidence,
-      citation: buildAcceptanceCitation(requirement, evidence)
+      ...(tagged.length ? { walkthroughs: tagged } : {}),
+      citation: buildAcceptanceCitation(requirement, evidence, tagged)
     }
   })
 
   for (const id of orphanIds) {
     const evidence = byRequirement.get(id) ?? []
+    const tagged = walkthroughsByRequirement.get(id) ?? []
     const row: DesignRequirement = {
       id,
       kind: 'other',
@@ -463,9 +496,10 @@ export function buildAcceptanceMatrix(
       text: row.text,
       section: row.section,
       sectionTitle: row.sectionTitle,
-      status: deriveAcceptanceStatus(evidence),
+      status: deriveAcceptanceStatus(evidence, tagged),
       steps: evidence,
-      citation: buildAcceptanceCitation(row, evidence).replace('Design', 'Plan'),
+      ...(tagged.length ? { walkthroughs: tagged } : {}),
+      citation: buildAcceptanceCitation(row, evidence, tagged).replace('Design', 'Plan'),
       orphan: true
     })
   }
@@ -473,8 +507,10 @@ export function buildAcceptanceMatrix(
   const total = rows.length
   const covered = rows.filter((row) => row.status !== 'uncovered').length
   const verified = rows.filter((row) => row.status === 'verified').length
+  const walked = rows.filter((row) => row.status === 'walked').length
   const failed = rows.filter((row) => row.status === 'failed').length
   const parts = [`${covered}/${total} requirements covered`, `${verified} verified`]
+  if (walked) parts.push(`${walked} walked`)
   if (failed) parts.push(`${failed} failing`)
   return {
     generatedAt: now,
@@ -482,6 +518,7 @@ export function buildAcceptanceMatrix(
     total,
     covered,
     verified,
+    walked,
     summary: parts.join(' · ')
   }
 }
@@ -520,6 +557,8 @@ function statusLabel(status: AcceptanceStatus): string {
       return 'Verified'
     case 'tested':
       return 'Tested'
+    case 'walked':
+      return 'Walked'
     case 'implemented':
       return 'Implemented'
     case 'in_progress':
@@ -575,7 +614,7 @@ export function renderAcceptanceHtml(
       const shots = row.steps.flatMap((evidence) =>
         evidence.screenshots.map((name) => ({ evidence, name }))
       )
-      const screenshotsHtml = shots.length
+      const shotsHtml = shots.length
         ? shots
             .map(({ evidence, name }) => {
               const source = images[`${evidence.verifyId ?? evidence.runId ?? ''}/${name}`]
@@ -585,7 +624,33 @@ export function renderAcceptanceHtml(
                 : label
             })
             .join('<br>')
-        : '<span class="muted">—</span>'
+        : ''
+      const walkthroughs = row.walkthroughs ?? []
+      const walkthroughsHtml = walkthroughs
+        .map((walkthrough) => {
+          const frames = walkthrough.frames.slice(0, 12)
+          const frameHtml = frames
+            .map((frame) => {
+              const source = images[walkthroughFrameImageKey(walkthrough.id, frame.name)]
+              const label = `<code>${escapeHtml(frame.name)}</code>${
+                frame.detail ? `<div class="muted">${escapeHtml(clip(frame.detail, 100))}</div>` : ''
+              }`
+              return source
+                ? `<div class="shot-wrap"><img class="shot" src="${escapeHtml(source)}" alt="${escapeHtml(frame.name)}">${label}</div>`
+                : label
+            })
+            .join('')
+          const hidden =
+            walkthrough.frames.length > frames.length
+              ? `<div class="muted">+${walkthrough.frames.length - frames.length} more frames</div>`
+              : ''
+          return `<div class="walkthrough-block"><strong>Walkthrough: ${escapeHtml(walkthrough.title)}</strong><div class="muted">${walkthrough.frames.length} frames · ${walkthrough.urlCount} URLs${walkthrough.requirements.length ? ` · ${escapeHtml(walkthrough.requirements.join(', '))}` : ''}</div>${frameHtml}${hidden}</div>`
+        })
+        .join('')
+      const screenshotsHtml =
+        shotsHtml || walkthroughsHtml
+          ? `${shotsHtml}${shotsHtml && walkthroughsHtml ? '<br>' : ''}${walkthroughsHtml}`
+          : '<span class="muted">—</span>'
       return `<tr>
         <td>${requirement}</td>
         <td><span class="badge ${escapeHtml(row.status)}">${escapeHtml(statusLabel(row.status))}</span></td>
@@ -626,6 +691,7 @@ export function renderAcceptanceHtml(
   .badge { display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700; border: 1px solid #c9d2e3; background: #eef2f9; }
   .badge.verified { color: #0b6b3a; background: #e3f6eb; border-color: #a6dfbc; }
   .badge.tested, .badge.implemented { color: #1d4ed8; background: #e8efff; border-color: #b6c8ff; }
+  .badge.walked { color: #0f5f6b; background: #e1f5f7; border-color: #9fd6df; }
   .badge.in_progress, .badge.pending { color: #8a5a00; background: #fff5dc; border-color: #ecd193; }
   .badge.failed { color: #a11d1d; background: #fde8e8; border-color: #f0b0b0; }
   .badge.uncovered { color: #5b6578; background: #f0f2f6; }
@@ -637,6 +703,8 @@ export function renderAcceptanceHtml(
   tr { break-inside: avoid; }
   .shot-wrap { margin-bottom: 4px; }
   .shot { display: block; max-width: 130px; max-height: 90px; border: 1px solid #c9d2e3; border-radius: 4px; margin-bottom: 2px; }
+  .walkthrough-block { margin-top: 4px; padding: 4px; border: 1px dashed #b9c6da; border-radius: 4px; }
+  .walkthrough-block strong { display: block; margin-bottom: 1px; }
 </style>
 </head>
 <body>
@@ -646,6 +714,7 @@ export function renderAcceptanceHtml(
     <div class="stat"><b>${matrix.total}</b>requirements</div>
     <div class="stat"><b>${matrix.covered}</b>covered by plan steps</div>
     <div class="stat"><b>${matrix.verified}</b>demo verified</div>
+    ${matrix.requirements.some((row) => row.status === 'walked') ? `<div class="stat"><b>${matrix.requirements.filter((row) => row.status === 'walked').length}</b>walkthrough</div>` : ''}
     <div class="stat"><b>${matrix.requirements.filter((row) => row.status === 'failed').length}</b>failing</div>
     <div class="stat"><b>${matrix.requirements.filter((row) => row.status === 'uncovered').length}</b>uncovered</div>
   </div>

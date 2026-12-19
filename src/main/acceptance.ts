@@ -1,9 +1,10 @@
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { app, BrowserWindow, dialog } from 'electron'
 import type { AcceptanceMatrix, SavedFile } from '../shared/types'
 import { renderAcceptanceHtml } from './acceptanceCore'
+import { walkthroughFrameImageKey } from '../shared/walkthroughCore'
 import { logLine } from './log'
 import { verifyArtifactsDir } from './verifier'
 
@@ -24,6 +25,21 @@ async function screenshotImages(matrix: AcceptanceMatrix): Promise<Record<string
           images[key] = `data:image/png;base64,${data.toString('base64')}`
         } catch {
           // screenshot not on disk; the PDF still lists its filename
+        }
+      }
+    }
+    for (const walkthrough of row.walkthroughs ?? []) {
+      for (const frame of walkthrough.frames) {
+        if (!/\.png$/i.test(frame.artifact)) continue
+        const key = walkthroughFrameImageKey(walkthrough.id, frame.name)
+        if (images[key]) continue
+        const resolved = resolve(frame.artifact)
+        if (!resolved.includes(`${sep}.smartide${sep}artifacts${sep}walkthroughs${sep}`)) continue
+        try {
+          const data = await readFile(resolved)
+          images[key] = `data:image/png;base64,${data.toString('base64')}`
+        } catch {
+          // frame not on disk; the PDF still lists its filename
         }
       }
     }

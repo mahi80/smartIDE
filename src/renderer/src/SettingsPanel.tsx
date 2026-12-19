@@ -181,6 +181,17 @@ function parseMcpEnv(raw: string): Record<string, string> {
   return env
 }
 
+function parseMcpHeaders(raw: string): Record<string, string> {
+  const headers: Record<string, string> = {}
+  for (const line of raw.split(/\r?\n/)) {
+    const index = line.indexOf(':')
+    if (index <= 0) continue
+    const key = line.slice(0, index).trim()
+    if (/^[A-Za-z0-9-]{1,80}$/.test(key)) headers[key] = line.slice(index + 1).trim()
+  }
+  return headers
+}
+
 function readStoredRoots(): string[] {
   try {
     const parsed = JSON.parse(window.localStorage.getItem('smartide.projects') ?? '[]') as unknown
@@ -220,9 +231,12 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [mcpServers, setMcpServers] = useState<McpServerView[]>([])
   const [mcpBusy, setMcpBusy] = useState(false)
   const [mcpName, setMcpName] = useState('')
+  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio')
   const [mcpCommand, setMcpCommand] = useState('')
   const [mcpArgs, setMcpArgs] = useState('')
   const [mcpEnv, setMcpEnv] = useState('')
+  const [mcpUrl, setMcpUrl] = useState('')
+  const [mcpHeaders, setMcpHeaders] = useState('')
   const [githubDraft, setGithubDraft] = useState('')
   const [gitlabDraft, setGitlabDraft] = useState('')
   const [pgDraft, setPgDraft] = useState('')
@@ -753,34 +767,58 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     }
   }
 
+  const mcpConfigFromView = (server: McpServerView): McpServerConfig => ({
+    name: server.name,
+    transport: server.transport,
+    command: server.command,
+    args: server.args,
+    ...(server.transport === 'http' && server.url ? { url: server.url } : {}),
+    enabled: server.enabled,
+    keepEnv: true,
+    keepHeaders: true
+  })
+
   const addMcpServer = async (): Promise<void> => {
     const name = mcpName.trim()
     const command = mcpCommand.trim()
+    const url = mcpUrl.trim()
     if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) {
       setMessage('MCP server name: letters, numbers, dashes or underscores (max 40).')
       return
     }
-    if (!command) {
+    if (mcpTransport === 'stdio' && !command) {
       setMessage('Enter the MCP server command.')
+      return
+    }
+    if (mcpTransport === 'http' && !/^https?:\/\//i.test(url)) {
+      setMessage('Enter an http:// or https:// MCP server URL.')
       return
     }
     const saved = await persistMcp(
       [
-        ...mcpServers.map((server) => ({
-          name: server.name,
-          command: server.command,
-          args: server.args,
-          enabled: server.enabled,
-          keepEnv: true
-        })),
-        {
-          name,
-          command,
-          args: parseMcpArgs(mcpArgs),
-          env: parseMcpEnv(mcpEnv),
-          enabled: true,
-          keepEnv: false
-        }
+        ...mcpServers.map(mcpConfigFromView),
+        mcpTransport === 'http'
+          ? {
+              name,
+              transport: 'http' as const,
+              command: '',
+              args: [],
+              url,
+              headers: parseMcpHeaders(mcpHeaders),
+              enabled: true,
+              keepEnv: false,
+              keepHeaders: false
+            }
+          : {
+              name,
+              transport: 'stdio' as const,
+              command,
+              args: parseMcpArgs(mcpArgs),
+              env: parseMcpEnv(mcpEnv),
+              enabled: true,
+              keepEnv: false,
+              keepHeaders: false
+            }
       ],
       'MCP server saved.'
     )
@@ -789,17 +827,16 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setMcpCommand('')
       setMcpArgs('')
       setMcpEnv('')
+      setMcpUrl('')
+      setMcpHeaders('')
     }
   }
 
   const toggleMcpServer = async (target: McpServerView): Promise<void> => {
     await persistMcp(
       mcpServers.map((server) => ({
-        name: server.name,
-        command: server.command,
-        args: server.args,
-        enabled: server.name === target.name ? !server.enabled : server.enabled,
-        keepEnv: true
+        ...mcpConfigFromView(server),
+        enabled: server.name === target.name ? !server.enabled : server.enabled
       })),
       target.enabled ? `Disabled MCP server ${target.name}.` : `Enabled MCP server ${target.name}.`
     )
@@ -809,13 +846,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     await persistMcp(
       mcpServers
         .filter((server) => server.name !== target.name)
-        .map((server) => ({
-          name: server.name,
-          command: server.command,
-          args: server.args,
-          enabled: server.enabled,
-          keepEnv: true
-        })),
+        .map(mcpConfigFromView),
       `Removed MCP server ${target.name}.`
     )
   }
@@ -1807,17 +1838,22 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
 
         <span className="field-label">MCP servers — tools for repo chat and Claude CLI</span>
         <p className="hint">
-          Stdio MCP servers are started on demand for chat and passed to the Claude Code CLI. Env
-          values are stored encrypted and are never shown again; leave the env box empty when
-          re-adding to keep the saved values. In chat the user approves each MCP tool call with its
-          arguments.
+          STDIO servers are started on demand for chat and passed to the Claude Code CLI. Streamable
+          HTTP servers use JSON-RPC over HTTP with optional encrypted headers; resources, prompts,
+          progress/cancellation and MCP Apps UI resources are supported. Env values and headers are
+          stored encrypted and never shown again; leave those boxes empty when editing to keep the
+          saved values. In chat the user approves each MCP tool call with its arguments.
         </p>
         {mcpServers.map((server) => (
           <div className="model-row" key={server.name}>
             <span className="hint">
-              {`${server.name} · ${server.command}${server.args.length ? ` ${server.args.join(' ')}` : ''}${
-                server.envKeys.length ? ` · env: ${server.envKeys.join(', ')}` : ''
-              }`}
+              {server.transport === 'http'
+                ? `${server.name} · HTTP ${server.url ?? ''}${
+                    server.headerKeys.length ? ` · headers: ${server.headerKeys.join(', ')}` : ''
+                  }`
+                : `${server.name} · ${server.command}${server.args.length ? ` ${server.args.join(' ')}` : ''}${
+                    server.envKeys.length ? ` · env: ${server.envKeys.join(', ')}` : ''
+                  }`}
             </span>
             <button
               className="ghost"
@@ -1846,36 +1882,74 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           />
         </label>
         <label className="field">
-          <span>Command</span>
-          <input
-            value={mcpCommand}
-            onChange={(event) => setMcpCommand(event.target.value)}
-            placeholder="npx"
-            autoComplete="off"
-            spellCheck={false}
-          />
+          <span>Transport</span>
+          <select
+            value={mcpTransport}
+            onChange={(event) => setMcpTransport(event.target.value === 'http' ? 'http' : 'stdio')}
+          >
+            <option value="stdio">STDIO (local command)</option>
+            <option value="http">Streamable HTTP (remote URL)</option>
+          </select>
         </label>
-        <label className="field">
-          <span>Arguments (quote paths with spaces)</span>
-          <input
-            value={mcpArgs}
-            onChange={(event) => setMcpArgs(event.target.value)}
-            placeholder="-y @modelcontextprotocol/server-filesystem &quot;C:\projects\app&quot;"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <label className="field">
-          <span>Environment (optional, KEY=value per line)</span>
-          <input
-            type="password"
-            value={mcpEnv}
-            onChange={(event) => setMcpEnv(event.target.value)}
-            placeholder="GITHUB_TOKEN=..."
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
+        {mcpTransport === 'http' ? (
+          <>
+            <label className="field">
+              <span>Server URL</span>
+              <input
+                value={mcpUrl}
+                onChange={(event) => setMcpUrl(event.target.value)}
+                placeholder="https://mcp.example.com/mcp"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Headers (optional, Name: value per line)</span>
+              <input
+                type="password"
+                value={mcpHeaders}
+                onChange={(event) => setMcpHeaders(event.target.value)}
+                placeholder="Authorization: Bearer ..."
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+          </>
+        ) : (
+          <>
+            <label className="field">
+              <span>Command</span>
+              <input
+                value={mcpCommand}
+                onChange={(event) => setMcpCommand(event.target.value)}
+                placeholder="npx"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Arguments (quote paths with spaces)</span>
+              <input
+                value={mcpArgs}
+                onChange={(event) => setMcpArgs(event.target.value)}
+                placeholder="-y @modelcontextprotocol/server-filesystem &quot;C:\projects\app&quot;"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Environment (optional, KEY=value per line)</span>
+              <input
+                type="password"
+                value={mcpEnv}
+                onChange={(event) => setMcpEnv(event.target.value)}
+                placeholder="GITHUB_TOKEN=..."
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+          </>
+        )}
         <button className="ghost wide" onClick={() => void addMcpServer()} disabled={mcpBusy}>
           {mcpBusy ? 'Saving MCP server…' : 'Add MCP server'}
         </button>

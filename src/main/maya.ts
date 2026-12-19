@@ -9,6 +9,7 @@ import {
   buildGapCheckPrompt,
   buildMayaChatPrompt,
   buildMayaCoachPrompt,
+  ensureMayaBullets,
   MAYA_CHAT_SYSTEM,
   MAYA_COACH_SYSTEM,
   MAYA_GAP_SYSTEM,
@@ -78,7 +79,7 @@ export async function askMaya(
       }
     )
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
-    const text = raw.trim()
+    const text = ensureMayaBullets(raw.trim())
     if (!text) return { ok: false, error: 'The model returned an empty answer.' }
     return { ok: true, text }
   } catch (error) {

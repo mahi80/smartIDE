@@ -3,12 +3,34 @@ import type { PluginCatalogResult } from './pluginCore'
 import type { RemoteCommandResult, RemoteDirEntry, RemoteHostRecord } from './remoteCore'
 import type { PermissionPreset } from './sandboxCore'
 import type { SubagentDef, WorkflowSaveInput, WorkflowsSnapshot } from './workflowCore'
+import type { McpAppPayload } from './mcpAppCore'
+import type {
+  CloudAgentConnection,
+  CloudAgentConnectionInput,
+  CloudAgentJob,
+  CloudAgentJobInput,
+  CloudAgentSnapshot,
+  CloudAgentTestResult
+} from './cloudAgentCore'
 
 export type { AutomationRecord } from './automationCore'
 export type { PluginCatalogResult } from './pluginCore'
 export type { RemoteCommandResult, RemoteDirEntry, RemoteHostRecord } from './remoteCore'
 export type { PermissionPreset } from './sandboxCore'
 export type { SubagentDef, WorkflowDef, WorkflowRunState, WorkflowRunStep, WorkflowSaveInput, WorkflowsSnapshot } from './workflowCore'
+export type { McpAppPayload, McpUiCsp, McpUiPermissions, McpToolUiMeta } from './mcpAppCore'
+export type {
+  CloudAgentConnection,
+  CloudAgentConnectionInput,
+  CloudAgentEvent,
+  CloudAgentEventKind,
+  CloudAgentJob,
+  CloudAgentJobInput,
+  CloudAgentJobStatus,
+  CloudAgentProvider,
+  CloudAgentSnapshot,
+  CloudAgentTestResult
+} from './cloudAgentCore'
 
 export type Mode = 'plan' | 'solve' | 'explain'
 
@@ -183,13 +205,19 @@ export interface SttStateInfo {
   provider: SttProvider
 }
 
+export type McpTransport = 'stdio' | 'http'
+
 export interface McpServerConfig {
   name: string
   command: string
   args: string[]
   env?: Record<string, string>
+  transport?: McpTransport
+  url?: string
+  headers?: Record<string, string>
   enabled: boolean
   keepEnv?: boolean
+  keepHeaders?: boolean
 }
 
 export interface McpServerView {
@@ -197,6 +225,9 @@ export interface McpServerView {
   command: string
   args: string[]
   envKeys: string[]
+  transport: McpTransport
+  url?: string
+  headerKeys: string[]
   enabled: boolean
 }
 
@@ -497,6 +528,7 @@ export interface ChatContext {
   goal?: boolean
   grill?: boolean
   browser?: boolean
+  appContext?: string
 }
 
 export interface ConversationMeta {
@@ -563,6 +595,10 @@ export interface BrowserRecordingSummary {
   endedAt: number | null
   eventCount: number
   urlCount: number
+  root?: string | null
+  requirements?: string[]
+  frameCount?: number
+  walkthrough?: string | null
 }
 
 export interface BrowserRecordingDetail extends BrowserRecordingSummary {
@@ -663,6 +699,7 @@ export interface ChatToolEvent {
   label: string
   status: ChatToolStatus
   detail?: string
+  app?: McpAppPayload
 }
 
 export interface ChatUsageInfo {
@@ -730,6 +767,7 @@ export interface DesignRequirement {
 export type AcceptanceStatus =
   | 'verified'
   | 'tested'
+  | 'walked'
   | 'implemented'
   | 'in_progress'
   | 'pending'
@@ -754,6 +792,30 @@ export interface AcceptanceEvidence {
   screenshots: string[]
 }
 
+export interface AcceptanceWalkthroughFrame {
+  index: number
+  name: string
+  at: number
+  kind: BrowserRecordingEvent['kind']
+  url?: string
+  title?: string
+  detail?: string
+  artifact: string
+}
+
+export interface AcceptanceWalkthrough {
+  id: string
+  title: string
+  root: string
+  startedAt: number
+  endedAt: number
+  eventCount: number
+  urlCount: number
+  requirements: string[]
+  artifact: string
+  frames: AcceptanceWalkthroughFrame[]
+}
+
 export interface AcceptanceRow {
   requirementId: string
   kind: RequirementKind
@@ -762,6 +824,7 @@ export interface AcceptanceRow {
   sectionTitle: string
   status: AcceptanceStatus
   steps: AcceptanceEvidence[]
+  walkthroughs?: AcceptanceWalkthrough[]
   citation: string
   orphan?: boolean
 }
@@ -772,6 +835,7 @@ export interface AcceptanceMatrix {
   total: number
   covered: number
   verified: number
+  walked?: number
   summary: string
 }
 
@@ -1475,6 +1539,9 @@ export interface SmartIdeApi {
     onEntry(cb: (entry: TranscriptEntry) => void): () => void
     onUpdated(cb: (entry: TranscriptEntry) => void): () => void
   }
+  mcpApp: {
+    request(appId: string, method: string, params?: unknown): Promise<unknown>
+  }
   chat: {
     send(text: string, context: ChatContext): Promise<unknown>
     pickAttachment(root: string | null): Promise<ChatAttachment[]>
@@ -1528,10 +1595,12 @@ export interface SmartIdeApi {
     clearCookies(url?: string): Promise<unknown>
     clearCache(): Promise<unknown>
     saveRules(rules: { allow: string[]; deny: string[] }): Promise<{ allow: string[]; deny: string[] }>
-    recordingStart(): Promise<unknown>
+    recordingStart(root?: string | null): Promise<unknown>
     recordingStop(): Promise<BrowserRecordingDetail | null>
     recordings(): Promise<BrowserRecordingSummary[]>
     recordingGet(id: string): Promise<BrowserRecordingDetail | null>
+    recordingSetRequirements(id: string, requirements: string[]): Promise<BrowserRecordingDetail | null>
+    recordingReveal(id: string): Promise<boolean>
     recordingDelete(id: string): Promise<unknown>
     onEvent(cb: (event: BrowserEvent) => void): () => void
   }
@@ -1637,6 +1706,15 @@ export interface SmartIdeApi {
     test(id: string): Promise<RemoteCommandResult>
     browse(id: string, path?: string): Promise<RemoteBrowseResult>
     run(id: string, command: string): Promise<RemoteCommandResult>
+  }
+  cloudAgents: {
+    status(): Promise<CloudAgentConnection>
+    save(input: CloudAgentConnectionInput): Promise<CloudAgentConnection>
+    test(input?: CloudAgentConnectionInput): Promise<CloudAgentTestResult>
+    snapshot(): Promise<CloudAgentSnapshot>
+    create(input: CloudAgentJobInput): Promise<CloudAgentJob>
+    cancel(id: string): Promise<CloudAgentJob>
+    remove(id: string): Promise<void>
   }
   demo: {
     detect(root: string): Promise<DemoRecipe | null>

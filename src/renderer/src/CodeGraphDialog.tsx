@@ -40,6 +40,8 @@ function statusLabel(status: AcceptanceStatus | 'none'): string {
       return 'verified'
     case 'tested':
       return 'tested'
+    case 'walked':
+      return 'walked'
     case 'implemented':
       return 'implemented'
     case 'in_progress':
@@ -71,7 +73,12 @@ function kindLabel(kind: RequirementKind): string {
 }
 
 function isPending(status: AcceptanceStatus): boolean {
-  return status !== 'verified' && status !== 'tested' && status !== 'implemented'
+  return (
+    status !== 'verified' &&
+    status !== 'tested' &&
+    status !== 'walked' &&
+    status !== 'implemented'
+  )
 }
 
 function short(text: string, cap: number): string {

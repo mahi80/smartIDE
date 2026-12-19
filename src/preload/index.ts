@@ -86,6 +86,12 @@ import type {
   RemoteCommandResult,
   RemoteHostRecord,
   RemoteHostSaveInput,
+  CloudAgentConnection,
+  CloudAgentConnectionInput,
+  CloudAgentJob,
+  CloudAgentJobInput,
+  CloudAgentSnapshot,
+  CloudAgentTestResult,
   RunCreateRequest,
   RunDiff,
   RunEvent,
@@ -374,6 +380,10 @@ contextBridge.exposeInMainWorld('smartide', {
     onUpdated: (callback: (entry: TranscriptEntry) => void) =>
       subscribe(IPC.transcriptUpdated, callback)
   },
+  mcpApp: {
+    request: (appId: string, method: string, params?: unknown) =>
+      ipcRenderer.invoke(IPC.mcpAppRequest, appId, method, params)
+  },
   chat: {
     send: (text: string, context: ChatContext) => ipcRenderer.invoke(IPC.chatSend, text, context),
     pickAttachment: (root: string | null) =>
@@ -419,10 +429,13 @@ contextBridge.exposeInMainWorld('smartide', {
     clearCache: () => ipcRenderer.invoke(IPC.browserClearCache),
     saveRules: (rules: { allow: string[]; deny: string[] }) =>
       ipcRenderer.invoke(IPC.browserRulesSave, rules),
-    recordingStart: () => ipcRenderer.invoke(IPC.browserRecordingStart),
+    recordingStart: (root?: string | null) => ipcRenderer.invoke(IPC.browserRecordingStart, root ?? null),
     recordingStop: () => ipcRenderer.invoke(IPC.browserRecordingStop),
     recordings: () => ipcRenderer.invoke(IPC.browserRecordings),
     recordingGet: (id: string) => ipcRenderer.invoke(IPC.browserRecordingGet, id),
+    recordingSetRequirements: (id: string, requirements: string[]) =>
+      ipcRenderer.invoke(IPC.browserRecordingSetRequirements, id, requirements),
+    recordingReveal: (id: string) => ipcRenderer.invoke(IPC.browserRecordingReveal, id),
     recordingDelete: (id: string) => ipcRenderer.invoke(IPC.browserRecordingDelete, id),
     onEvent: (callback: (event: BrowserEvent) => void) => subscribe(IPC.browserEvent, callback)
   },
@@ -556,6 +569,18 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.remoteBrowse, id, path) as Promise<RemoteBrowseResult>,
     run: (id: string, command: string) =>
       ipcRenderer.invoke(IPC.remoteRun, id, command) as Promise<RemoteCommandResult>
+  },
+  cloudAgents: {
+    status: () => ipcRenderer.invoke(IPC.cloudAgentsStatus) as Promise<CloudAgentConnection>,
+    save: (input: CloudAgentConnectionInput) =>
+      ipcRenderer.invoke(IPC.cloudAgentsSave, input) as Promise<CloudAgentConnection>,
+    test: (input?: CloudAgentConnectionInput) =>
+      ipcRenderer.invoke(IPC.cloudAgentsTest, input) as Promise<CloudAgentTestResult>,
+    snapshot: () => ipcRenderer.invoke(IPC.cloudAgentsSnapshot) as Promise<CloudAgentSnapshot>,
+    create: (input: CloudAgentJobInput) =>
+      ipcRenderer.invoke(IPC.cloudAgentsCreate, input) as Promise<CloudAgentJob>,
+    cancel: (id: string) => ipcRenderer.invoke(IPC.cloudAgentsCancel, id) as Promise<CloudAgentJob>,
+    remove: (id: string) => ipcRenderer.invoke(IPC.cloudAgentsRemove, id) as Promise<void>
   },
   demo: {
     detect: (root: string) => ipcRenderer.invoke(IPC.demoDetect, root) as Promise<DemoRecipe | null>,

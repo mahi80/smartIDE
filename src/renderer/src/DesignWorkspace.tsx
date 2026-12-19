@@ -4,6 +4,7 @@ import type {
   AcceptanceEvidence,
   AcceptanceMatrix,
   AcceptanceStatus,
+  AcceptanceWalkthrough,
   DesignDoc,
   DesignSourceInfo,
   EvalProgress,
@@ -23,6 +24,7 @@ interface DesignChatItem {
 const ACCEPTANCE_STATUS_LABEL: Record<AcceptanceStatus, string> = {
   verified: 'verified',
   tested: 'tested',
+  walked: 'walkthrough',
   implemented: 'implemented',
   in_progress: 'in progress',
   pending: 'pending',
@@ -67,6 +69,68 @@ function AcceptanceScreenshots({
           {images[name] ? <img src={images[name]} alt={name} /> : null}
           <figcaption>{name}</figcaption>
         </figure>
+      ))}
+    </div>
+  )
+}
+
+function AcceptanceWalkthroughs({
+  walkthroughs
+}: {
+  walkthroughs: AcceptanceWalkthrough[]
+}): ReactElement | null {
+  const [images, setImages] = useState<Record<string, string>>({})
+  const key = walkthroughs
+    .map((walkthrough) => `${walkthrough.id}:${walkthrough.frames.map((frame) => frame.artifact).join(',')}`)
+    .join('|')
+  useEffect(() => {
+    if (!walkthroughs.length) return
+    let cancelled = false
+    for (const walkthrough of walkthroughs) {
+      for (const frame of walkthrough.frames.slice(0, 12)) {
+        void window.smartide.artifacts
+          .image(frame.artifact)
+          .then((data) => {
+            if (!cancelled && data) {
+              setImages((previous) =>
+                previous[frame.artifact] === data ? previous : { ...previous, [frame.artifact]: data }
+              )
+            }
+          })
+          .catch(() => undefined)
+      }
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [key])
+  if (!walkthroughs.length) return null
+  return (
+    <div className="acceptance-walkthroughs">
+      {walkthroughs.map((walkthrough) => (
+        <div key={walkthrough.id} className="acceptance-walkthrough">
+          <div className="acceptance-walkthrough-head">
+            <strong>{walkthrough.title}</strong>
+            <span className="hint">
+              {walkthrough.frames.length} frames · {walkthrough.urlCount} URLs
+            </span>
+          </div>
+          {walkthrough.frames.length > 0 && (
+            <div className="acceptance-shots">
+              {walkthrough.frames.slice(0, 12).map((frame) => (
+                <figure key={frame.name} className="acceptance-shot">
+                  {images[frame.artifact] ? (
+                    <img src={images[frame.artifact]} alt={frame.name} />
+                  ) : null}
+                  <figcaption title={frame.detail || frame.name}>
+                    {frame.name}
+                    {frame.detail ? ` · ${frame.detail}` : ''}
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
+          )}
+        </div>
       ))}
     </div>
   )
@@ -764,9 +828,12 @@ export function DesignWorkspace({
                         </div>
                       ))}
                     </div>
-                  ) : (
+                  ) : row.walkthroughs?.length ? null : (
                     <div className="hint">No plan step declares this requirement yet.</div>
                   )}
+                  {row.walkthroughs?.length ? (
+                    <AcceptanceWalkthroughs walkthroughs={row.walkthroughs} />
+                  ) : null}
                   <div className="acceptance-citation">{row.citation}</div>
                 </div>
               ))}

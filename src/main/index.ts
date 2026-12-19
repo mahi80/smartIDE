@@ -88,6 +88,9 @@ import { exportDiagnosticsBundle } from './diagnostics'
 import { recordChatUsage } from './telemetry'
 import { buildCodeGraphView } from './codeGraph'
 import { normalizeChatAttachments } from '../shared/chatAttachments'
+import { normalizeAppOpenLink } from '../shared/mcpAppCore'
+import { handleMcpAppRequest } from './mcpApps'
+import { sameRoot } from './projectScope'
 import { checkExternalUrl } from '../shared/urlPolicy'
 import { BrowserController } from './browser'
 import { describeSchedule } from '../shared/automationCore'
@@ -194,6 +197,16 @@ import type { AutomationSaveInput, RemoteHostSaveInput, WorkflowSaveInput } from
 import { AutomationManager } from './automations'
 import { installPlugin, listMarketplace, refreshMarketplace, setPluginEnabled, uninstallPlugin } from './plugins'
 import { browseRemoteHost, listRemoteHosts, removeRemoteHost, runRemoteHostCommand, saveRemoteHost, testRemoteHost } from './remote'
+import {
+  cancelCloudAgentJob,
+  createCloudAgentJob,
+  deleteCloudAgentJob,
+  getCloudAgentConnection,
+  getCloudAgentSnapshot,
+  saveCloudAgentConnection,
+  testCloudAgentConnection
+} from './cloudAgents'
+import type { CloudAgentConnectionInput, CloudAgentJobInput } from '../shared/cloudAgentCore'
 import { listSubagents, removeSubagent, saveSubagent } from './subagents'
 import { WorkflowManager } from './workflows'
 import { SttService } from './stt'
@@ -1066,8 +1079,9 @@ function registerIpc(): void {
       else if (slash.name === 'browser') effectiveContext = { ...normalized, browser: true }
       else if (slash.name === 'btw') effectiveContext = { ...normalized, btw: true }
     }
-    const plans = planManager ? await planManager.list().catch(() => []) : []
-    const runs = runManager ? runManager.list() : []
+    const { plans, runs } = await scopedPlansAndRuns(
+      effectiveContext.activeRoot ?? effectiveContext.roots[0]
+    )
     const memory = buildRunMemory(plans, runs)
     const activeChat = chat
     if (!activeChat) return
@@ -1180,10 +1194,14 @@ function registerIpc(): void {
   ipcMain.handle(IPC.browserClearCookies, (_event, url: unknown) => browser().clearCookies(url))
   ipcMain.handle(IPC.browserClearCache, () => browser().clearCache())
   ipcMain.handle(IPC.browserRulesSave, (_event, rules: unknown) => browser().saveRules(rules))
-  ipcMain.handle(IPC.browserRecordingStart, () => browser().startRecording())
+  ipcMain.handle(IPC.browserRecordingStart, (_event, root: unknown) => browser().startRecording(root))
   ipcMain.handle(IPC.browserRecordingStop, () => browser().stopRecording())
   ipcMain.handle(IPC.browserRecordings, () => browser().listRecordings())
   ipcMain.handle(IPC.browserRecordingGet, (_event, id: unknown) => browser().getRecording(id))
+  ipcMain.handle(IPC.browserRecordingSetRequirements, (_event, id: unknown, requirements: unknown) =>
+    browser().setRecordingRequirements(id, requirements)
+  )
+  ipcMain.handle(IPC.browserRecordingReveal, (_event, id: unknown) => browser().revealRecording(id))
   ipcMain.handle(IPC.browserRecordingDelete, (_event, id: unknown) => browser().deleteRecording(id))
 
   ipcMain.handle(IPC.chatPickAttachment, async (_event, root: unknown) => {
@@ -1313,7 +1331,10 @@ function registerIpc(): void {
     const safeRoots = Array.isArray(roots)
       ? roots.filter((root): root is string => typeof root === 'string' && root.length > 0).slice(0, 20)
       : []
-    const plans = planManager ? await planManager.list().catch(() => []) : []
+    const allPlans = planManager ? await planManager.list().catch(() => []) : []
+    const plans = allPlans.filter((plan) =>
+      safeRoots.some((root) => sameRoot(plan.root, root))
+    )
     const designs: Array<{ root: string; path: string; text: string }> = []
     for (const root of safeRoots) {
       const design = await readDesignDoc(root).catch(() => ({ path: '', text: '' }))
@@ -1587,6 +1608,35 @@ function registerIpc(): void {
   ipcMain.handle(IPC.remoteRun, (_event, id: unknown, command: unknown) => {
     if (collabGuest?.isActive) throw new Error('Remote hosts are host-only.')
     return runRemoteHostCommand(id, command)
+  })
+
+  ipcMain.handle(IPC.cloudAgentsStatus, () => getCloudAgentConnection())
+
+  ipcMain.handle(IPC.cloudAgentsSave, (_event, input: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Cloud agents are host-only.')
+    return saveCloudAgentConnection((input ?? {}) as CloudAgentConnectionInput)
+  })
+
+  ipcMain.handle(IPC.cloudAgentsTest, (_event, input: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Cloud agents are host-only.')
+    return testCloudAgentConnection((input ?? {}) as CloudAgentConnectionInput)
+  })
+
+  ipcMain.handle(IPC.cloudAgentsSnapshot, () => getCloudAgentSnapshot())
+
+  ipcMain.handle(IPC.cloudAgentsCreate, (_event, input: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Cloud agents are host-only.')
+    return createCloudAgentJob((input ?? {}) as CloudAgentJobInput)
+  })
+
+  ipcMain.handle(IPC.cloudAgentsCancel, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Cloud agents are host-only.')
+    return cancelCloudAgentJob(id)
+  })
+
+  ipcMain.handle(IPC.cloudAgentsRemove, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Cloud agents are host-only.')
+    return deleteCloudAgentJob(id)
   })
 
   ipcMain.handle(IPC.demoDetect, async (_event, root: unknown) => {
@@ -2348,14 +2398,10 @@ function registerIpc(): void {
   const scopedPlansAndRuns = async (root?: string) => {
     const plans = planManager ? await planManager.list() : []
     const runs = runManager ? runManager.list() : []
-    if (!root) return { plans, runs }
-    const key = process.platform === 'win32' ? root.toLowerCase() : root
-    const match = (value: string | null | undefined): boolean =>
-      Boolean(value) &&
-      (process.platform === 'win32' ? String(value).toLowerCase() : String(value)) === key
+    if (!root) return { plans: [], runs: [] }
     return {
-      plans: plans.filter((plan) => match(plan.root)),
-      runs: runs.filter((run) => match(run.root))
+      plans: plans.filter((plan) => sameRoot(plan.root, root)),
+      runs: runs.filter((run) => sameRoot(run.root, root))
     }
   }
 
@@ -2363,7 +2409,8 @@ function registerIpc(): void {
     const scope = scopeArg(root)
     const doc = await readDesignDoc(scope).catch(() => ({ path: '', text: '' }))
     const { plans, runs } = await scopedPlansAndRuns(scope)
-    return buildAcceptanceMatrix(doc.text, plans, runs)
+    const walkthroughs = browserController ? browserController.listWalkthroughs(scope) : []
+    return buildAcceptanceMatrix(doc.text, plans, runs, Date.now(), walkthroughs)
   }
 
   ipcMain.handle(IPC.acceptanceMatrix, (_event, root: unknown) => acceptanceMatrix(scopeArg(root)))
@@ -2372,7 +2419,8 @@ function registerIpc(): void {
     const projectRoot = typeof root === 'string' && root.trim() ? root.trim() : undefined
     const doc = await readDesignDoc(projectRoot).catch(() => ({ path: '', text: '' }))
     const { plans, runs } = await scopedPlansAndRuns(projectRoot)
-    const matrix = buildAcceptanceMatrix(doc.text, plans, runs)
+    const walkthroughs = browserController ? browserController.listWalkthroughs(projectRoot) : []
+    const matrix = buildAcceptanceMatrix(doc.text, plans, runs, Date.now(), walkthroughs)
     return buildCodeGraphView(root, matrix, plans, runs)
   })
 
@@ -2947,6 +2995,30 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.settingsMcpList, () => listMcpServers())
 
+  ipcMain.handle(
+    IPC.mcpAppRequest,
+    async (_event, appId: unknown, method: unknown, params: unknown) => {
+      if (collabGuest?.isActive) throw new Error('MCP apps are host-only.')
+      const id = typeof appId === 'string' ? appId.trim() : ''
+      const call = typeof method === 'string' ? method : ''
+      if (!id || !call) throw new Error('Invalid MCP app request.')
+      if (call === 'ui/open-link') {
+        const record =
+          params && typeof params === 'object' ? (params as Record<string, unknown>) : {}
+        const url = normalizeAppOpenLink(record.url)
+        if (!url) throw new Error('Only http and https links can be opened from MCP apps.')
+        const decision = checkExternalUrl(url, resolveUrlAllowlist())
+        if (!decision.allowed) throw new Error(decision.reason ?? 'That link is blocked by policy.')
+        await shell.openExternal(url)
+        return {}
+      }
+      if (call === 'tools/call' || call === 'resources/read') {
+        return handleMcpAppRequest(id, call, params)
+      }
+      throw new Error(`Unsupported MCP app request "${call}".`)
+    }
+  )
+
   ipcMain.handle(IPC.settingsMcpSave, (_event, rawServers: unknown) => {
     try {
       const servers = Array.isArray(rawServers) ? (rawServers as McpServerConfig[]) : []
@@ -3068,6 +3140,10 @@ function normalizeChatContext(value: unknown): ChatContext | null {
       : null
   return {
     roots,
+    activeRoot:
+      typeof raw.activeRoot === 'string' && raw.activeRoot.trim().length > 0
+        ? raw.activeRoot.trim()
+        : null,
     activePath: typeof raw.activePath === 'string' ? raw.activePath : null,
     activeName: typeof raw.activeName === 'string' ? raw.activeName : null,
     dirty: raw.dirty === true,
@@ -3077,7 +3153,11 @@ function normalizeChatContext(value: unknown): ChatContext | null {
     btw: raw.btw === true ? true : undefined,
     goal: raw.goal === true ? true : undefined,
     grill: raw.grill === true ? true : undefined,
-    browser: raw.browser === true ? true : undefined
+    browser: raw.browser === true ? true : undefined,
+    appContext:
+      typeof raw.appContext === 'string' && raw.appContext.trim()
+        ? raw.appContext.slice(0, 20_000)
+        : undefined
   }
 }
 
