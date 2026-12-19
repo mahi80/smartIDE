@@ -515,7 +515,7 @@ const GRAPH_PROMPT = `This project also has static analysis (Python and Java onl
 - The graph reads files on disk and skips the unsaved editor buffer. It is static: confirm anything surprising with read_file before editing.
 - For files in other languages keep using list_files, search_files and read_file.`
 
-const PROTOCOL_DIRECTIVE = `The pair-programming protocol in the system prompt is in force for this request. Follow its TOKEN RULES, WORKING RULES and the exact output shape of the command I typed (/baseline, /explain, /map, /feature, /given-tests, /impact, /fanout, /build, /debug, /edge, /test, /quality, /change, /status, /whatif, /review, /pr, /state, /handoff, /summary, /revert, ...). The default P/S/E reply style does not apply while the protocol is in force. Do not edit files until I say "go".`
+const PROTOCOL_DIRECTIVE = `The pair-programming protocol in the system prompt is in force for this request. Follow its TOKEN RULES, WORKING RULES and the exact output shape of the command I typed (/platform, /baseline, /explain, /map, /feature, /given-tests, /impact, /fanout, /build, /debug, /edge, /test, /quality, /change, /status, /whatif, /review, /pr, /state, /handoff, /summary, /revert, /smoke, /defend, /challenge, /narrate, ...). The default P/S/E reply style does not apply while the protocol is in force. Do not edit files until I say "go".`
 
 const MODE_RULES: Record<Mode, string> = {
   plan: `Mode for this request: P (end-to-end planning).
