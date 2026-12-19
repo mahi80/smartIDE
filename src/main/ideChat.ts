@@ -97,6 +97,7 @@ import {
   toOpenRouterMessages,
   toOpenRouterTools
 } from './openRouterCore'
+import { FirstResponseTimeoutError, firstResponseTimeoutMs } from './providerFallback'
 import { createMcpClient, type McpProtocolClient, type McpToolInfo } from './mcpClient'
 import { toolVisibleToModel, type McpAppPayload } from '../shared/mcpAppCore'
 import { clearMcpAppsFor, createMcpAppPayload } from './mcpApps'
@@ -1525,6 +1526,10 @@ export class IdeChatAgent {
       return this.bedrockRound(systemPrompt, tools, startedAt)
     }
     if (apiKey && !direct.failed) {
+      const timeoutMs = firstResponseTimeoutMs()
+      let answered = false
+      let timedOut = false
+      let timer: NodeJS.Timeout | null = null
       try {
         const client = new Anthropic({ apiKey })
         const stream = client.messages.stream({
@@ -1536,9 +1541,22 @@ export class IdeChatAgent {
         })
         this.activeStream = stream
         stream.on('text', (delta) => {
-          if (!delta || this.cancelRequested) return
+          if (!delta) return
+          answered = true
+          if (timer) {
+            clearTimeout(timer)
+            timer = null
+          }
+          if (this.cancelRequested) return
           this.chatEmit(IPC.chatDelta, delta)
         })
+        if (fallbackKey) {
+          timer = setTimeout(() => {
+            if (answered || this.cancelRequested) return
+            timedOut = true
+            stream.abort()
+          }, timeoutMs)
+        }
         const response = await stream.finalMessage()
         if (!this.cancelRequested) {
           const rawIn = typeof response.usage?.input_tokens === 'number' ? response.usage.input_tokens : 0
@@ -1558,12 +1576,19 @@ export class IdeChatAgent {
         if (this.cancelRequested) return { content: [] }
         return { content: response.content as Anthropic.ContentBlockParam[] }
       } catch (error) {
-        if (this.cancelRequested || isAbort(error)) throw error
-        if (!fallbackKey) throw error
+        const failure = timedOut ? new FirstResponseTimeoutError('Claude', timeoutMs) : error
+        if (this.cancelRequested || (!timedOut && isAbort(error)) || answered) throw failure
+        if (!fallbackKey) throw failure
         direct.failed = true
-        direct.error = error
-        logLine('chat', 'Anthropic request failed; using the OpenRouter fallback.')
+        direct.error = failure
+        logLine(
+          'chat',
+          timedOut
+            ? 'Anthropic did not respond in time; using the OpenRouter fallback.'
+            : 'Anthropic request failed; using the OpenRouter fallback.'
+        )
       } finally {
+        if (timer) clearTimeout(timer)
         this.activeStream = null
       }
     }

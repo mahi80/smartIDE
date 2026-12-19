@@ -721,6 +721,7 @@ function createTray(): void {
       Menu.buildFromTemplate([
         { label: 'Open SmartIDE', click: () => showIde() },
         { label: 'Show / hide avatar', click: () => toggleOverlay() },
+        { label: 'Show Maya avatar', click: () => sendIde(IPC.mayaShow) },
         { type: 'separator' },
         { label: 'Quit SmartIDE', click: () => app.quit() }
       ])
@@ -787,7 +788,8 @@ function createOverlayWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      webSecurity: true
+      webSecurity: true,
+      backgroundThrottling: false
     }
   })
 
@@ -970,6 +972,52 @@ function toggleOverlayMaximize(): boolean {
   if (overlayWindow.isMaximized()) overlayWindow.unmaximize()
   else overlayWindow.maximize()
   return overlayWindow.isMaximized()
+}
+
+function defaultOverlayBounds(): { x: number; y: number; width: number; height: number } {
+  const { x, y, width, height } = screen.getPrimaryDisplay().workArea
+  const panelWidth = Math.min(470, width - 48)
+  const panelHeight = Math.min(720, height - 96)
+  return { x: x + width - panelWidth - 24, y: y + 40, width: panelWidth, height: panelHeight }
+}
+
+function resizeOverlayWindow(input: unknown): { x: number; y: number; width: number; height: number } | null {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return null
+  if (input && typeof input === 'object' && (input as { reset?: unknown }).reset === true) {
+    const bounds = defaultOverlayBounds()
+    if (overlayWindow.isMaximized()) overlayWindow.unmaximize()
+    overlayWindow.setBounds(bounds)
+    return overlayWindow.getBounds()
+  }
+  if (overlayWindow.isMaximized()) return overlayWindow.getBounds()
+  const request = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+  const current = overlayWindow.getBounds()
+  const area = screen.getDisplayMatching(current).workArea
+  const requestedWidth = Number(request.width)
+  const requestedHeight = Number(request.height)
+  const width = Math.round(
+    Math.max(
+      Math.min(380, area.width),
+      Math.min(
+        area.width,
+        Number.isFinite(requestedWidth) && requestedWidth > 0 ? requestedWidth : current.width
+      )
+    )
+  )
+  const height = Math.round(
+    Math.max(
+      Math.min(320, area.height),
+      Math.min(
+        area.height,
+        Number.isFinite(requestedHeight) && requestedHeight > 0 ? requestedHeight : current.height
+      )
+    )
+  )
+  const y = Math.round(Math.max(area.y, Math.min(current.y, area.y + area.height - height)))
+  const right = current.x + current.width
+  const x = Math.max(area.x, Math.min(area.x + area.width - width, right - width))
+  overlayWindow.setBounds({ x, y, width, height })
+  return overlayWindow.getBounds()
 }
 
 // System-audio loopback is available on Windows and on macOS 14.2+.
@@ -2148,6 +2196,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.windowToggleMaximize, () => toggleOverlayMaximize())
+  ipcMain.handle(IPC.windowResizeOverlay, (_event, input: unknown) => resizeOverlayWindow(input))
 
   ipcMain.handle(IPC.clipboardWrite, (_event, text: string) => {
     clipboard.writeText(String(text ?? ''))
@@ -2421,9 +2470,24 @@ function registerIpc(): void {
     return `${editorSnapshot.name}${selection ? ' (highlighted selection)' : ''}:\n${body}`
   }
 
-  ipcMain.handle(IPC.mayaAsk, (event, request: unknown) =>
-    askMaya((request ?? {}) as MayaAskRequest, deltaTo(event.sender))
-  )
+  const withBrowserObservation = async (context: unknown): Promise<string> => {
+    let browserContext = ''
+    try {
+      browserContext = browserController ? await browserController.mayaObservation() : ''
+    } catch {
+      browserContext = ''
+    }
+    return [String(context ?? ''), browserContext]
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .join('\n')
+  }
+
+  ipcMain.handle(IPC.mayaAsk, async (event, request: unknown) => {
+    const input = (request ?? {}) as MayaAskRequest
+    const context = await withBrowserObservation(input.context)
+    return askMaya({ ...input, context }, deltaTo(event.sender))
+  })
 
   ipcMain.handle(IPC.mayaCheckGaps, (event, request: unknown) =>
     checkMayaGaps((request ?? {}) as MayaGapRequest, deltaTo(event.sender))
@@ -2431,13 +2495,11 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.mayaCancel, () => cancelMaya())
 
-  ipcMain.handle(IPC.mayaGuide, (event, request: unknown) =>
-    guideMayaConversation(
-      (request ?? {}) as MayaGuideRequest,
-      deltaTo(event.sender),
-      editorExcerpt()
-    )
-  )
+  ipcMain.handle(IPC.mayaGuide, async (event, request: unknown) => {
+    const input = (request ?? {}) as MayaGuideRequest
+    const context = await withBrowserObservation(input.context)
+    return guideMayaConversation({ ...input, context }, deltaTo(event.sender), editorExcerpt())
+  })
 
   ipcMain.handle(IPC.mayaGuideCancel, () => cancelMayaGuide())
 

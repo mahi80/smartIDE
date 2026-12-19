@@ -203,9 +203,17 @@ contextBridge.exposeInMainWorld('smartide', {
     guide: (request: MayaGuideRequest) =>
       ipcRenderer.invoke(IPC.mayaGuide, request) as Promise<MayaAnswerResult>,
     cancelGuide: () => ipcRenderer.invoke(IPC.mayaGuideCancel),
-    onDelta: (callback: (delta: string) => void) => subscribe(IPC.mayaDelta, callback)
+    onDelta: (callback: (delta: string) => void) => subscribe(IPC.mayaDelta, callback),
+    onShow: (callback: () => void) => subscribe(IPC.mayaShow, callback)
   },
   toggleMaximize: () => ipcRenderer.invoke(IPC.windowToggleMaximize) as Promise<boolean>,
+  resizeOverlay: (size: { width?: number; height?: number; reset?: boolean }) =>
+    ipcRenderer.invoke(IPC.windowResizeOverlay, size) as Promise<{
+      x: number
+      y: number
+      width: number
+      height: number
+    } | null>,
   onMaximized: (callback: (maximized: boolean) => void) =>
     subscribe(IPC.windowMaximized, callback),
   appVersion: () => ipcRenderer.invoke(IPC.appVersion) as Promise<string>,

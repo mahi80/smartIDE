@@ -605,6 +605,13 @@ export interface BrowserRecordingDetail extends BrowserRecordingSummary {
   events: BrowserRecordingEvent[]
 }
 
+export interface BrowserDiagnostics {
+  consoleErrors: number
+  consoleWarnings: number
+  networkRequests: number
+  networkFailures: number
+}
+
 export interface BrowserSnapshot {
   tabs: BrowserTabState[]
   activeTabId: string | null
@@ -613,6 +620,7 @@ export interface BrowserSnapshot {
   rules: { allow: string[]; deny: string[] }
   blocked: { url: string; reason: string; at: number } | null
   enterpriseAllowlist: string[]
+  diagnostics?: BrowserDiagnostics
 }
 
 export interface BrowserFindResult {
@@ -1373,6 +1381,19 @@ export type DemoEvent =
   | { type: 'status'; status: DemoStatus }
   | { type: 'output'; line: string }
 
+export interface OverlayBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface OverlayResizeRequest {
+  width?: number
+  height?: number
+  reset?: boolean
+}
+
 export interface SmartIdeApi {
   capture(mode: Mode): Promise<unknown>
   prompt(text: string, mode: Mode): Promise<unknown>
@@ -1412,8 +1433,10 @@ export interface SmartIdeApi {
     guide(request: MayaGuideRequest): Promise<MayaAnswerResult>
     cancelGuide(): Promise<unknown>
     onDelta(callback: (delta: string) => void): () => void
+    onShow(callback: () => void): () => void
   }
   toggleMaximize(): Promise<boolean>
+  resizeOverlay(size: OverlayResizeRequest): Promise<OverlayBounds | null>
   onMaximized(cb: (maximized: boolean) => void): () => void
   appVersion(): Promise<string>
   licenseStatus(): Promise<LicenseStatus>

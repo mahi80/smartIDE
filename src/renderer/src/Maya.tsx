@@ -18,6 +18,8 @@ import {
   MAYA_HELP_TEXT,
   planRequirementLine,
   statusReportText,
+  summarizeBrowserSnapshot,
+  type MayaBrowserSnapshot,
   type MayaOutcome,
   type MayaPlanSnapshot,
   type MayaRunSnapshot,
@@ -123,6 +125,7 @@ function SignalList({ signals }: { signals: MayaSignal[] }): ReactElement {
 
 export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElement {
   const [open, setOpen] = useState(false)
+  const [hidden, setHidden] = useState(false)
   const [pos, setPos] = useState<Pos>(readPos)
   const [viewport, setViewport] = useState(() => ({
     w: window.innerWidth,
@@ -139,6 +142,7 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
     projectRoot ? readPlanPrompt(projectRoot).length : 0
   )
   const [designStreaming, setDesignStreaming] = useState(false)
+  const [browserState, setBrowserState] = useState<MayaBrowserSnapshot | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [items, setItems] = useState<MayaItem[]>([])
   const [draft, setDraft] = useState('')
@@ -174,12 +178,8 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
   }, [])
 
   const refreshDesign = useCallback((): void => {
-    if (!projectRoot) {
-      setDesignChars(0)
-      return
-    }
     void window.smartide
-      .designDoc(projectRoot)
+      .designDoc(projectRoot ?? undefined)
       .then((doc) => setDesignChars(doc.text.length))
       .catch(() => undefined)
   }, [projectRoot])
@@ -223,7 +223,8 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
         designChars,
         planPromptChars,
         designStreaming,
-        now
+        now,
+        browser: browserState
       }),
     [
       chatStreaming,
@@ -234,7 +235,8 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
       designChars,
       planPromptChars,
       designStreaming,
-      now
+      now,
+      browserState
     ]
   )
   const statusRef = useRef(status)
@@ -273,6 +275,20 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
     refreshDesign()
     return window.smartide.onDesignChanged((event) => setDesignChars(event.chars))
   }, [refreshDesign])
+
+  useEffect(() => window.smartide.maya.onShow(() => setHidden(false)), [])
+
+  useEffect(() => {
+    const api = window.smartide.browser
+    const off = api.onEvent((event) => {
+      if (event.type === 'state') setBrowserState(summarizeBrowserSnapshot(event.snapshot))
+    })
+    void api
+      .snapshot()
+      .then((snap) => setBrowserState(summarizeBrowserSnapshot(snap)))
+      .catch(() => undefined)
+    return off
+  }, [])
 
   useEffect(() => {
     let timer: number | undefined
@@ -941,6 +957,8 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
     )
   }
 
+  if (hidden) return <></>
+
   return (
     <>
       <button
@@ -990,6 +1008,18 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
                 aria-label="Close Maya"
               >
                 Close
+              </button>
+              <button
+                type="button"
+                className="ghost maya-close"
+                onClick={() => {
+                  setOpen(false)
+                  setHidden(true)
+                }}
+                aria-label="Hide Maya avatar"
+                title="Go invisible — keeps listening and recording in the background (restore from the tray)"
+              >
+                I
               </button>
             </header>
             <p className="maya-speech" aria-live="polite">

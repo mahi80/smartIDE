@@ -11,10 +11,17 @@ import {
 import { buildDesignPlanPrompt, DESIGN_PLAN_SYSTEM } from './designPlanCore'
 import { logError } from './log'
 import { readDesignTemplate } from './prep'
-import { startQoderRun } from './qoder'
+import { qoderCliAvailable, startQoderRun } from './qoder'
 import { OPENROUTER_URL, compatHttpError } from './openRouterCore'
+import {
+  ProviderFallbackError,
+  firstResponseTimeoutMs,
+  runWithFallback,
+  type AttemptGuard,
+  type FallbackAttempt
+} from './providerFallback'
 import { bedrockText, resolveBedrockConfig } from './bedrock'
-import { isCompatProvider, resolveCompatTarget } from './providerCompat'
+import { compatProviderLabel, isCompatProvider, resolveCompatTarget } from './providerCompat'
 import {
   resolveApiKey,
   resolveBedrockModel,
@@ -28,6 +35,7 @@ import {
 
 const MAX_TOKENS = 24000
 const CLI_TIMEOUT_MS = 600_000
+const NON_STREAM_TIMEOUT_MS = 45_000
 const DEFAULT_LIMIT_MESSAGE =
   'The design document hit the model output limit. Ask for a smaller change or shorten the document.'
 const NO_KEY =
@@ -148,99 +156,156 @@ export async function streamModelText(
   state: ModelStreamState,
   options: StreamOptions = {}
 ): Promise<string> {
-  const provider = resolveProvider()
-  if (provider === 'qoder') {
-    const run = startQoderRun({
-      prompt: `${system}\n\n${prompt}`,
-      model: resolveQoderModel(),
-      onText: emit,
-      timeoutMs: CLI_TIMEOUT_MS
-    })
-    state.stop = () => run.cancel()
-    return run.done
-  }
-  if (provider === 'claude-cli') {
-    const run = startClaudeCliRun({
-      prompt: `${system}\n\n${prompt}`,
-      model: resolveClaudeCliModel(),
-      onText: emit,
-      timeoutMs: CLI_TIMEOUT_MS
-    })
-    state.stop = () => run.cancel()
-    return run.done
-  }
-  if (isCompatProvider(provider)) {
-    const target = await resolveCompatTarget(provider)
-    return compatRevise(
-      {
-        url: target.endpoint,
-        headers: target.headers,
-        model: target.model,
-        label: target.label,
-        host: target.host,
-        maxTokensField: target.maxTokensField,
-        includeUsage: target.includeUsage
-      },
-      system,
-      prompt,
-      emit,
-      state,
-      options
-    )
-  }
-  if (provider === 'bedrock') {
-    const config = resolveBedrockConfig()
-    if (!config) {
-      throw new Error(
-        'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
-      )
+  const outer = new AbortController()
+  state.stop = () => outer.abort()
+  const attempts = streamAttempts(system, prompt, emit, options)
+  if (!attempts.length) throw new Error(NO_KEY)
+  const result = await runWithFallback(attempts, {
+    timeoutMs: firstResponseTimeoutMs(),
+    signal: outer.signal,
+    isEmpty: (value) => !value.trim(),
+    onFallback: (from, to, error) => {
+      logError('design', `${from} failed (${messageOf(error)}); falling back to ${to}.`)
     }
-    const controller = new AbortController()
-    state.stop = () => controller.abort()
-    const result = await bedrockText({
-      config,
-      model: resolveBedrockModel(),
-      system,
-      prompt,
-      maxTokens: Math.min(options.maxTokens ?? MAX_TOKENS, 8192),
-      signal: controller.signal
-    })
-    if (result.text) emit(result.text)
-    return result.text
-  }
-  return anthropicOrOpenRouter(system, prompt, emit, state, options)
+  })
+  return result.value
 }
 
-async function anthropicOrOpenRouter(
+function streamAttempts(
   system: string,
   prompt: string,
   emit: (delta: string) => void,
-  state: ModelStreamState,
   options: StreamOptions
-): Promise<string> {
+): FallbackAttempt<string>[] {
+  const provider = resolveProvider()
   const apiKey = resolveApiKey()
-  let directError: unknown = null
-  if (apiKey) {
-    try {
-      return await anthropicRevise(apiKey, system, prompt, emit, state, options)
-    } catch (error) {
-      if (state.canceled) throw error
-      directError = error
-    }
+  const openRouterKey = resolveOpenRouterKey()
+  const attempts: FallbackAttempt<string>[] = []
+  const added = new Set<string>()
+  const add = (key: string, attempt: FallbackAttempt<string>): void => {
+    if (added.has(key)) return
+    added.add(key)
+    attempts.push(attempt)
   }
-  const fallbackKey = resolveOpenRouterKey()
-  if (!fallbackKey) throw directError ?? new Error(NO_KEY)
-  try {
-    return await openRouterRevise(fallbackKey, system, prompt, emit, state, options)
-  } catch (error) {
-    if (state.canceled) throw error
-    if (directError) {
-      throw new Error(
-        `Claude failed: ${friendlyError(directError)} OpenRouter fallback also failed: ${friendlyError(error)}`
-      )
-    }
-    throw error
+  const onText = (guard: AttemptGuard, delta: string): void => {
+    if (!delta) return
+    guard.responded()
+    emit(delta)
   }
+
+  if (provider === 'qoder') {
+    add('qoder', {
+      label: 'Qoder',
+      run: async (guard) => {
+        const run = startQoderRun({
+          prompt: `${system}\n\n${prompt}`,
+          model: resolveQoderModel(),
+          onText: (delta) => onText(guard, delta),
+          timeoutMs: CLI_TIMEOUT_MS
+        })
+        guard.onAbort(() => run.cancel())
+        return run.done
+      }
+    })
+  } else if (provider === 'claude-cli') {
+    add('claude-cli', {
+      label: 'Claude Code',
+      run: async (guard) => {
+        const run = startClaudeCliRun({
+          prompt: `${system}\n\n${prompt}`,
+          model: resolveClaudeCliModel(),
+          onText: (delta) => onText(guard, delta),
+          timeoutMs: CLI_TIMEOUT_MS
+        })
+        guard.onAbort(() => run.cancel())
+        return run.done
+      }
+    })
+  } else if (isCompatProvider(provider)) {
+    add('compat', {
+      label: compatProviderLabel(provider),
+      run: async (guard) => {
+        const target = await resolveCompatTarget(provider)
+        return compatRevise(
+          {
+            url: target.endpoint,
+            headers: target.headers,
+            model: target.model,
+            label: target.label,
+            host: target.host,
+            maxTokensField: target.maxTokensField,
+            includeUsage: target.includeUsage
+          },
+          system,
+          prompt,
+          emit,
+          guard,
+          options
+        )
+      }
+    })
+  } else if (provider === 'bedrock') {
+    add('bedrock', {
+      label: 'Amazon Bedrock',
+      timeoutMs: NON_STREAM_TIMEOUT_MS,
+      run: async (guard) => {
+        const config = resolveBedrockConfig()
+        if (!config) {
+          throw new Error(
+            'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
+          )
+        }
+        const result = await bedrockText({
+          config,
+          model: resolveBedrockModel(),
+          system,
+          prompt,
+          maxTokens: Math.min(options.maxTokens ?? MAX_TOKENS, 8192),
+          signal: guard.signal
+        })
+        if (result.text) {
+          guard.responded()
+          emit(result.text)
+        }
+        return result.text
+      }
+    })
+  } else if (apiKey) {
+    add('anthropic', {
+      label: 'Claude',
+      run: (guard) => anthropicRevise(apiKey, system, prompt, emit, guard, options)
+    })
+  }
+
+  if (openRouterKey) {
+    add('openrouter', {
+      label: 'OpenRouter',
+      run: (guard) => openRouterRevise(openRouterKey, system, prompt, emit, guard, options)
+    })
+  }
+  if (provider !== 'anthropic' && apiKey) {
+    add('anthropic', {
+      label: 'Claude',
+      run: (guard) => anthropicRevise(apiKey, system, prompt, emit, guard, options)
+    })
+  }
+  if (provider !== 'qoder' && openRouterKey && qoderCliAvailable()) {
+    add('qoder', {
+      label: 'Qoder',
+      timeoutMs: CLI_TIMEOUT_MS,
+      run: async (guard) => {
+        const run = startQoderRun({
+          prompt: `${system}\n\n${prompt}`,
+          model: resolveQoderModel(),
+          onText: (delta) => onText(guard, delta),
+          timeoutMs: CLI_TIMEOUT_MS
+        })
+        guard.onAbort(() => run.cancel())
+        return run.done
+      }
+    })
+  }
+  return attempts
 }
 
 async function anthropicRevise(
@@ -248,7 +313,7 @@ async function anthropicRevise(
   system: string,
   prompt: string,
   emit: (delta: string) => void,
-  state: ModelStreamState,
+  guard: AttemptGuard,
   options: StreamOptions
 ): Promise<string> {
   const client = new Anthropic({ apiKey })
@@ -258,17 +323,22 @@ async function anthropicRevise(
     system,
     messages: [{ role: 'user', content: prompt }]
   })
-  state.stop = () => stream.abort()
+  guard.onAbort(() => stream.abort())
 
   let text = ''
   stream.on('text', (delta) => {
+    if (!delta) return
     text += delta
+    guard.responded()
     emit(delta)
   })
   const final = await stream.finalMessage()
   if (!text) {
     text = final.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
-    if (text) emit(text)
+    if (text) {
+      guard.responded()
+      emit(text)
+    }
   }
   if (final.stop_reason === 'max_tokens') {
     throw new Error(options.limitMessage ?? DEFAULT_LIMIT_MESSAGE)
@@ -281,7 +351,7 @@ async function openRouterRevise(
   system: string,
   prompt: string,
   emit: (delta: string) => void,
-  state: ModelStreamState,
+  guard: AttemptGuard,
   options: StreamOptions
 ): Promise<string> {
   return compatRevise(
@@ -300,7 +370,7 @@ async function openRouterRevise(
     system,
     prompt,
     emit,
-    state,
+    guard,
     options
   )
 }
@@ -318,11 +388,10 @@ async function compatRevise(
   system: string,
   prompt: string,
   emit: (delta: string) => void,
-  state: ModelStreamState,
+  guard: AttemptGuard,
   options: StreamOptions
 ): Promise<string> {
-  const controller = new AbortController()
-  state.stop = () => controller.abort()
+  const signal = guard.signal
 
   let response: Awaited<ReturnType<typeof net.fetch>>
   try {
@@ -339,9 +408,10 @@ async function compatRevise(
           { role: 'user', content: prompt }
         ]
       }),
-      signal: controller.signal
+      signal
     })
   } catch (error) {
+    if (signal.aborted) throw error
     throw new Error(`Could not reach ${target.host}: ${messageOf(error)}`)
   }
 
@@ -380,6 +450,7 @@ async function compatRevise(
       const piece = choice?.delta?.content
       if (piece) {
         text += piece
+        guard.responded()
         emit(piece)
       }
     }
@@ -396,6 +467,11 @@ function messageOf(error: unknown): string {
 
 export function friendlyError(error: unknown): string {
   if (!(error instanceof Error)) return String(error)
+  if (error instanceof ProviderFallbackError) {
+    return error.attempts
+      .map((attempt) => `${attempt.label} failed: ${friendlyError(attempt.error)}`)
+      .join(' ')
+  }
   if (/Qoder CLI not found|Claude Code CLI not found|not signed in/i.test(error.message)) {
     return error.message
   }

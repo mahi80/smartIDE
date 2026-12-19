@@ -1,4 +1,12 @@
-import type { MayaGap, MayaGapReport, MayaMood, PlanStatus, RunStatus, TranscriptEntry } from './types.ts'
+import type {
+  BrowserSnapshot,
+  MayaGap,
+  MayaGapReport,
+  MayaMood,
+  PlanStatus,
+  RunStatus,
+  TranscriptEntry
+} from './types.ts'
 
 export const MAYA_HAPPY_MS = 8_000
 export const MAYA_ERROR_MS = 60_000
@@ -34,6 +42,41 @@ export interface MayaOutcome {
   at: number
 }
 
+export interface MayaBrowserSnapshot {
+  tabs: number
+  activeTitle: string
+  activeUrl: string
+  loading: boolean
+  error: string | null
+  consoleErrors: number
+  consoleWarnings: number
+  networkRequests: number
+  networkFailures: number
+  recording: boolean
+  recordingEvents: number
+  blockedUrl: string | null
+}
+
+export function summarizeBrowserSnapshot(snapshot: BrowserSnapshot): MayaBrowserSnapshot {
+  const tabs = Array.isArray(snapshot?.tabs) ? snapshot.tabs : []
+  const active = tabs.find((tab) => tab.id === snapshot.activeTabId) ?? tabs[0] ?? null
+  const diagnostics = snapshot?.diagnostics
+  return {
+    tabs: tabs.length,
+    activeTitle: active?.title ?? '',
+    activeUrl: active?.url ?? '',
+    loading: Boolean(active?.loading),
+    error: active?.error ?? null,
+    consoleErrors: diagnostics?.consoleErrors ?? 0,
+    consoleWarnings: diagnostics?.consoleWarnings ?? 0,
+    networkRequests: diagnostics?.networkRequests ?? 0,
+    networkFailures: diagnostics?.networkFailures ?? 0,
+    recording: Boolean(snapshot?.recording?.active),
+    recordingEvents: snapshot?.recording?.eventCount ?? 0,
+    blockedUrl: snapshot?.blocked?.url ?? null
+  }
+}
+
 export interface MayaSnapshot {
   chatStreaming: boolean
   chatApprovalCommand: string | null
@@ -44,6 +87,7 @@ export interface MayaSnapshot {
   planPromptChars: number
   designStreaming: boolean
   now: number
+  browser?: MayaBrowserSnapshot | null
 }
 
 export interface MayaSignal {
@@ -151,6 +195,47 @@ export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
       : { tone: 'info', text: 'Plan prompt: empty.' }
   )
 
+  const browser = snapshot.browser
+  if (browser) {
+    if (browser.tabs <= 0) {
+      signals.push({ tone: 'info', text: 'Browser: no tabs open.' })
+    } else {
+      const activeLabel = browser.activeTitle
+        ? `"${browser.activeTitle}"${browser.activeUrl ? ` — ${browser.activeUrl}` : ''}`
+        : browser.activeUrl || 'untitled tab'
+      signals.push({
+        tone: browser.error ? 'error' : 'info',
+        text: `Browser: ${browser.tabs} tab${browser.tabs === 1 ? '' : 's'} open — active ${activeLabel}${browser.loading ? ' (loading)' : ''}.`
+      })
+      if (browser.error) {
+        const message = `Browser load error on active tab: ${browser.error}`
+        alerts.push(message)
+        signals.push({ tone: 'error', text: message })
+      }
+      if (browser.consoleErrors > 0 || browser.consoleWarnings > 0) {
+        signals.push({
+          tone: browser.consoleErrors > 0 ? 'error' : 'warn',
+          text: `Browser console: ${browser.consoleErrors} error(s), ${browser.consoleWarnings} warning(s) on the active tab.`
+        })
+      }
+      if (browser.networkFailures > 0) {
+        signals.push({
+          tone: 'warn',
+          text: `Browser network: ${browser.networkRequests} request(s), ${browser.networkFailures} failed.`
+        })
+      }
+      if (browser.recording) {
+        signals.push({
+          tone: 'info',
+          text: `Browser walkthrough recording: active (${browser.recordingEvents} events).`
+        })
+      }
+      if (browser.blockedUrl) {
+        signals.push({ tone: 'warn', text: `Browser blocked navigation to ${browser.blockedUrl}.` })
+      }
+    }
+  }
+
   let mood: MayaMood = 'idle'
   if (alerts.length) mood = 'alert'
   else if (works.length) mood = 'working'
@@ -223,6 +308,7 @@ export function interpretMayaMessage(text: string): MayaIntent {
 
 export const MAYA_HELP_TEXT = [
   '- I watch the IDE while you work: the assistant reply, background runs, approvals waiting, the plan prompt and the design document.',
+  '- I also watch the Browser panel: open tabs, the active page and its text, console errors and warnings, failed network requests, downloads and walkthrough recording.',
   '- "Check plan & design" reviews the plan prompt, uploaded BRD/notes and saved design document for missing or conflicting requirements.',
   '- "What\'s running?" lists active runs, approvals and doc status.',
   '- "Pause everything" stops the current assistant reply, the design rewrite and pauses running agents — only after you approve.',
@@ -371,8 +457,11 @@ export function appendPlanRequirement(current: string, addition: string): Append
 
 export const MAYA_CHAT_SYSTEM = `You are Maya, the floating assistant inside the SmartIDE desktop app.
 You see a live summary of what the IDE is doing (assistant activity, background runs, approvals waiting, plan prompt and design document status) and a brief of the saved design document.
+You also see a live observation of the Browser panel: open tabs, the active tab's title and URL, a short excerpt of the visible page text, console errors and warnings, failed network requests, downloads and walkthrough recording state. When the user asks about the browser, the page, console errors or network activity, answer from those browser lines. Never claim to control the browser; you only observe and suggest.
 Rules:
-- Always answer as a bullet list: 1 to 5 short "- " bullets, one concise point per bullet.
+- Always answer as a bullet list: 2 to 6 "- " bullets, one clear point per bullet. Lead with the direct answer, then include the key terms and a detailed explanation a layman can follow.
+- Include a bullet that starts with "Key terms: " naming the essential terms of the answer, each with a short plain-language meaning in parentheses, for example "Key terms: cache (a fast copy of data), latency (wait time for a reply)".
+- Explain in enough detail that someone new to the topic understands: use everyday words, give a simple analogy or concrete example, say why it matters, and keep the technical keywords so the answer still sounds precise.
 - Do not use introductory or concluding paragraphs; start directly with the first bullet.
 - Do not claim you performed actions. You only observe and suggest; mutations happen only when the user approves an action card or clicks a button in your panel.
 - Never invent file contents, run results, requirements or document sections that are not in the provided context. If the context does not say, say so in a bullet.
@@ -459,12 +548,13 @@ The interviewer's speech is transcribed to you line by line while the candidate 
 Each time a new interviewer line (or a short burst of lines) arrives, give the candidate one short, immediately usable response.
 
 Rules:
-- Start with a line "Say: ..." giving a concise spoken response (one or two sentences) the candidate can say right now. For a coding or design task, "Say:" may instead be a compact approach in one sentence.
-- Then add two to four "- " bullets with the key points, steps, trade-offs or numbers to mention.
+- Start with a line "Say: ..." giving a clear spoken response (two or three sentences) the candidate can say right now, in plain language a layman can follow. For a coding or design task, "Say:" may instead be a compact approach in one sentence.
+- Then add one line starting "Key terms: " naming the essential terms of the answer, each with a short plain-language meaning in parentheses, for example "Key terms: token bucket (a bucket of allowance refilled over time), burst (a short spike of traffic)".
+- Then add three to six "- " bullets giving a detailed explanation a layman can follow: what it means in everyday words, a simple analogy or concrete example, and the steps, trade-offs, numbers or design decisions to mention. Keep the technical keywords so the candidate still sounds precise.
 - If the question touches something missing, vague or contradicted in the design document brief, end with one line "Watch out: ...". If the design document has no content, mention that only when coverage matters.
-- If the new lines are a statement or small talk rather than a question, skip "Say:" and give a brief "Heads-up: ..." line about what matters and what the interviewer likely wants next.
-- Be specific and technical; use the candidate's design document, the earlier conversation and the editor context when relevant. Never invent requirements or file contents.
-- Keep the whole reply under 120 words. Plain text only: no markdown headings, no code fences, no JSON, no meta commentary.`
+- If the new lines are a statement or small talk rather than a question, skip "Say:" and give a detailed "Heads-up: ..." explanation with a "Key terms: " line and the same plain-language bullets about what matters and what the interviewer likely wants next.
+- Be specific and technical; use the candidate's design document, the earlier conversation and the editor context when relevant. Live session context may include browser panel observations (active tab, page text excerpt, console errors, failed requests); use them when the interviewer asks about the page. Never invent requirements or file contents.
+- Keep the whole reply under 240 words: detailed but tight. Plain text only: no markdown headings, no code fences, no JSON, no meta commentary.`
 
 export function buildMayaCoachPrompt(input: {
   trigger: string

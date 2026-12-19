@@ -19,6 +19,8 @@ import {
   parseGapReport,
   planRequirementLine,
   statusReportText,
+  summarizeBrowserSnapshot,
+  type MayaBrowserSnapshot,
   type MayaSnapshot
 } from '../src/shared/mayaCore.ts'
 
@@ -313,6 +315,8 @@ test('buildMayaChatPrompt embeds context, brief and question', () => {
 test('Maya chat answers are instructed and normalized to bullet points', () => {
   assert.match(MAYA_CHAT_SYSTEM, /Always answer as a bullet list/i)
   assert.match(MAYA_CHAT_SYSTEM, /start directly with the first bullet/i)
+  assert.match(MAYA_CHAT_SYSTEM, /Key terms: /)
+  assert.match(MAYA_CHAT_SYSTEM, /layman/i)
   assert.match(MAYA_HELP_TEXT, /^- I watch the IDE/m)
   assert.equal(
     ensureMayaBullets('The assistant is idle. No runs are active.'),
@@ -393,8 +397,138 @@ test('buildMayaCoachPrompt embeds trigger, conversation, brief, context and edit
   assert.ok(huge.length < 14_000)
 })
 
-test('MAYA_COACH_SYSTEM asks for a spoken line and plain text only', () => {
+test('MAYA_COACH_SYSTEM asks for a spoken line, key terms and plain text only', () => {
   assert.match(MAYA_COACH_SYSTEM, /Say:/)
   assert.match(MAYA_COACH_SYSTEM, /Plain text only/)
   assert.match(MAYA_COACH_SYSTEM, /design document/i)
+  assert.match(MAYA_COACH_SYSTEM, /Key terms: /)
+  assert.match(MAYA_COACH_SYSTEM, /detailed explanation a layman can follow/i)
+})
+
+function browser(overrides: Partial<MayaBrowserSnapshot> = {}): MayaBrowserSnapshot {
+  return {
+    tabs: 1,
+    activeTitle: 'Example Domain',
+    activeUrl: 'https://example.com/',
+    loading: false,
+    error: null,
+    consoleErrors: 0,
+    consoleWarnings: 0,
+    networkRequests: 2,
+    networkFailures: 0,
+    recording: false,
+    recordingEvents: 0,
+    blockedUrl: null,
+    ...overrides
+  }
+}
+
+test('summarizeBrowserSnapshot picks the active tab and diagnostics', () => {
+  const summary = summarizeBrowserSnapshot({
+    tabs: [
+      {
+        id: 't1',
+        url: 'https://a.test/',
+        title: 'A',
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+        muted: false,
+        zoom: 1
+      },
+      {
+        id: 't2',
+        url: 'https://b.test/',
+        title: 'B',
+        loading: true,
+        canGoBack: true,
+        canGoForward: false,
+        muted: false,
+        zoom: 1,
+        error: 'ERR_CONNECTION_REFUSED'
+      }
+    ],
+    activeTabId: 't2',
+    downloads: [],
+    recording: { active: true, startedAt: 1, eventCount: 4 },
+    rules: { allow: [], deny: [] },
+    blocked: { url: 'https://blocked.test/', reason: 'denied', at: 1 },
+    enterpriseAllowlist: [],
+    diagnostics: {
+      consoleErrors: 2,
+      consoleWarnings: 1,
+      networkRequests: 5,
+      networkFailures: 3
+    }
+  })
+  assert.deepEqual(summary, {
+    tabs: 2,
+    activeTitle: 'B',
+    activeUrl: 'https://b.test/',
+    loading: true,
+    error: 'ERR_CONNECTION_REFUSED',
+    consoleErrors: 2,
+    consoleWarnings: 1,
+    networkRequests: 5,
+    networkFailures: 3,
+    recording: true,
+    recordingEvents: 4,
+    blockedUrl: 'https://blocked.test/'
+  })
+  const empty = summarizeBrowserSnapshot({
+    tabs: [],
+    activeTabId: null,
+    downloads: [],
+    recording: { active: false, startedAt: null, eventCount: 0 },
+    rules: { allow: [], deny: [] },
+    blocked: null,
+    enterpriseAllowlist: []
+  })
+  assert.equal(empty.tabs, 0)
+  assert.equal(empty.activeUrl, '')
+})
+
+test('buildMayaStatus surfaces browser tabs, console errors and recording', () => {
+  const browsing = buildMayaStatus(snapshot({ browser: browser() }))
+  assert.equal(browsing.mood, 'idle')
+  assert.ok(
+    browsing.signals.some(
+      (signal) => signal.text === 'Browser: 1 tab open — active "Example Domain" — https://example.com/.'
+    )
+  )
+  assert.match(buildMayaContext(browsing, 40), /Browser: 1 tab open/)
+
+  const issues = buildMayaStatus(
+    snapshot({
+      browser: browser({
+        loading: true,
+        consoleErrors: 2,
+        consoleWarnings: 1,
+        networkRequests: 5,
+        networkFailures: 1,
+        recording: true,
+        recordingEvents: 3,
+        blockedUrl: 'https://blocked.test/'
+      })
+    })
+  )
+  assert.equal(issues.mood, 'idle')
+  assert.ok(issues.signals.some((signal) => /\(loading\)/.test(signal.text)))
+  assert.ok(issues.signals.some((signal) => signal.tone === 'error' && /Browser console: 2 error\(s\), 1 warning\(s\)/.test(signal.text)))
+  assert.ok(issues.signals.some((signal) => signal.tone === 'warn' && /Browser network: 5 request\(s\), 1 failed\./.test(signal.text)))
+  assert.ok(issues.signals.some((signal) => /walkthrough recording: active \(3 events\)/.test(signal.text)))
+  assert.ok(issues.signals.some((signal) => /blocked navigation to https:\/\/blocked\.test\//.test(signal.text)))
+
+  const empty = buildMayaStatus(snapshot({ browser: browser({ tabs: 0 }) }))
+  assert.ok(empty.signals.some((signal) => signal.text === 'Browser: no tabs open.'))
+
+  const loadError = buildMayaStatus(snapshot({ browser: browser({ error: 'ERR_NAME_NOT_RESOLVED' }) }))
+  assert.equal(loadError.mood, 'alert')
+  assert.match(loadError.speech, /ERR_NAME_NOT_RESOLVED/)
+})
+
+test('Maya chat and help copy cover browser observation', () => {
+  assert.match(MAYA_CHAT_SYSTEM, /Browser panel/i)
+  assert.match(MAYA_CHAT_SYSTEM, /console errors/i)
+  assert.match(MAYA_HELP_TEXT, /Browser panel/i)
 })

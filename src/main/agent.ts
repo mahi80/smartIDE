@@ -4,7 +4,7 @@ import { unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { IPC } from '../shared/ipc'
-import type { EditorSnapshot, EvalProgress, EvalQuestion, Mode } from '../shared/types'
+import type { EditorSnapshot, EvalProgress, EvalQuestion, Mode, Provider } from '../shared/types'
 import { parseHighlightTag } from '../shared/highlightTag'
 import {
   SYSTEM_PROMPT,
@@ -21,7 +21,14 @@ import { startClaudeCliRun, type ClaudeCliRun } from './claudeCli'
 import type { EvalAnswerTiming } from './interviewEvalCore'
 import { logError } from './log'
 import { getDesignBrief, getPrepContext } from './prep'
-import { startQoderRun, type QoderRun } from './qoder'
+import { qoderCliAvailable, startQoderRun, type QoderRun } from './qoder'
+import {
+  ProviderFallbackError,
+  firstResponseTimeoutMs,
+  runWithFallback,
+  type AttemptGuard,
+  type FallbackAttempt
+} from './providerFallback'
 import {
   resolveApiKey,
   resolveBedrockModel,
@@ -36,6 +43,7 @@ import {
 import { OPENROUTER_URL, compatHttpError } from './openRouterCore'
 import { bedrockText, resolveBedrockConfig } from './bedrock'
 import {
+  compatProviderLabel,
   isCompatProvider,
   resolveCompatTarget,
   type CompatProvider,
@@ -54,6 +62,7 @@ const GEMINI_NO_KEY =
   'SmartIDE is set to Gemini, but no Gemini API key is saved. Add one in Settings.'
 const BEDROCK_NO_KEY =
   'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
+const NON_STREAM_TIMEOUT_MS = 45_000
 
 interface OpenRouterChunk {
   error?: { message?: string }
@@ -86,8 +95,6 @@ export class AgentRunner {
   private cancelRequested = false
   private activeStream: ReturnType<Anthropic['messages']['stream']> | null = null
   private activeAbort: AbortController | null = null
-  private activeQoder: QoderRun | null = null
-  private activeClaude: ClaudeCliRun | null = null
   private requestMode: Mode = 'explain'
   private evalCancelRequested = false
   private evalStream: ReturnType<Anthropic['messages']['stream']> | null = null
@@ -148,17 +155,13 @@ export class AgentRunner {
         { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
         { type: 'text', text: prompt }
       ]
-      if (provider === 'qoder') {
-        await this.qoderTurn(prompt, data, false)
-      } else if (provider === 'claude-cli') {
-        await this.claudeTurn(prompt, data, false)
-      } else if (isCompatProvider(provider)) {
-        await this.compatTurn(provider, content, false)
-      } else if (provider === 'bedrock') {
-        await this.bedrockTurn(content, false)
-      } else {
-        await this.streamTurn(apiKey, content, false)
-      }
+      await this.runTurn({
+        provider,
+        prompt,
+        content,
+        imageData: data,
+        includePrep: false
+      })
     } catch (error) {
       this.send(IPC.agentError, friendlyError(error))
       this.busy = false
@@ -188,17 +191,13 @@ export class AgentRunner {
         ? 'The request refers to the highlighted selection; use it as the primary code.\n\n'
         : ''
       const prompt = `[MODE: ${mode}] ${editorBlock}${focus}${request}`
-      if (provider === 'qoder') {
-        await this.qoderTurn(prompt)
-      } else if (provider === 'claude-cli') {
-        await this.claudeTurn(prompt)
-      } else if (isCompatProvider(provider)) {
-        await this.compatTurn(provider, [{ type: 'text', text: prompt }])
-      } else if (provider === 'bedrock') {
-        await this.bedrockTurn([{ type: 'text', text: prompt }])
-      } else {
-        await this.streamTurn(apiKey!, [{ type: 'text', text: prompt }])
-      }
+      await this.runTurn({
+        provider,
+        prompt,
+        content: [{ type: 'text', text: prompt }],
+        imageData: null,
+        includePrep: true
+      })
     } catch (error) {
       this.send(IPC.agentError, friendlyError(error))
       this.busy = false
@@ -237,25 +236,6 @@ export class AgentRunner {
         runBlock: formatRunContext(trimmed, this.getLastRun())
       }
       const prompt = buildAnswerPrompt(baseParts)
-      const data = current?.data ?? null
-      if (provider === 'qoder') {
-        await this.qoderTurn(prompt, data)
-        return
-      }
-      if (provider === 'claude-cli') {
-        await this.claudeTurn(prompt, data)
-        return
-      }
-      if (provider === 'bedrock') {
-        const content: MessageParam['content'] = data
-          ? [
-              { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
-              { type: 'text', text: prompt }
-            ]
-          : [{ type: 'text', text: prompt }]
-        await this.bedrockTurn(content)
-        return
-      }
       const earlier = current
         ? (this.screenRecorder?.memory.historyBefore(current, SCREEN_HISTORY_FRAMES) ?? [])
         : []
@@ -267,11 +247,13 @@ export class AgentRunner {
         current ? { at: current.at, data: current.data } : null,
         earlier
       )
-      if (isCompatProvider(provider)) {
-        await this.compatTurn(provider, content)
-        return
-      }
-      await this.streamTurn(apiKey, content)
+      await this.runTurn({
+        provider,
+        prompt: screenPrompt,
+        content,
+        imageData: current?.data ?? null,
+        includePrep: true
+      })
     } catch (error) {
       this.send(IPC.agentError, friendlyError(error))
       this.busy = false
@@ -281,8 +263,6 @@ export class AgentRunner {
   cancel(): void {
     if (!this.busy) return
     this.cancelRequested = true
-    this.activeQoder?.cancel()
-    this.activeClaude?.cancel()
     this.activeStream?.abort()
     this.activeAbort?.abort()
   }
@@ -469,81 +449,241 @@ export class AgentRunner {
     }
   }
 
-  private async claudeTurn(
-    prompt: string,
-    imageData?: string | null,
-    includePrep = true
-  ): Promise<void> {
-    let imagePath: string | null = null
+  private async runTurn(request: {
+    provider: Provider
+    prompt: string
+    content: MessageParam['content']
+    imageData: string | null
+    includePrep: boolean
+  }): Promise<void> {
+    if (this.cancelRequested) {
+      this.send(IPC.agentFinal, { aborted: true })
+      this.busy = false
+      this.cancelRequested = false
+      return
+    }
+    this.history = stripImages(this.history)
+    this.history.push({ role: 'user', content: request.content })
+    const outer = new AbortController()
+    this.activeAbort = outer
+    const emit = (delta: string): void => {
+      if (delta) this.send(IPC.agentDelta, delta)
+    }
     try {
-      if (imageData) {
-        imagePath = join(
-          tmpdir(),
-          `smartide-claude-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
-        )
-        await writeFile(imagePath, Buffer.from(imageData, 'base64'))
-      }
-
-      const prep = await this.answerContext(includePrep)
-      const fullPrompt = prep ? `${prep}\n\n${prompt}` : prompt
-      const run = startClaudeCliRun({
-        prompt: fullPrompt,
-        model: resolveClaudeCliModel(),
-        imagePath,
-        mcpServers: resolveClaudeMcpServers(),
-        onText: (text) => this.send(IPC.agentDelta, text)
+      const prep = await this.answerContext(request.includePrep)
+      const system = prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT
+      const fullPrompt = prep ? `${prep}\n\n${request.prompt}` : request.prompt
+      const attempts = this.turnAttempts({ ...request, system, fullPrompt, emit })
+      if (!attempts.length) throw new Error(NO_KEY)
+      const { value: text } = await runWithFallback(attempts, {
+        timeoutMs: firstResponseTimeoutMs(),
+        signal: outer.signal,
+        isEmpty: (value) => !value.trim(),
+        onFallback: (from, to, error) => {
+          logError('agent', `${from} failed (${messageOf(error)}); falling back to ${to}.`)
+        }
       })
-      this.activeClaude = run
-      const text = await run.done
-      if (!text.trim() && !this.cancelRequested) {
-        throw new Error('Claude Code returned an empty response.')
-      }
       this.maybeEmitHighlight(text)
+      this.history.push({ role: 'assistant', content: text || '(empty response)' })
+      this.trimHistory()
       this.send(IPC.agentFinal, { aborted: this.cancelRequested })
+    } catch (error) {
+      if (this.history[this.history.length - 1]?.role === 'user') this.history.pop()
+      if (this.aborted(error) || outer.signal.aborted) {
+        this.send(IPC.agentFinal, { aborted: true })
+      } else {
+        this.send(IPC.agentError, friendlyError(error))
+      }
     } finally {
-      this.activeClaude = null
-      if (imagePath) await unlink(imagePath).catch(() => undefined)
+      this.activeAbort = null
+      this.activeStream = null
       this.busy = false
       this.cancelRequested = false
     }
   }
 
-  private async qoderTurn(
-    prompt: string,
-    imageData?: string | null,
-    includePrep = true
-  ): Promise<void> {
-    let attachmentPath: string | null = null
-    try {
-      if (imageData) {
-        attachmentPath = join(
-          tmpdir(),
-          `smartide-qoder-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
-        )
-        await writeFile(attachmentPath, Buffer.from(imageData, 'base64'))
-      }
-
-      const prep = await this.answerContext(includePrep)
-      const fullPrompt = prep ? `${prep}\n\n${prompt}` : prompt
-      const run = startQoderRun({
-        prompt: fullPrompt,
-        model: resolveQoderModel(),
-        attachmentPath,
-        onText: (text) => this.send(IPC.agentDelta, text)
-      })
-      this.activeQoder = run
-      const text = await run.done
-      if (!text.trim() && !this.cancelRequested) {
-        throw new Error('Qoder returned an empty response.')
-      }
-      this.maybeEmitHighlight(text)
-      this.send(IPC.agentFinal, { aborted: this.cancelRequested })
-    } finally {
-      this.activeQoder = null
-      if (attachmentPath) await unlink(attachmentPath).catch(() => undefined)
-      this.busy = false
-      this.cancelRequested = false
+  private turnAttempts(params: {
+    provider: Provider
+    content: MessageParam['content']
+    imageData: string | null
+    system: string
+    fullPrompt: string
+    emit: (delta: string) => void
+  }): FallbackAttempt<string>[] {
+    const { provider, imageData, system, fullPrompt, emit } = params
+    const apiKey = resolveApiKey()
+    const openRouterKey = resolveOpenRouterKey()
+    const attempts: FallbackAttempt<string>[] = []
+    const added = new Set<string>()
+    const add = (key: string, attempt: FallbackAttempt<string>): void => {
+      if (added.has(key)) return
+      added.add(key)
+      attempts.push(attempt)
     }
+    const relay = (guard: AttemptGuard, delta: string): void => {
+      if (!delta) return
+      guard.responded()
+      emit(delta)
+    }
+
+    const qoderAttempt = (): FallbackAttempt<string> => ({
+      label: 'Qoder',
+      run: async (guard) => {
+        let attachmentPath: string | null = null
+        try {
+          if (imageData) {
+            attachmentPath = join(
+              tmpdir(),
+              `smartide-qoder-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
+            )
+            await writeFile(attachmentPath, Buffer.from(imageData, 'base64'))
+          }
+          const run = startQoderRun({
+            prompt: fullPrompt,
+            model: resolveQoderModel(),
+            attachmentPath,
+            onText: (delta) => relay(guard, delta)
+          })
+          guard.onAbort(() => run.cancel())
+          return await run.done
+        } finally {
+          if (attachmentPath) await unlink(attachmentPath).catch(() => undefined)
+        }
+      }
+    })
+
+    const claudeAttempt = (): FallbackAttempt<string> => ({
+      label: 'Claude Code',
+      run: async (guard) => {
+        let imagePath: string | null = null
+        try {
+          if (imageData) {
+            imagePath = join(
+              tmpdir(),
+              `smartide-claude-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
+            )
+            await writeFile(imagePath, Buffer.from(imageData, 'base64'))
+          }
+          const run = startClaudeCliRun({
+            prompt: fullPrompt,
+            model: resolveClaudeCliModel(),
+            imagePath,
+            mcpServers: resolveClaudeMcpServers(),
+            onText: (delta) => relay(guard, delta)
+          })
+          guard.onAbort(() => run.cancel())
+          return await run.done
+        } finally {
+          if (imagePath) await unlink(imagePath).catch(() => undefined)
+        }
+      }
+    })
+
+    const compatAttempt = (targetProvider: CompatProvider): FallbackAttempt<string> => ({
+      label: compatProviderLabel(targetProvider),
+      run: async (guard) => {
+        const target = await resolveCompatTarget(targetProvider)
+        const messages: OpenRouterMessage[] = [
+          { role: 'system', content: system },
+          ...toOpenRouterMessages(this.history)
+        ]
+        return readTargetStream(target, messages, guard.signal, (delta) => relay(guard, delta))
+      }
+    })
+
+    const bedrockAttempt = (): FallbackAttempt<string> => ({
+      label: 'Amazon Bedrock',
+      timeoutMs: NON_STREAM_TIMEOUT_MS,
+      run: async (guard) => {
+        const config = resolveBedrockConfig()
+        if (!config) throw new Error(BEDROCK_NO_KEY)
+        const transcript = this.history
+          .map(
+            (message) =>
+              `${message.role === 'assistant' ? 'Assistant' : 'User'}: ${contentToText(message.content)}`
+          )
+          .join('\n\n')
+        const result = await bedrockText({
+          config,
+          model: resolveBedrockModel(),
+          system,
+          prompt: transcript,
+          maxTokens: 4096,
+          signal: guard.signal
+        })
+        if (result.text) {
+          guard.responded()
+          emit(result.text)
+        }
+        return result.text
+      }
+    })
+
+    const anthropicAttempt = (): FallbackAttempt<string> => ({
+      label: 'Claude',
+      run: async (guard) => {
+        if (!apiKey) throw new Error(NO_KEY)
+        const client = new Anthropic({ apiKey })
+        const stream = client.messages.stream({
+          model: resolveModel(),
+          max_tokens: 4096,
+          system,
+          messages: this.history
+        })
+        this.activeStream = stream
+        guard.onAbort(() => stream.abort())
+        let text = ''
+        stream.on('text', (delta) => {
+          if (!delta) return
+          text += delta
+          guard.responded()
+          emit(delta)
+        })
+        try {
+          const final = await stream.finalMessage()
+          if (!text) {
+            text = final.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
+            if (text) {
+              guard.responded()
+              emit(text)
+            }
+          }
+          return text
+        } finally {
+          if (this.activeStream === stream) this.activeStream = null
+        }
+      }
+    })
+
+    const openRouterAttempt = (): FallbackAttempt<string> => ({
+      label: 'OpenRouter',
+      run: async (guard) => {
+        if (!openRouterKey) throw new Error(NO_KEY)
+        const messages: OpenRouterMessage[] = [
+          { role: 'system', content: system },
+          ...toOpenRouterMessages(this.history)
+        ]
+        return readOpenRouterStream(openRouterKey, messages, guard.signal, (delta) =>
+          relay(guard, delta)
+        )
+      }
+    })
+
+    if (provider === 'qoder') {
+      add('qoder', qoderAttempt())
+    } else if (provider === 'claude-cli') {
+      add('claude-cli', claudeAttempt())
+    } else if (isCompatProvider(provider)) {
+      add('compat', compatAttempt(provider))
+    } else if (provider === 'bedrock') {
+      add('bedrock', bedrockAttempt())
+    } else if (apiKey) {
+      add('anthropic', anthropicAttempt())
+    }
+    if (openRouterKey) add('openrouter', openRouterAttempt())
+    if (provider !== 'anthropic' && apiKey) add('anthropic', anthropicAttempt())
+    if (provider !== 'qoder' && openRouterKey && qoderCliAvailable()) add('qoder', qoderAttempt())
+    return attempts
   }
 
   private begin(): boolean {
@@ -551,186 +691,6 @@ export class AgentRunner {
     this.busy = true
     this.cancelRequested = false
     return true
-  }
-
-  private async streamTurn(
-    apiKey: string | null,
-    content: MessageParam['content'],
-    includePrep = true
-  ): Promise<void> {
-    this.history = stripImages(this.history)
-    this.history.push({ role: 'user', content })
-
-    let text = ''
-    try {
-      let directError: unknown = null
-      if (apiKey) {
-        try {
-          text = await this.anthropicTurn(apiKey, includePrep)
-        } catch (error) {
-          if (this.aborted(error)) throw error
-          directError = error
-        }
-      }
-
-      if (directError && text) throw directError
-      if (!apiKey || directError) {
-        const fallbackKey = resolveOpenRouterKey()
-        if (!fallbackKey) {
-          throw directError ?? new Error(NO_KEY)
-        }
-        try {
-          text = await this.openRouterTurn(fallbackKey, includePrep)
-          if (!text.trim() && !this.cancelRequested) {
-            throw new Error('OpenRouter returned an empty response.')
-          }
-        } catch (error) {
-          if (this.aborted(error)) throw error
-          throw new FallbackError(directError, error)
-        }
-      }
-
-      this.maybeEmitHighlight(text)
-      this.history.push({ role: 'assistant', content: text || '(empty response)' })
-      this.trimHistory()
-      this.send(IPC.agentFinal, { aborted: this.cancelRequested })
-    } catch (error) {
-      if (this.history[this.history.length - 1]?.role === 'user') this.history.pop()
-      if (this.aborted(error)) {
-        this.send(IPC.agentFinal, { aborted: true })
-      } else {
-        this.send(IPC.agentError, friendlyError(error))
-      }
-    } finally {
-      this.activeStream = null
-      this.activeAbort = null
-      this.busy = false
-      this.cancelRequested = false
-    }
-  }
-
-  private async anthropicTurn(apiKey: string, includePrep: boolean): Promise<string> {
-    const client = new Anthropic({ apiKey })
-    const prep = await this.answerContext(includePrep)
-    const stream = client.messages.stream({
-      model: resolveModel(),
-      max_tokens: 4096,
-      system: prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT,
-      messages: this.history
-    })
-    this.activeStream = stream
-
-    let text = ''
-    stream.on('text', (delta) => {
-      text += delta
-      this.send(IPC.agentDelta, delta)
-    })
-
-    const final = await stream.finalMessage()
-    if (!text) {
-      text = final.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
-      if (text) this.send(IPC.agentDelta, text)
-    }
-    return text
-  }
-
-  private async openRouterTurn(key: string, includePrep: boolean): Promise<string> {
-    const prep = await this.answerContext(includePrep)
-    const controller = new AbortController()
-    this.activeAbort = controller
-
-    const messages: OpenRouterMessage[] = [
-      { role: 'system', content: prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT },
-      ...toOpenRouterMessages(this.history)
-    ]
-    return readOpenRouterStream(key, messages, controller.signal, (delta) => {
-      this.send(IPC.agentDelta, delta)
-    })
-  }
-
-  private async compatTurn(
-    provider: CompatProvider,
-    content: MessageParam['content'],
-    includePrep = true
-  ): Promise<void> {
-    this.history = stripImages(this.history)
-    this.history.push({ role: 'user', content })
-    try {
-      const target = await resolveCompatTarget(provider)
-      const prep = await this.answerContext(includePrep)
-      const controller = new AbortController()
-      this.activeAbort = controller
-      const messages: OpenRouterMessage[] = [
-        { role: 'system', content: prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT },
-        ...toOpenRouterMessages(this.history)
-      ]
-      const text = await readTargetStream(target, messages, controller.signal, (delta) => {
-        this.send(IPC.agentDelta, delta)
-      })
-      if (!text.trim() && !this.cancelRequested) {
-        throw new Error(`${target.label} returned an empty response.`)
-      }
-      this.maybeEmitHighlight(text)
-      this.history.push({ role: 'assistant', content: text || '(empty response)' })
-      this.trimHistory()
-      this.send(IPC.agentFinal, { aborted: this.cancelRequested })
-    } catch (error) {
-      if (this.history[this.history.length - 1]?.role === 'user') this.history.pop()
-      if (this.aborted(error)) {
-        this.send(IPC.agentFinal, { aborted: true })
-      } else {
-        this.send(IPC.agentError, friendlyError(error))
-      }
-    } finally {
-      this.activeAbort = null
-      this.busy = false
-      this.cancelRequested = false
-    }
-  }
-
-  private async bedrockTurn(
-    content: MessageParam['content'],
-    includePrep = true
-  ): Promise<void> {
-    this.history = stripImages(this.history)
-    this.history.push({ role: 'user', content })
-    try {
-      const config = resolveBedrockConfig()
-      if (!config) throw new Error(BEDROCK_NO_KEY)
-      const prep = await this.answerContext(includePrep)
-      const controller = new AbortController()
-      this.activeAbort = controller
-      const transcript = this.history
-        .map((message) => `${message.role === 'assistant' ? 'Assistant' : 'User'}: ${contentToText(message.content)}`)
-        .join('\n\n')
-      const result = await bedrockText({
-        config,
-        model: resolveBedrockModel(),
-        system: prep ? `${SYSTEM_PROMPT}\n\n${prep}` : SYSTEM_PROMPT,
-        prompt: transcript,
-        maxTokens: 4096,
-        signal: controller.signal
-      })
-      if (result.text) this.send(IPC.agentDelta, result.text)
-      if (!result.text.trim() && !this.cancelRequested) {
-        throw new Error('Amazon Bedrock returned an empty response.')
-      }
-      this.maybeEmitHighlight(result.text)
-      this.history.push({ role: 'assistant', content: result.text || '(empty response)' })
-      this.trimHistory()
-      this.send(IPC.agentFinal, { aborted: this.cancelRequested })
-    } catch (error) {
-      if (this.history[this.history.length - 1]?.role === 'user') this.history.pop()
-      if (this.aborted(error)) {
-        this.send(IPC.agentFinal, { aborted: true })
-      } else {
-        this.send(IPC.agentError, friendlyError(error))
-      }
-    } finally {
-      this.activeAbort = null
-      this.busy = false
-      this.cancelRequested = false
-    }
   }
 
   private aborted(error: unknown): boolean {
@@ -948,6 +908,11 @@ function friendlyError(error: unknown): string {
   }
   if (/API key not valid|API_KEY_INVALID/i.test(error.message)) {
     return 'The Gemini API key was rejected. Update it in Settings.'
+  }
+  if (error instanceof ProviderFallbackError) {
+    return error.attempts
+      .map((attempt) => `${attempt.label} failed: ${friendlyError(attempt.error)}`)
+      .join(' ')
   }
   if (error instanceof FallbackError) {
     const direct = error.direct ? friendlyError(error.direct) : NO_KEY

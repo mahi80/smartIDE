@@ -19,6 +19,7 @@ import {
 import type {
   AcceptanceWalkthrough,
   BrowserCookieInfo,
+  BrowserDiagnostics,
   BrowserDownloadInfo,
   BrowserEvent,
   BrowserFindResult,
@@ -383,11 +384,92 @@ export class BrowserController {
     }
   }
 
+  private tabDiagnostics(tab: TabEntry): BrowserDiagnostics {
+    let consoleErrors = 0
+    let consoleWarnings = 0
+    for (const entry of tab.console) {
+      if (entry.level === 'error') consoleErrors += 1
+      else if (entry.level === 'warning') consoleWarnings += 1
+    }
+    let networkFailures = 0
+    for (const entry of tab.network) {
+      if (entry.error || (entry.status !== undefined && entry.status >= 400)) networkFailures += 1
+    }
+    return {
+      consoleErrors,
+      consoleWarnings,
+      networkRequests: tab.network.length,
+      networkFailures
+    }
+  }
+
+  async mayaObservation(): Promise<string> {
+    const snap = this.snapshot()
+    if (!snap.tabs.length) return 'Browser panel: no tabs are open.'
+    const active = snap.tabs.find((tab) => tab.id === snap.activeTabId) ?? snap.tabs[0]
+    const lines: string[] = [
+      `Browser panel: ${snap.tabs.length} tab${snap.tabs.length === 1 ? '' : 's'} open. Active tab: "${active.title || 'untitled'}" — ${active.url || 'about:blank'}${active.loading ? ' (loading)' : ''}${active.error ? ` (load error: ${active.error})` : ''}.`
+    ]
+    const entry = this.activeTab()
+    if (entry) {
+      const errors = entry.console.filter((item) => item.level === 'error')
+      const warnings = entry.console.filter((item) => item.level === 'warning')
+      lines.push(
+        `Console on active tab: ${errors.length} error(s), ${warnings.length} warning(s), ${entry.console.length} total message(s).`
+      )
+      for (const item of errors.slice(-5)) {
+        lines.push(`  console error: ${item.message.replace(/\s+/g, ' ').slice(0, 300)}`)
+      }
+      for (const item of warnings.slice(-3)) {
+        lines.push(`  console warning: ${item.message.replace(/\s+/g, ' ').slice(0, 240)}`)
+      }
+      const failures = entry.network.filter(
+        (item) => item.error || (item.status !== undefined && item.status >= 400)
+      )
+      lines.push(
+        `Network on active tab: ${entry.network.length} request(s), ${failures.length} failed or 4xx/5xx.`
+      )
+      for (const item of failures.slice(-5)) {
+        const status = item.error ? `ERR(${item.error})` : String(item.status)
+        lines.push(`  network failure: ${item.method} ${status} ${item.resourceType} ${item.url.slice(0, 240)}`)
+      }
+      const wc = entry.view.webContents
+      if (!wc.isDestroyed()) {
+        try {
+          const page = await Promise.race([
+            this.readPageForChat(wc),
+            new Promise<null>((resolveDelay) => setTimeout(() => resolveDelay(null), 1_200))
+          ])
+          if (page?.text) {
+            lines.push(`Active page text excerpt: ${page.text.replace(/\s+/g, ' ').slice(0, 900)}`)
+          }
+        } catch {
+          // page may be navigating or blocked
+        }
+      }
+    }
+    if (snap.recording.active) {
+      lines.push(`Walkthrough recording: active, ${snap.recording.eventCount} event(s) captured.`)
+    }
+    if (snap.blocked) {
+      lines.push(`Blocked navigation: ${snap.blocked.url} (${snap.blocked.reason})`)
+    }
+    if (snap.downloads.length) {
+      const recent = snap.downloads
+        .slice(0, 3)
+        .map((item) => `${item.filename} [${item.state}]`)
+        .join(', ')
+      lines.push(`Downloads: ${snap.downloads.length} recent (${recent}).`)
+    }
+    return lines.join('\n')
+  }
+
   snapshot(): BrowserSnapshot {
     const tabs = this.tabOrder
       .map((id) => this.tabs.get(id))
       .filter((tab): tab is TabEntry => Boolean(tab))
       .map((tab) => this.tabState(tab))
+    const active = this.activeTab()
     return {
       tabs,
       activeTabId: this.activeTabId,
@@ -399,7 +481,8 @@ export class BrowserController {
       },
       rules: this.rules,
       blocked: this.blocked,
-      enterpriseAllowlist: resolveUrlAllowlist()
+      enterpriseAllowlist: resolveUrlAllowlist(),
+      diagnostics: active ? this.tabDiagnostics(active) : undefined
     }
   }
 

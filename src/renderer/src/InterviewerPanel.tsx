@@ -6,7 +6,6 @@ interface Props {
   mode: Mode
   active: boolean
   listening: boolean
-  level: number
   items: TranscriptEntry[]
   autoAnswer: boolean
   notice: string | null
@@ -25,7 +24,6 @@ export function InterviewerPanel({
   mode,
   active,
   listening,
-  level,
   items,
   autoAnswer,
   notice,
@@ -73,10 +71,6 @@ export function InterviewerPanel({
     <section className={popout ? 'interview interview-popout' : 'interview'}>
       <div className="interview-bar">
         {popout && <span className="interview-popout-title">Interviewer</span>}
-        <span className={`interview-mic ${listening ? 'live' : ''}`} />
-        <div className="interview-level">
-          <span style={{ width: `${Math.round(Math.min(1, level) * 100)}%` }} />
-        </div>
         <button
           className="ghost"
           onClick={onToggle}

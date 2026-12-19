@@ -20,6 +20,7 @@ const QODER_SYSTEM_PROMPT =
 const MODEL_CACHE_MS = 5 * 60 * 1000
 
 let modelCache: { at: number; models: ModelOption[] } | null = null
+let qoderCliCache: { at: number; override: string; path: string | null } | null = null
 
 export function resolveQoderCli(): string | null {
   const override = process.env.SMARTIDE_QODER_CLI?.trim()
@@ -47,6 +48,14 @@ export function resolveQoderCli(): string | null {
     // fall through
   }
   return null
+}
+
+export function qoderCliAvailable(): boolean {
+  const override = process.env.SMARTIDE_QODER_CLI?.trim() ?? ''
+  if (!qoderCliCache || qoderCliCache.override !== override || Date.now() - qoderCliCache.at > 30_000) {
+    qoderCliCache = { at: Date.now(), override, path: resolveQoderCli() }
+  }
+  return qoderCliCache.path !== null
 }
 
 function cleanEnv(): NodeJS.ProcessEnv {

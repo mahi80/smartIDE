@@ -91,7 +91,6 @@ export function InterviewerPopout(): ReactElement {
         mode={ui.mode}
         active={ui.mode === 'explain'}
         listening={ui.mode !== 'plan' && ui.listening}
-        level={ui.mode !== 'plan' ? ui.level : 0}
         items={ui.mode === 'explain' ? items : []}
         autoAnswer={ui.autoAnswer}
         notice={notice ?? (ui.mode === 'plan' ? null : ui.notice)}

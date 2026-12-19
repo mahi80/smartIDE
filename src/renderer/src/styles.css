@@ -207,6 +207,14 @@ button:disabled {
   border-bottom-color: var(--line);
 }
 
+.messages-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 72px;
+  display: flex;
+  flex-direction: column;
+}
+
 .messages {
   flex: 1;
   min-height: 0;
@@ -215,6 +223,31 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.messages-grip {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  z-index: 3;
+  width: 14px;
+  height: 14px;
+  cursor: nesw-resize;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+  opacity: 0.65;
+  background: linear-gradient(
+    45deg,
+    transparent 0 52%,
+    rgba(214, 219, 231, 0.6) 52% 66%,
+    transparent 66% 74%,
+    rgba(214, 219, 231, 0.6) 74% 88%,
+    transparent 88%
+  );
+}
+
+.messages-grip:hover {
+  opacity: 1;
 }
 
 .msg.user {
@@ -998,7 +1031,9 @@ body.resizing-y {
 }
 
 .interview {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 82px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   border-bottom: 1px solid var(--line);
@@ -1068,41 +1103,11 @@ body.resizing-y {
   padding: 7px 10px;
 }
 
-.interview-mic {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #4a5263;
-}
-
-.interview-mic.live {
-  background: #59d18c;
-  box-shadow: 0 0 0 3px rgba(89, 209, 140, 0.12);
-}
-
 .interview-inactive {
   padding: 12px 10px;
   font-size: 10.5px;
   line-height: 1.45;
   color: var(--muted);
-}
-
-.interview-level {
-  flex: 1;
-  min-width: 28px;
-  height: 4px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.07);
-  overflow: hidden;
-}
-
-.interview-level span {
-  display: block;
-  height: 100%;
-  border-radius: 4px;
-  background: linear-gradient(90deg, #4f6df5, #7ea0ff);
-  transition: width 0.09s linear;
 }
 
 .interview-bar button {
@@ -1123,11 +1128,16 @@ body.resizing-y {
 }
 
 .interview-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
   min-height: 0;
+  overflow: hidden;
   border-top: 1px solid rgba(255, 255, 255, 0.05);
 }
 
 .interview-tools {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1184,6 +1194,8 @@ body.resizing-y {
 }
 
 .interview-lines {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: 200px;
   overflow-y: auto;
   display: flex;
@@ -8378,6 +8390,7 @@ button.bw-event-url:hover {
 .maya-coach {
   --maya-color: #5f7cf7;
   --maya-glow: rgba(95, 124, 247, 0.35);
+  position: relative;
   flex: none;
   display: flex;
   align-items: flex-start;
@@ -8490,8 +8503,84 @@ button.bw-event-url:hover {
   color: var(--muted);
 }
 
+.maya-coach-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.maya-coach-entry + .maya-coach-entry {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.maya-coach-entry-label {
+  margin-bottom: 2px;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.maya-coach-entry-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .maya-coach-text.error {
   color: #ffb4ae;
+}
+
+.maya-coach-grip {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  width: 12px;
+  height: 12px;
+  cursor: nesw-resize;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+  opacity: 0.7;
+  background: linear-gradient(
+    45deg,
+    transparent 0 52%,
+    rgba(214, 219, 231, 0.6) 52% 66%,
+    transparent 66% 74%,
+    rgba(214, 219, 231, 0.6) 74% 88%,
+    transparent 88%
+  );
+}
+
+.maya-coach-grip:hover {
+  opacity: 1;
+}
+
+.maya-coach-panel {
+  padding-bottom: 14px;
+}
+
+.maya-panel-grip {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  touch-action: none;
+  opacity: 0.7;
+  background: linear-gradient(
+    135deg,
+    transparent 0 52%,
+    rgba(214, 219, 231, 0.6) 52% 66%,
+    transparent 66% 74%,
+    rgba(214, 219, 231, 0.6) 74% 88%,
+    transparent 88%
+  );
+}
+
+.maya-panel-grip:hover {
+  opacity: 1;
 }
 
 .maya-coach-panel .maya-coach-toggle {

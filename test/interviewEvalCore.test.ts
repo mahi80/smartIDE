@@ -399,6 +399,8 @@ test('answer prompt includes transcript, editor, run context and citation rules'
   assert.ok(prompt.includes('"Design §N"'))
   assert.ok(prompt.includes('Design §X REQ-ID'))
   assert.ok(prompt.includes('The interviewer\'s line: "How do you stop prompt injection?"'))
+  assert.ok(prompt.includes('Key terms: '))
+  assert.ok(prompt.includes('like telling a layman'))
 })
 
 test('formatEditorContext handles missing snapshot, selection and outline', () => {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
   ReactElement
 } from 'react'
@@ -46,6 +47,41 @@ const MODE_TITLE: Record<Mode, string> = {
   plan: 'Plan — end-to-end from functional and non-functional requirements',
   solve: 'S — highlight editor code, or answer a coding task with code and tests',
   explain: 'E — interviewer questions (auto-answered)'
+}
+
+const MESSAGES_SIZE_KEY = 'smartide.overlay.messages.v1'
+
+interface MessagesSize {
+  height: number
+  reserve: number
+}
+
+function readMessagesSize(): MessagesSize | null {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(MESSAGES_SIZE_KEY) ?? 'null')
+    if (!raw || typeof raw !== 'object') return null
+    const value = raw as Record<string, unknown>
+    const height = Number(value.height)
+    const reserve = Number(value.reserve)
+    if (!Number.isFinite(height) || !Number.isFinite(reserve)) return null
+    if (height < 120 || height > 2000 || reserve < 80 || reserve > 2000) return null
+    return { height: Math.round(height), reserve: Math.round(reserve) }
+  } catch {
+    return null
+  }
+}
+
+interface MessagesDrag {
+  startX: number
+  startY: number
+  startW: number
+  startH: number
+  startMsgH: number
+  reserve: number
+  dy: number
+  wantW: number
+  wantH: number
+  frame: number | null
 }
 
 const FILLER_LINE =
@@ -107,7 +143,11 @@ export default function App(): ReactElement {
   const [codeOpen, setCodeOpen] = useState(false)
   const [maxed, setMaxed] = useState(false)
   const [mirrorHeight, setMirrorHeight] = useState<number | null>(null)
+  const [messagesSize, setMessagesSize] = useState<MessagesSize | null>(readMessagesSize)
   const mirrorDragRef = useRef<{ startY: number; startH: number } | null>(null)
+  const messagesWrapRef = useRef<HTMLDivElement>(null)
+  const messagesDragRef = useRef<MessagesDrag | null>(null)
+  const messagesSeqRef = useRef(0)
   const mirrorHtml = useMemo(
     () => highlightToHtml(editor?.selection?.text ?? editor?.windowText ?? ''),
     [editor?.selection?.text, editor?.windowText]
@@ -256,6 +296,15 @@ export default function App(): ReactElement {
     const list = listRef.current
     if (list) list.scrollTop = list.scrollHeight
   }, [items])
+
+  useEffect(() => {
+    try {
+      if (messagesSize == null) window.localStorage.removeItem(MESSAGES_SIZE_KEY)
+      else window.localStorage.setItem(MESSAGES_SIZE_KEY, JSON.stringify(messagesSize))
+    } catch {
+      /* storage unavailable */
+    }
+  }, [messagesSize])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -624,6 +673,93 @@ export default function App(): ReactElement {
     mirrorDragRef.current = null
   }
 
+  const runMessagesResize = (drag: MessagesDrag): void => {
+    drag.frame = null
+    const seq = ++messagesSeqRef.current
+    void window.smartide
+      .resizeOverlay({ width: drag.wantW, height: drag.wantH })
+      .then((bounds) => {
+        if (!bounds || seq !== messagesSeqRef.current || drag.dy === 0) return
+        const maxHeight = Math.max(120, bounds.height - drag.reserve)
+        setMessagesSize({
+          height: Math.round(Math.max(120, Math.min(drag.startMsgH + drag.dy, maxHeight))),
+          reserve: drag.reserve
+        })
+      })
+      .catch(() => undefined)
+  }
+
+  const startMessagesResize = (event: ReactPointerEvent<HTMLSpanElement>): void => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const wrap = messagesWrapRef.current
+    if (!wrap) return
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const startW = window.innerWidth
+    const startH = window.innerHeight
+    const startMsgH = Math.round(wrap.getBoundingClientRect().height)
+    messagesDragRef.current = {
+      startX: window.screenX + event.clientX,
+      startY: window.screenY + event.clientY,
+      startW,
+      startH,
+      startMsgH,
+      reserve: Math.max(80, startH - startMsgH),
+      dy: 0,
+      wantW: startW,
+      wantH: startH,
+      frame: null
+    }
+  }
+
+  const moveMessagesResize = (event: ReactPointerEvent<HTMLSpanElement>): void => {
+    const drag = messagesDragRef.current
+    if (!drag) return
+    const dx = window.screenX + event.clientX - drag.startX
+    const dy = window.screenY + event.clientY - drag.startY
+    drag.dy = dy
+    const wantW = Math.round(Math.max(380, Math.min(1800, drag.startW - dx)))
+    const wantH = Math.round(Math.max(320, Math.min(1400, drag.startH + dy)))
+    if (dy !== 0) {
+      setMessagesSize({
+        height: Math.round(Math.max(120, drag.startMsgH + dy)),
+        reserve: drag.reserve
+      })
+    }
+    if (wantW === drag.wantW && wantH === drag.wantH) return
+    drag.wantW = wantW
+    drag.wantH = wantH
+    if (drag.frame != null) return
+    drag.frame = window.requestAnimationFrame(() => {
+      const live = messagesDragRef.current
+      if (live) runMessagesResize(live)
+    })
+  }
+
+  const endMessagesResize = (event: ReactPointerEvent<HTMLSpanElement>): void => {
+    const drag = messagesDragRef.current
+    if (!drag) return
+    if (drag.frame != null) {
+      window.cancelAnimationFrame(drag.frame)
+      drag.frame = null
+      runMessagesResize(drag)
+    }
+    messagesDragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }
+
+  const resetMessagesResize = (event: ReactMouseEvent<HTMLSpanElement>): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    messagesSeqRef.current += 1
+    messagesDragRef.current = null
+    setMessagesSize(null)
+    void window.smartide.resizeOverlay({ reset: true }).catch(() => undefined)
+  }
+
   return (
     <div className={`app ${maxed ? 'maxed' : ''}`}>
       <header className="titlebar">
@@ -699,7 +835,6 @@ export default function App(): ReactElement {
           mode={mode}
           active={mode === 'explain'}
           listening={mode !== 'plan' && listening}
-          level={mode !== 'plan' ? level : 0}
           items={mode === 'explain' ? callItems : []}
           autoAnswer={autoAnswer}
           notice={mode === 'plan' ? null : listenNotice}
@@ -723,7 +858,20 @@ export default function App(): ReactElement {
           />
         )}
 
-        <div className="messages" ref={listRef}>
+        <div
+          className="messages-wrap"
+          ref={messagesWrapRef}
+          style={
+            messagesSize != null
+              ? {
+                  flex: 'none',
+                  height: messagesSize.height,
+                  maxHeight: `calc(100vh - ${messagesSize.reserve}px)`
+                }
+              : undefined
+          }
+        >
+          <div className="messages" ref={listRef}>
           {items.map((item) => (
               <div key={item.id} className={`msg ${item.role} ${item.error ? 'error' : ''}`}>
                 {item.role === 'user' ? (
@@ -749,6 +897,18 @@ export default function App(): ReactElement {
                 )}
               </div>
             ))}
+          </div>
+          <span
+            className="messages-grip"
+            role="separator"
+            aria-label="Resize answers pane"
+            title="Drag left or down to enlarge the answers pane. Double-click to reset."
+            onPointerDown={startMessagesResize}
+            onPointerMove={moveMessagesResize}
+            onPointerUp={endMessagesResize}
+            onPointerCancel={endMessagesResize}
+            onDoubleClick={resetMessagesResize}
+          />
         </div>
 
         {editor && codeOpen && (

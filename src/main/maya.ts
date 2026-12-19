@@ -21,7 +21,7 @@ import { designSourceTexts } from './designSources'
 import { logError } from './log'
 import { readDesignDoc } from './prep'
 
-const MAX_CONTEXT_CHARS = 3000
+const MAX_CONTEXT_CHARS = 4500
 const DESIGN_BRIEF_CHARS = 6000
 
 let active: ModelStreamState | null = null
@@ -65,7 +65,7 @@ export async function askMaya(
   const state: ModelStreamState = { canceled: false, stop: () => undefined }
   active = state
   try {
-    const doc = await readDesignDoc(request?.root)
+    const doc = await readDesignDoc(request?.root ?? undefined)
     const brief = doc.text.trim() ? buildDesignBrief(doc.text, DESIGN_BRIEF_CHARS) : ''
     const context = String(request?.context ?? '').slice(0, MAX_CONTEXT_CHARS)
     const raw = await streamModelText(
@@ -100,9 +100,9 @@ export async function checkMayaGaps(
   const planPrompt = String(request?.planPrompt ?? '')
     .replace(/\r\n/g, '\n')
     .trim()
-  const doc = await readDesignDoc(request?.root)
+  const doc = await readDesignDoc(request?.root ?? undefined)
   const designDoc = doc.text.trim()
-  const sources = await designSourceTexts(request?.root)
+  const sources = await designSourceTexts(request?.root ?? undefined)
   if (!planPrompt && !designDoc && !sources.length) {
     return {
       ok: false,
@@ -156,7 +156,7 @@ export async function guideMayaConversation(
   const state: ModelStreamState = { canceled: false, stop: () => undefined }
   guideActive = state
   try {
-    const doc = await readDesignDoc(request?.root).catch(() => ({ path: '', text: '' }))
+    const doc = await readDesignDoc(request?.root ?? undefined).catch(() => ({ path: '', text: '' }))
     const brief = doc.text.trim() ? buildDesignBrief(doc.text, DESIGN_BRIEF_CHARS) : ''
     const context = String(request?.context ?? '').slice(0, MAX_CONTEXT_CHARS)
     const raw = await streamModelText(
