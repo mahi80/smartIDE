@@ -2,8 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import type {
   MayaAnswerEntry,
-  MayaAnswersState,
-  MayaMood
+  MayaAnswersState
 } from '../../shared/types'
 import { MayaGirl } from './MayaAvatar'
 
@@ -19,11 +18,28 @@ const DEFAULT_STATE: MayaAnswersState = {
   questionCount: 0
 }
 
-const MOOD_LABEL: Record<MayaMood, string> = {
-  idle: 'Maya',
-  working: 'Maya is working',
-  happy: 'Maya is ready',
-  alert: 'Maya needs attention'
+function ExpandIcon(): ReactElement {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M9 2h5v5M7 14H2V9M14 2 9 7M2 14l5-5" />
+    </svg>
+  )
+}
+
+function RestoreIcon(): ReactElement {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M14 7H9V2M2 9h5v5M9 7l5-5M7 9l-5 5" />
+    </svg>
+  )
+}
+
+function CloseIcon(): ReactElement {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M3 3l10 10M13 3 3 13" />
+    </svg>
+  )
 }
 
 function renderEntry(entry: MayaAnswerEntry): ReactElement {
@@ -131,27 +147,24 @@ export function MayaAnswersPopout(): ReactElement {
         <span className={`maya-head-avatar mood-${view.mood}`}>
           <MayaGirl mood={view.mood} size={30} />
         </span>
-        <div className="maya-heading">
-          <strong>{MOOD_LABEL[view.mood]}</strong>
-          <span className="maya-headline">{view.headline}</span>
-        </div>
+        <span className="maya-head-spacer" />
         <button
           type="button"
-          className="ghost maya-answers-btn"
+          className="ghost maya-answers-btn maya-icon-btn"
           onClick={toggleExpand}
           aria-label={expanded ? 'Restore Maya answers window' : 'Expand Maya answers window'}
           title={expanded ? 'Restore the compact window' : 'Expand the window for long answers'}
         >
-          {expanded ? 'Restore' : 'Expand'}
+          {expanded ? <RestoreIcon /> : <ExpandIcon />}
         </button>
         <button
           type="button"
-          className="ghost maya-answers-btn"
+          className="ghost maya-answers-btn maya-icon-btn"
           onClick={() => window.close()}
           aria-label="Close Maya answers"
           title="Close this window"
         >
-          Close
+          <CloseIcon />
         </button>
       </header>
 

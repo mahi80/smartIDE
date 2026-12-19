@@ -586,13 +586,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
       : mood === 'alert'
         ? 'Needs attention'
         : 'Listening to the interview'
-  const statusText = busy
-    ? thinking
-      ? 'Heard a new line — thinking about what they asked…'
-      : 'Writing guidance for the latest line…'
-    : mood === 'alert'
-      ? 'My last answer failed. Open Answers to retry or check the API key.'
-      : 'Answers open in their own window. I keep listening to the interviewer in E.'
 
   const suggestFromLatest = (): void => {
     if (busy) return
@@ -672,8 +665,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
         </button>
         <div className="maya-coach-main">
           <div className="maya-coach-line">
-            <strong>Maya</strong>
-            <span className="maya-coach-status">{headline}</span>
             <span className="maya-coach-actions">
               {busy && (
                 <button
@@ -720,9 +711,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
                 Answers
               </button>
             </span>
-          </div>
-          <div className="maya-coach-text" aria-live="polite" data-kind="hint">
-            {statusText}
           </div>
         </div>
       </section>
