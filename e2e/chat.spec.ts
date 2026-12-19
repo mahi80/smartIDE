@@ -34,7 +34,15 @@ test.describe('repository chat', () => {
     expect(request.model).toBe('claude-test-large')
     expect(request.stream).toBe(true)
     expect(JSON.stringify(request.messages[0])).toContain('Where is the entry point?')
-    expect(request.messages[0].content).toContain(root)
+    const firstContent = request.messages[0].content
+    const firstText =
+      typeof firstContent === 'string'
+        ? firstContent
+        : (firstContent as Array<{ type: string; text?: string }>)
+            .filter((block) => block.type === 'text')
+            .map((block) => block.text ?? '')
+            .join('\n')
+    expect(firstText).toContain(root)
     const toolNames = request.tools.map((tool: any) => tool.name)
     expect(toolNames).toEqual(expect.arrayContaining(['list_files', 'read_file', 'write_file', 'run_command']))
   })

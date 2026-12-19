@@ -458,8 +458,8 @@ test.describe('dynamic subagents', () => {
     expect(childTools).not.toContain('delegate_subagent')
     expect(childTools).not.toContain('create_plan')
     expect(childTools).toContain('read_file')
-    expect(child.messages[0].content).toContain(brief)
-    expect(child.messages[0].content).toContain(root)
+    expect(userText(child)).toContain(brief)
+    expect(userText(child)).toContain(root)
     expect(JSON.stringify(child.messages)).not.toContain('Have a reviewer check calc.py')
 
     const final = requests[2].body

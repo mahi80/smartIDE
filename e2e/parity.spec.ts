@@ -52,6 +52,16 @@ function composer(smart: SmartIde) {
   return smart.ide.locator('.chat-compose textarea')
 }
 
+function openAiUserText(message: any): string {
+  const content = message?.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((part: any) => (typeof part === 'string' ? part : (part?.text ?? '')))
+    .filter(Boolean)
+    .join('\n')
+}
+
 async function ask(smart: SmartIde, text: string): Promise<void> {
   await composer(smart).fill(text)
   await composer(smart).press('Enter')
@@ -120,7 +130,7 @@ function harnessFileFor(text: string): { rel: string; content: string } | null {
 function openAiHarnessTurn(body: any): FakeOpenAiTurn | undefined {
   const messages = Array.isArray(body?.messages) ? body.messages : []
   const user = messages.find((message: any) => message.role === 'user')
-  const text = typeof user?.content === 'string' ? user.content : ''
+  const text = openAiUserText(user)
   const root = parseProjectRoot(text)
   if (!root) return undefined
   const last = messages.at(-1)
@@ -198,7 +208,7 @@ test.describe('provider parity — OpenAI', () => {
         if (phase === 'harness') return openAiHarnessTurn(body)
         const messages = body.messages ?? []
         const user = messages.find((message: any) => message.role === 'user')
-        const text = typeof user?.content === 'string' ? user.content : ''
+        const text = openAiUserText(user)
         if (!text.includes('Create hello.txt')) return undefined
         if (messages.at(-1)?.role === 'tool') return { content: 'OpenAI chat done.' }
         return {
@@ -461,7 +471,7 @@ test.describe('provider parity — GitHub Copilot', () => {
         if (phase === 'harness') return openAiHarnessTurn(body)
         const messages = body.messages ?? []
         const user = messages.find((message: any) => message.role === 'user')
-        const text = typeof user?.content === 'string' ? user.content : ''
+        const text = openAiUserText(user)
         if (!text.includes('Create hello.txt')) return undefined
         if (messages.at(-1)?.role === 'tool') return { content: 'Copilot chat done.' }
         return {
@@ -665,7 +675,7 @@ test.describe('provider parity — Google Vertex AI', () => {
         if (phase === 'harness') return openAiHarnessTurn(body)
         const messages = body.messages ?? []
         const user = messages.find((message: any) => message.role === 'user')
-        const text = typeof user?.content === 'string' ? user.content : ''
+        const text = openAiUserText(user)
         if (!text.includes('Create hello.txt')) return undefined
         if (messages.at(-1)?.role === 'tool') return { content: 'Vertex chat done.' }
         return {
