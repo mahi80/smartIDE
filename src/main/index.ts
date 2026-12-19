@@ -7,9 +7,11 @@ import {
   globalShortcut,
   ipcMain,
   Menu,
+  nativeImage,
   screen,
   session,
   shell,
+  Tray,
   type WebContents
 } from 'electron'
 import Anthropic from '@anthropic-ai/sdk'
@@ -223,6 +225,8 @@ import {
   loadTranscript,
   markTranscriptAnswered
 } from './transcript'
+import { createScreenRecorder, type ScreenRecorder } from './screenMemory'
+import { TRAY_ICON_DATA_URL } from './trayIcon'
 import { getWslStatus, wslExecArgs, WSL_EXE } from './wsl'
 
 let mainWindow: BrowserWindow | null = null
@@ -230,6 +234,9 @@ let browserController: BrowserController | null = null
 let checkpointManager: CheckpointManager | null = null
 let projectMemoryDir = ''
 let overlayWindow: BrowserWindow | null = null
+let tray: Tray | null = null
+let isQuitting = false
+let screenRecorder: ScreenRecorder | null = null
 let runsWindow: BrowserWindow | null = null
 let interviewerWindow: BrowserWindow | null = null
 let interviewerUiState: InterviewerUiState | null = null
@@ -299,6 +306,9 @@ if (!gotLock) {
     projectMemoryDir = join(app.getPath('userData'), 'project-memory')
     createOverlayWindow()
     startGuidePointerTracking()
+    screenRecorder = createScreenRecorder()
+    screenRecorder.start()
+    createTray()
     phone = new PhoneBridge({
       certDir: join(app.getPath('userData'), 'phone'),
       version: app.getVersion()
@@ -324,7 +334,8 @@ if (!gotLock) {
         const plans = planManager ? await planManager.list() : []
         const runs = runManager ? runManager.list() : []
         return formatAcceptanceSummary(buildAcceptanceMatrix(doc.text, plans, runs), 2_200)
-      }
+      },
+      screenRecorder
     )
     chat = new IdeChatAgent(
       sendIde,
@@ -450,7 +461,15 @@ if (!gotLock) {
   })
 
   app.on('window-all-closed', () => app.quit())
+  app.on('before-quit', () => {
+    isQuitting = true
+  })
+  app.on('activate', () => showIde())
   app.on('will-quit', () => {
+    screenRecorder?.stop()
+    screenRecorder = null
+    tray?.destroy()
+    tray = null
     globalShortcut.unregisterAll()
     pythonKernel.dispose()
     disposeTerminals()
@@ -676,15 +695,42 @@ function createMainWindow(): void {
   if (resolvePrivacyShield()) mainWindow.setContentProtection(true)
 
   mainWindow.once('ready-to-show', () => mainWindow?.show())
+  mainWindow.on('close', (event) => {
+    if (isQuitting) return
+    event.preventDefault()
+    mainWindow?.hide()
+  })
   mainWindow.on('closed', () => {
     browserController?.dispose()
     browserController = null
     mainWindow = null
-    app.quit()
   })
 
   lockNavigation(mainWindow, 'IDE')
   loadRenderer(mainWindow, 'ide')
+}
+
+// The IDE window closes to the tray so the avatar overlay and screen memory keep running.
+function createTray(): void {
+  if (tray) return
+  try {
+    const icon = nativeImage.createFromDataURL(TRAY_ICON_DATA_URL)
+    tray = new Tray(icon)
+    tray.setToolTip('SmartIDE')
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: 'Open SmartIDE', click: () => showIde() },
+        { label: 'Show / hide avatar', click: () => toggleOverlay() },
+        { type: 'separator' },
+        { label: 'Quit SmartIDE', click: () => app.quit() }
+      ])
+    )
+    if (process.platform !== 'darwin') tray.on('click', () => showIde())
+    tray.on('double-click', () => showIde())
+  } catch (error) {
+    tray = null
+    logLine('tray', `could not create tray icon: ${errorText(error)}`)
+  }
 }
 
 let guidePointerTimer: ReturnType<typeof setInterval> | null = null

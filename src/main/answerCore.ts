@@ -26,6 +26,7 @@ export interface AnswerPromptParts {
   mode: Mode
   question: string
   transcript?: string
+  screenBlock?: string
   editorBlock?: string
   runBlock?: string
 }
@@ -34,7 +35,51 @@ export function buildAnswerPrompt(parts: AnswerPromptParts): string {
   const contextBlock = parts.transcript
     ? `Interviewer transcript so far, oldest first:\n${parts.transcript}\n\n`
     : ''
-  return `[MODE: ${parts.mode}] ${contextBlock}${parts.editorBlock ?? ''}${parts.runBlock ?? ''}${buildAnswerInstruction(parts.mode, parts.question)}`
+  return `[MODE: ${parts.mode}] ${contextBlock}${parts.screenBlock ?? ''}${parts.editorBlock ?? ''}${parts.runBlock ?? ''}${buildAnswerInstruction(parts.mode, parts.question)}`
+}
+
+export interface ScreenSnapshot {
+  at: number
+  data: string
+}
+
+export function formatScreenMemoryNote(earlierCount: number): string {
+  if (earlierCount <= 0) return ''
+  return `Screen memory: ${earlierCount} earlier screen snapshot(s) from this session are attached before the current screen, oldest first; the last image is the current screen. They show what changed on my screen (browser, editor, call, browser AI assistant); use them when the question refers to a change or to something no longer visible.\n\n`
+}
+
+export type ScreenContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } }
+
+export function buildScreenContent(
+  prompt: string,
+  current: ScreenSnapshot | null,
+  earlier: ReadonlyArray<ScreenSnapshot> = []
+): ScreenContentBlock[] {
+  if (!current) return [{ type: 'text', text: prompt }]
+  const blocks: ScreenContentBlock[] = []
+  if (earlier.length) {
+    blocks.push({
+      type: 'text',
+      text: 'Earlier screen snapshots from this session, oldest first (before the current screen):'
+    })
+    earlier.forEach((frame, index) => {
+      const seconds = Math.max(0, Math.round((current.at - frame.at) / 1000))
+      blocks.push({
+        type: 'text',
+        text: `Earlier screen ${index + 1} of ${earlier.length}, ${seconds}s before the current screen:`
+      })
+      blocks.push({
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/jpeg', data: frame.data }
+      })
+    })
+    blocks.push({ type: 'text', text: 'Current screen:' })
+  }
+  blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: current.data } })
+  blocks.push({ type: 'text', text: prompt })
+  return blocks
 }
 
 const EDITOR_CAP = 11000

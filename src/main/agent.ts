@@ -9,10 +9,14 @@ import { parseHighlightTag } from '../shared/highlightTag'
 import {
   SYSTEM_PROMPT,
   buildAnswerPrompt,
+  buildScreenContent,
   formatEditorContext,
-  formatRunContext
+  formatRunContext,
+  formatScreenMemoryNote
 } from './answerCore'
 import { captureActiveDisplay } from './capture'
+import type { ScreenRecorder } from './screenMemory'
+import { SCREEN_HISTORY_FRAMES, type ScreenFrame } from './screenMemoryCore'
 import { startClaudeCliRun, type ClaudeCliRun } from './claudeCli'
 import type { EvalAnswerTiming } from './interviewEvalCore'
 import { logError } from './log'
@@ -98,7 +102,8 @@ export class AgentRunner {
       null,
     private readonly sendIde: (channel: string, ...args: unknown[]) => void = () => undefined,
     private readonly getBuildSummary: () => Promise<string> | string = () => '',
-    private readonly getAcceptanceSummary: () => Promise<string> | string = () => ''
+    private readonly getAcceptanceSummary: () => Promise<string> | string = () => '',
+    private readonly screenRecorder: ScreenRecorder | null = null
   ) {}
 
   private async answerContext(includePrep: boolean): Promise<string> {
@@ -212,24 +217,27 @@ export class AgentRunner {
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
 
       this.send(IPC.captureState, 'capturing')
-      let data: string | null = null
+      let current: ScreenFrame | null = null
       try {
-        data = (await captureActiveDisplay()).data
+        const shot = await captureActiveDisplay()
+        current = this.screenRecorder?.record(shot) ?? { ...shot, at: Date.now() }
       } catch {
-        data = null
+        current = null
       } finally {
         this.send(IPC.captureState, 'idle')
       }
 
       this.send(IPC.agentStarted, { kind: 'call', mode, text: trimmed })
       const transcript = await getTranscriptContext(6000, trimmed)
-      const prompt = buildAnswerPrompt({
+      const baseParts = {
         mode,
         question: trimmed,
         transcript,
         editorBlock: formatEditorContext(this.getEditor()),
         runBlock: formatRunContext(trimmed, this.getLastRun())
-      })
+      }
+      const prompt = buildAnswerPrompt(baseParts)
+      const data = current?.data ?? null
       if (provider === 'qoder') {
         await this.qoderTurn(prompt, data)
         return
@@ -238,19 +246,29 @@ export class AgentRunner {
         await this.claudeTurn(prompt, data)
         return
       }
-
-      const content: MessageParam['content'] = data
-        ? [
-            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
-            { type: 'text', text: prompt }
-          ]
-        : [{ type: 'text', text: prompt }]
-      if (isCompatProvider(provider)) {
-        await this.compatTurn(provider, content)
+      if (provider === 'bedrock') {
+        const content: MessageParam['content'] = data
+          ? [
+              { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
+              { type: 'text', text: prompt }
+            ]
+          : [{ type: 'text', text: prompt }]
+        await this.bedrockTurn(content)
         return
       }
-      if (provider === 'bedrock') {
-        await this.bedrockTurn(content)
+      const earlier = current
+        ? (this.screenRecorder?.memory.historyBefore(current, SCREEN_HISTORY_FRAMES) ?? [])
+        : []
+      const screenPrompt = earlier.length
+        ? buildAnswerPrompt({ ...baseParts, screenBlock: formatScreenMemoryNote(earlier.length) })
+        : prompt
+      const content: MessageParam['content'] = buildScreenContent(
+        screenPrompt,
+        current ? { at: current.at, data: current.data } : null,
+        earlier
+      )
+      if (isCompatProvider(provider)) {
+        await this.compatTurn(provider, content)
         return
       }
       await this.streamTurn(apiKey, content)

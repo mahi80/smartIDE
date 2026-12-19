@@ -28,6 +28,61 @@ test.describe('assistant overlay', () => {
     await expect.poll(() => overlayVisible(smart)).toBe(true)
   })
 
+  test('interview answers carry recent screens from the continuous screen memory', async ({ smart, fake }) => {
+    fake.reply('Answered with screen history.')
+    // Let the background recorder store the loaded IDE screen, then change the screen.
+    await smart.overlay.waitForTimeout(4_000)
+    await smart.app.evaluate(({ BrowserWindow }) => {
+      const ide = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().includes('#ide'))
+      ide?.hide()
+    })
+    await smart.overlay.waitForTimeout(4_000)
+    await smart.overlay.evaluate(() => (window as any).smartide.answerCall('What changed on my screen?', 'explain'))
+    await expect(smart.overlay.locator('.msg.assistant').last()).toContainText('Answered with screen history.', {
+      timeout: 15_000
+    })
+    const body = fake.messageRequests.at(-1)!.body as any
+    const message = body.messages[body.messages.length - 1]
+    const blocks = message.content as Array<any>
+    const text = blocks
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+    expect(text).toMatch(/Screen memory: \d+ earlier screen snapshot\(s\)/)
+    expect(blocks.filter((block) => block.type === 'image').length).toBeGreaterThanOrEqual(2)
+  })
+
+  test('closing the IDE window keeps the avatar overlay and chat running in the tray', async ({ smart, fake }) => {
+    fake.reply('Overlay still runs without the IDE.')
+    await smart.app.evaluate(({ BrowserWindow }) => {
+      const ide = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().includes('#ide'))
+      ide?.close()
+    })
+    await expect
+      .poll(() =>
+        smart.app.evaluate(({ BrowserWindow }) => {
+          const ide = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().includes('#ide'))
+          return Boolean(ide && !ide.isDestroyed() && !ide.isVisible())
+        })
+      )
+      .toBe(true)
+    await expect.poll(() => overlayVisible(smart)).toBe(true)
+
+    await smart.overlay.locator('.composer textarea').fill('Are you still there?')
+    await smart.overlay.getByRole('button', { name: 'Send' }).click()
+    await expect(smart.overlay.locator('.msg.assistant').last()).toContainText('Overlay still runs without the IDE.')
+
+    await smart.overlay.evaluate(() => (window as any).smartide.showIde())
+    await expect
+      .poll(() =>
+        smart.app.evaluate(({ BrowserWindow }) => {
+          const ide = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().includes('#ide'))
+          return Boolean(ide && !ide.isDestroyed() && ide.isVisible())
+        })
+      )
+      .toBe(true)
+  })
+
   test('answers a typed question with a streamed reply', async ({ smart, fake }) => {
     fake.reply('Use a **dict** for O(1) lookups.')
     const input = smart.overlay.locator('.composer textarea')

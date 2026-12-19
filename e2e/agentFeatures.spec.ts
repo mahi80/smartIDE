@@ -595,3 +595,41 @@ test.describe('browser tools', () => {
     }
   })
 })
+
+test('pair-programming protocol is part of the normal chat system prompt', async ({ smart, fake }) => {
+  await openProject(smart, makeProject({ 'main.py': 'print("hi")\n' }))
+  const { ide } = smart
+
+  fake.reply('Ready. Run /baseline first.')
+  await ask(smart, '/baseline')
+  await expect(ide.locator('.chat-entry.assistant').last()).toContainText('Ready. Run /baseline first.')
+  await expect(ide.locator('.chat-working')).toHaveCount(0)
+  const body = fake.messageRequests.at(-1)!.body
+  expect(body.system).toContain('Standing working agreement: pair-programming protocol')
+  expect(body.system).toContain('ROLE: Senior backend pair-programmer in a live coding interview.')
+  expect(body.system).toContain('### /baseline')
+  expect(body.system).toContain('### /build <step N>')
+  expect(body.system).toContain('QUALITY GATE')
+  const user = userText(body)
+  expect(user).toContain('pair-programming protocol in the system prompt is in force')
+  expect(user).not.toContain('Mode for this request: E (explain)')
+
+  // Side questions keep their own short prompt.
+  fake.reply('Side answer.')
+  await ask(smart, '/btw what does main.py print?')
+  await expect(ide.locator('.chat-entry.assistant').last()).toContainText('Side answer.')
+  await expect(ide.locator('.chat-working')).toHaveCount(0)
+  const btwBody = fake.messageRequests.at(-1)!.body
+  expect(btwBody.system).toContain('This is a quick side question (/btw).')
+  expect(btwBody.system).not.toContain('Senior backend pair-programmer in a live coding interview.')
+
+  // Autonomous goal mode keeps its own prompt without the protocol.
+  await ide.getByRole('tablist', { name: 'Side questions' }).getByRole('tab', { name: 'Main chat' }).click()
+  fake.reply('Goal finished.')
+  await ask(smart, '/goal Finish the release checklist')
+  await expect(ide.locator('.chat-entry.assistant').last()).toContainText('Goal finished.')
+  await expect(ide.locator('.chat-working')).toHaveCount(0)
+  const goalBody = fake.messageRequests.at(-1)!.body
+  expect(goalBody.system).toContain('Goal mode (/goal) is active.')
+  expect(goalBody.system).not.toContain('Senior backend pair-programmer in a live coding interview.')
+})
