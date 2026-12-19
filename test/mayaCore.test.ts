@@ -312,6 +312,34 @@ test('buildMayaChatPrompt embeds context, brief and question', () => {
   assert.match(prompt, /User question:\nWhat is running\?/)
 })
 
+test('buildMayaChatPrompt adds interviewer transcript and screen memory note', () => {
+  const prompt = buildMayaChatPrompt({
+    question: 'Summarize where we are.',
+    context: '- Assistant: idle.',
+    designBrief: '',
+    transcript: '- QUESTION: Explain the CAP theorem.\n- STATEMENT: Use Postgres.',
+    screenMemoryNote: 'Screen memory: 2 earlier screen snapshot(s) attached.'
+  })
+  assert.match(prompt, /Interviewer transcript so far, oldest first:\n- QUESTION: Explain the CAP theorem\./)
+  assert.match(prompt, /Screen memory: 2 earlier screen snapshot\(s\) attached\./)
+  const plain = buildMayaChatPrompt({ question: 'Hi', context: '', designBrief: '' })
+  assert.doesNotMatch(plain, /Interviewer transcript/)
+  assert.match(MAYA_CHAT_SYSTEM, /interviewer transcript/i)
+  assert.match(MAYA_CHAT_SYSTEM, /screenshots/i)
+})
+
+test('buildMayaCoachPrompt adds the screen memory note when earlier snapshots exist', () => {
+  const prompt = buildMayaCoachPrompt({
+    trigger: '- QUESTION: Why use a queue?',
+    conversation: '',
+    designBrief: '',
+    screenMemoryNote: 'Screen memory: 1 earlier screen snapshot(s) attached.'
+  })
+  assert.match(prompt, /Screen memory: 1 earlier screen snapshot\(s\) attached\./)
+  assert.match(MAYA_COACH_SYSTEM, /screenshots/i)
+  assert.match(MAYA_COACH_SYSTEM, /memory/i)
+})
+
 test('Maya chat answers are instructed and normalized to bullet points', () => {
   assert.match(MAYA_CHAT_SYSTEM, /Always answer as a bullet list/i)
   assert.match(MAYA_CHAT_SYSTEM, /start directly with the first bullet/i)

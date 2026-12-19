@@ -1,4 +1,46 @@
+import type { Provider } from '../shared/types'
+
 export const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS = 6_000
+// CLI providers spend several seconds starting their agent process before the first token.
+export const CLI_FIRST_RESPONSE_TIMEOUT_MS = 30_000
+
+export type AnswerProviderSlot =
+  | 'configured'
+  | 'anthropic'
+  | 'claude-cli'
+  | 'qoder'
+  | 'openrouter'
+
+export interface AnswerProviderAvailability {
+  provider: Provider
+  hasAnthropicKey: boolean
+  hasClaudeCli: boolean
+  hasQoderCli: boolean
+  hasOpenRouterKey: boolean
+}
+
+/**
+ * Claude answers first and Qoder backs it up. A provider the user explicitly
+ * picked outside those two (OpenCode, Gemini, Bedrock and so on) still runs first.
+ */
+export function answerProviderOrder(input: AnswerProviderAvailability): AnswerProviderSlot[] {
+  const slots: AnswerProviderSlot[] = []
+  const add = (slot: AnswerProviderSlot): void => {
+    if (!slots.includes(slot)) slots.push(slot)
+  }
+  const claudeSelected = input.provider === 'anthropic' || input.provider === 'claude-cli'
+  if (!claudeSelected && input.provider !== 'qoder') add('configured')
+  if (input.provider === 'claude-cli') {
+    if (input.hasClaudeCli) add('claude-cli')
+    if (input.hasAnthropicKey) add('anthropic')
+  } else {
+    if (input.hasAnthropicKey) add('anthropic')
+    if (input.hasClaudeCli) add('claude-cli')
+  }
+  if (input.hasQoderCli) add('qoder')
+  if (input.hasOpenRouterKey) add('openrouter')
+  return slots
+}
 
 export function firstResponseTimeoutMs(): number {
   const raw = process.env.SMARTIDE_FALLBACK_TIMEOUT_MS?.trim()

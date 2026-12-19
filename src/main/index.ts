@@ -37,6 +37,8 @@ import type {
   InterviewerCommand,
   InterviewerUiState,
   McpServerConfig,
+  MayaAnswersCommand,
+  MayaAnswersState,
   MayaAskRequest,
   MayaGapRequest,
   MayaGuideRequest,
@@ -169,6 +171,7 @@ import {
   resolveProvider,
   resolveQoderModel,
   resolveRuntime,
+  resolveSessionMemoryEnabled,
   resolveTeamLeadReview,
   resolveUrlAllowlist,
   resolveVertexModel,
@@ -191,9 +194,12 @@ import {
   savePrivacyShield,
   saveProvider,
   saveRuntime,
+  saveSessionMemoryEnabled,
   saveTeamLeadReview,
   saveUrlAllowlist
 } from './settings'
+import { createSessionMemoryStore, type SessionMemoryStore } from './sessionMemory'
+import { SESSION_MEMORY_TRANSCRIPT_CHARS } from './sessionMemoryCore'
 import type { SubagentInput } from '../shared/workflowCore'
 import type { AutomationSaveInput, RemoteHostSaveInput, WorkflowSaveInput } from '../shared/types'
 import { AutomationManager } from './automations'
@@ -226,6 +232,8 @@ import {
   markTranscriptAnswered
 } from './transcript'
 import { createScreenRecorder, type ScreenRecorder } from './screenMemory'
+import { SCREEN_HISTORY_FRAMES, type ScreenFrame } from './screenMemoryCore'
+import { captureActiveDisplay } from './capture'
 import { TRAY_ICON_DATA_URL } from './trayIcon'
 import { getWslStatus, wslExecArgs, WSL_EXE } from './wsl'
 
@@ -237,9 +245,16 @@ let overlayWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let isQuitting = false
 let screenRecorder: ScreenRecorder | null = null
+let sessionMemoryEnabled = true
+let sessionStore: SessionMemoryStore | null = null
 let runsWindow: BrowserWindow | null = null
 let interviewerWindow: BrowserWindow | null = null
 let interviewerUiState: InterviewerUiState | null = null
+let mayaAnswersWindow: BrowserWindow | null = null
+let mayaAnswersState: MayaAnswersState | null = null
+let mayaAnswersExpanded = false
+let mayaAnswersBoundsBeforeExpand: { x: number; y: number; width: number; height: number } | null =
+  null
 let runner: AgentRunner | null = null
 let chat: IdeChatAgent | null = null
 let runManager: RunManager | null = null
@@ -304,10 +319,20 @@ if (!gotLock) {
     createMainWindow()
     checkpointManager = new CheckpointManager(join(app.getPath('userData'), 'checkpoints'))
     projectMemoryDir = join(app.getPath('userData'), 'project-memory')
+    sessionMemoryEnabled = resolveSessionMemoryEnabled()
+    sessionStore = createSessionMemoryStore(join(app.getPath('userData'), 'session-memory'))
     createOverlayWindow()
     startGuidePointerTracking()
-    screenRecorder = createScreenRecorder()
-    screenRecorder.start()
+    screenRecorder = createScreenRecorder({
+      onFrame: (frame) => {
+        if (sessionMemoryEnabled) sessionStore?.persist(frame)
+      }
+    })
+    if (sessionMemoryEnabled) {
+      const stored = await sessionStore.load().catch(() => [])
+      if (stored.length) screenRecorder.memory.seed(stored)
+      screenRecorder.start()
+    }
     createTray()
     phone = new PhoneBridge({
       certDir: join(app.getPath('userData'), 'phone'),
@@ -404,7 +429,15 @@ if (!gotLock) {
         }
       },
       undefined,
-      projectMemoryDir
+      projectMemoryDir,
+      async () => {
+        if (!sessionMemoryEnabled) return null
+        const frames = screenRecorder?.memory.all() ?? []
+        const transcript = await getTranscriptContext(SESSION_MEMORY_TRANSCRIPT_CHARS).catch(
+          () => ''
+        )
+        return { frames, transcript }
+      }
     )
     appVerifier = new AppVerifier()
     const verifier = appVerifier
@@ -466,6 +499,7 @@ if (!gotLock) {
   })
   app.on('activate', () => showIde())
   app.on('will-quit', () => {
+    void sessionStore?.flush()
     screenRecorder?.stop()
     screenRecorder = null
     tray?.destroy()
@@ -513,6 +547,12 @@ function sendRuns(channel: string, ...args: unknown[]): void {
 function sendInterviewer(channel: string, ...args: unknown[]): void {
   if (interviewerWindow && !interviewerWindow.isDestroyed()) {
     interviewerWindow.webContents.send(channel, ...args)
+  }
+}
+
+function sendMayaAnswers(channel: string, ...args: unknown[]): void {
+  if (mayaAnswersWindow && !mayaAnswersWindow.isDestroyed()) {
+    mayaAnswersWindow.webContents.send(channel, ...args)
   }
 }
 
@@ -573,6 +613,14 @@ function isInterviewerCommand(value: unknown): value is InterviewerCommand {
       typeof item.question === 'boolean' &&
       typeof item.answered === 'boolean'
   )
+}
+
+function isMayaAnswersCommand(value: unknown): value is MayaAnswersCommand {
+  if (!value || typeof value !== 'object') return false
+  const command = value as { type?: unknown; text?: unknown; value?: unknown }
+  if (command.type === 'ask') return typeof command.text === 'string' && command.text.trim().length > 0
+  if (command.type === 'set-coach') return typeof command.value === 'boolean'
+  return command.type === 'suggest' || command.type === 'stop' || command.type === 'clear'
 }
 
 function collabState(): CollabState {
@@ -644,7 +692,10 @@ function watchEditorFile(path: string | null): void {
   })
 }
 
-function loadRenderer(target: BrowserWindow, page: 'ide' | 'overlay' | 'runs' | 'interviewer'): void {
+function loadRenderer(
+  target: BrowserWindow,
+  page: 'ide' | 'overlay' | 'runs' | 'interviewer' | 'maya-answers'
+): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
     void target.loadURL(`${devUrl}#${page}`)
@@ -933,6 +984,114 @@ function showInterviewerWindow(): void {
   }
   if (win.webContents.isLoadingMainFrame()) win.once('ready-to-show', reveal)
   else reveal()
+}
+
+function createMayaAnswersWindow(): void {
+  if (mayaAnswersWindow) return
+  const display = screen.getPrimaryDisplay()
+  const { x, y, width, height } = display.workArea
+  const panelWidth = Math.min(560, width - 48)
+  const panelHeight = Math.min(680, height - 96)
+
+  mayaAnswersWindow = new BrowserWindow({
+    x: x + 48,
+    y: y + 64,
+    width: panelWidth,
+    height: panelHeight,
+    minWidth: 360,
+    minHeight: 320,
+    resizable: true,
+    maximizable: true,
+    show: false,
+    backgroundColor: '#0b0e14',
+    title: 'SmartIDE Maya Answers',
+    alwaysOnTop: true,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  })
+
+  mayaAnswersWindow.setAlwaysOnTop(true, 'screen-saver')
+  mayaAnswersWindow.setContentProtection(true)
+  mayaAnswersWindow.on('closed', () => {
+    mayaAnswersWindow = null
+    mayaAnswersExpanded = false
+    mayaAnswersBoundsBeforeExpand = null
+  })
+
+  lockNavigation(mayaAnswersWindow, 'MayaAnswers')
+  loadRenderer(mayaAnswersWindow, 'maya-answers')
+}
+
+function showMayaAnswersWindow(): void {
+  if (!mayaAnswersWindow) createMayaAnswersWindow()
+  const win = mayaAnswersWindow
+  if (!win) return
+  const reveal = (): void => {
+    if (win.isDestroyed()) return
+    win.setContentProtection(true)
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    if (mayaAnswersState) sendMayaAnswers(IPC.mayaAnswersState, mayaAnswersState)
+  }
+  if (win.webContents.isLoadingMainFrame()) win.once('ready-to-show', reveal)
+  else reveal()
+}
+
+async function applySessionMemory(enabled: boolean): Promise<boolean> {
+  sessionMemoryEnabled = saveSessionMemoryEnabled(Boolean(enabled))
+  if (!screenRecorder) return sessionMemoryEnabled
+  if (sessionMemoryEnabled) {
+    if (screenRecorder.memory.size === 0 && sessionStore) {
+      const stored = await sessionStore.load().catch(() => [])
+      if (stored.length) screenRecorder.memory.seed(stored)
+    }
+    screenRecorder.start()
+  } else {
+    screenRecorder.stop()
+    screenRecorder.memory.clear()
+    await sessionStore?.clear().catch(() => undefined)
+  }
+  return sessionMemoryEnabled
+}
+
+function toggleMayaAnswersExpand(): {
+  expanded: boolean
+  bounds: { x: number; y: number; width: number; height: number } | null
+} {
+  const win = mayaAnswersWindow
+  if (!win || win.isDestroyed()) return { expanded: false, bounds: null }
+  const area = screen.getDisplayMatching(win.getBounds()).workArea
+  if (!mayaAnswersExpanded) {
+    const current = win.getBounds()
+    mayaAnswersBoundsBeforeExpand = current
+    const width = Math.min(
+      area.width - 64,
+      Math.max(current.width, 760, Math.round(area.width * 0.62))
+    )
+    const height = Math.min(
+      area.height - 64,
+      Math.max(current.height, 600, Math.round(area.height * 0.72))
+    )
+    win.setBounds({
+      x: area.x + Math.round((area.width - width) / 2),
+      y: area.y + Math.round((area.height - height) / 2),
+      width,
+      height
+    })
+    mayaAnswersExpanded = true
+  } else {
+    if (mayaAnswersBoundsBeforeExpand) win.setBounds(mayaAnswersBoundsBeforeExpand)
+    mayaAnswersExpanded = false
+    mayaAnswersBoundsBeforeExpand = null
+  }
+  return { expanded: mayaAnswersExpanded, bounds: win.getBounds() }
 }
 
 function showIde(): void {
@@ -2095,6 +2254,24 @@ function registerIpc(): void {
     showInterviewerWindow()
   })
 
+  ipcMain.handle(IPC.windowShowMayaAnswers, () => {
+    showMayaAnswersWindow()
+  })
+
+  ipcMain.handle(IPC.mayaAnswersStateGet, () => mayaAnswersState)
+
+  ipcMain.on(IPC.mayaAnswersPublish, (_event, state: unknown) => {
+    if (!state || typeof state !== 'object') return
+    mayaAnswersState = state as MayaAnswersState
+    sendMayaAnswers(IPC.mayaAnswersState, mayaAnswersState)
+  })
+
+  ipcMain.on(IPC.mayaAnswersCommand, (_event, command: unknown) => {
+    if (isMayaAnswersCommand(command)) sendOverlay(IPC.mayaAnswersCommand, command)
+  })
+
+  ipcMain.handle(IPC.mayaAnswersToggleExpand, () => toggleMayaAnswersExpand())
+
   ipcMain.handle(IPC.interviewerStateGet, () => interviewerUiState)
 
   ipcMain.on(IPC.interviewerState, (_event, state: unknown) => {
@@ -2483,10 +2660,35 @@ function registerIpc(): void {
       .join('\n')
   }
 
+  const captureMayaScreens = async (): Promise<ScreenFrame[]> => {
+    if (!sessionMemoryEnabled) return []
+    try {
+      const shot = await captureActiveDisplay()
+      const current: ScreenFrame = screenRecorder
+        ? screenRecorder.record(shot)
+        : { ...shot, at: Date.now() }
+      const earlier = screenRecorder
+        ? screenRecorder.memory.historyBefore(current, SCREEN_HISTORY_FRAMES)
+        : []
+      return [...earlier, current]
+    } catch {
+      return []
+    }
+  }
+
+  ipcMain.handle(IPC.sessionMemoryGet, () => sessionMemoryEnabled)
+
+  ipcMain.handle(IPC.sessionMemorySet, (_event, enabled: unknown) =>
+    applySessionMemory(enabled === true)
+  )
+
   ipcMain.handle(IPC.mayaAsk, async (event, request: unknown) => {
     const input = (request ?? {}) as MayaAskRequest
-    const context = await withBrowserObservation(input.context)
-    return askMaya({ ...input, context }, deltaTo(event.sender))
+    const [context, screens] = await Promise.all([
+      withBrowserObservation(input.context),
+      captureMayaScreens()
+    ])
+    return askMaya({ ...input, context }, deltaTo(event.sender), screens)
   })
 
   ipcMain.handle(IPC.mayaCheckGaps, (event, request: unknown) =>
@@ -2497,8 +2699,11 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.mayaGuide, async (event, request: unknown) => {
     const input = (request ?? {}) as MayaGuideRequest
-    const context = await withBrowserObservation(input.context)
-    return guideMayaConversation({ ...input, context }, deltaTo(event.sender), editorExcerpt())
+    const [context, screens] = await Promise.all([
+      withBrowserObservation(input.context),
+      captureMayaScreens()
+    ])
+    return guideMayaConversation({ ...input, context }, deltaTo(event.sender), editorExcerpt(), screens)
   })
 
   ipcMain.handle(IPC.mayaGuideCancel, () => cancelMayaGuide())

@@ -1,0 +1,252 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
+import type {
+  MayaAnswerEntry,
+  MayaAnswersState,
+  MayaMood
+} from '../../shared/types'
+import { MayaGirl } from './MayaAvatar'
+
+const DEFAULT_STATE: MayaAnswersState = {
+  active: true,
+  entries: [],
+  coachOn: true,
+  busy: false,
+  mood: 'idle',
+  headline: 'Waiting for the interviewer',
+  signals: [],
+  transcriptCount: 0,
+  questionCount: 0
+}
+
+const MOOD_LABEL: Record<MayaMood, string> = {
+  idle: 'Maya',
+  working: 'Maya is working',
+  happy: 'Maya is ready',
+  alert: 'Maya needs attention'
+}
+
+function renderEntry(entry: MayaAnswerEntry): ReactElement {
+  if (entry.kind === 'user') {
+    return (
+      <div key={entry.id} className="maya-item maya-user">
+        {entry.text}
+      </div>
+    )
+  }
+  if (entry.kind === 'coach') {
+    return (
+      <div
+        key={entry.id}
+        className={`maya-item maya-say maya-coach-say${entry.error ? ' maya-error' : ''}`}
+        data-kind="coach"
+      >
+        <div className="maya-coach-trigger">Heard: “{entry.trigger}”</div>
+        <div className="maya-coach-body">
+          {entry.text || entry.placeholder || ''}
+          {entry.streaming && <span className="maya-caret" aria-hidden="true" />}
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div
+      key={entry.id}
+      className={`maya-item maya-say${entry.error ? ' maya-error' : ''}`}
+      data-kind="maya"
+    >
+      {entry.text || entry.placeholder || ''}
+      {entry.streaming && <span className="maya-caret" aria-hidden="true" />}
+    </div>
+  )
+}
+
+export function MayaAnswersPopout(): ReactElement {
+  const [state, setState] = useState<MayaAnswersState | null>(null)
+  const [draft, setDraft] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const logRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    let alive = true
+    const off = window.smartide.mayaAnswers.onState((next) => {
+      if (alive) setState(next)
+    })
+    window.smartide.mayaAnswers
+      .state()
+      .then((initial) => {
+        if (alive && initial) setState((previous) => previous ?? initial)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+
+  const view = state ?? DEFAULT_STATE
+
+  const scrollKey = useMemo(
+    () =>
+      view.entries
+        .map(
+          (entry) =>
+            `${entry.id}:${entry.text.length}:${entry.kind !== 'user' && entry.streaming ? 1 : 0}`
+        )
+        .join('|'),
+    [view.entries]
+  )
+
+  useEffect(() => {
+    const log = logRef.current
+    if (log) log.scrollTop = log.scrollHeight
+  }, [scrollKey])
+
+  const send = (): void => {
+    const text = draft.trim()
+    if (!text) return
+    setDraft('')
+    window.smartide.mayaAnswers.command({ type: 'ask', text })
+  }
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      send()
+    }
+  }
+
+  const toggleExpand = (): void => {
+    void window.smartide.mayaAnswers
+      .toggleExpand()
+      .then((result) => {
+        if (result) setExpanded(result.expanded)
+      })
+      .catch(() => setExpanded((value) => !value))
+  }
+
+  return (
+    <div className="maya-answers-window" data-mood={view.mood}>
+      <header className="maya-answers-head">
+        <span className={`maya-head-avatar mood-${view.mood}`}>
+          <MayaGirl mood={view.mood} size={30} />
+        </span>
+        <div className="maya-heading">
+          <strong>{MOOD_LABEL[view.mood]}</strong>
+          <span className="maya-headline">{view.headline}</span>
+        </div>
+        <button
+          type="button"
+          className="ghost maya-answers-btn"
+          onClick={toggleExpand}
+          aria-label={expanded ? 'Restore Maya answers window' : 'Expand Maya answers window'}
+          title={expanded ? 'Restore the compact window' : 'Expand the window for long answers'}
+        >
+          {expanded ? 'Restore' : 'Expand'}
+        </button>
+        <button
+          type="button"
+          className="ghost maya-answers-btn"
+          onClick={() => window.close()}
+          aria-label="Close Maya answers"
+          title="Close this window"
+        >
+          Close
+        </button>
+      </header>
+
+      {!view.active && (
+        <div className="maya-answers-inactive">
+          Maya answers are only live in E (explain) mode. History is kept below.
+        </div>
+      )}
+
+      {view.signals.length > 0 && (
+        <section className="maya-see" aria-label="What Maya sees">
+          <div className="maya-see-title">What I see</div>
+          <ul className="maya-signals">
+            {view.signals.map((signal, index) => (
+              <li key={index} className={`maya-signal maya-signal-${signal.tone}`}>
+                {signal.text}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <div className="maya-quick">
+        <label className="maya-answers-toggle" title="When on, Maya responds to every new interviewer line.">
+          <input
+            type="checkbox"
+            checked={view.coachOn}
+            disabled={!view.active}
+            onChange={(event) =>
+              window.smartide.mayaAnswers.command({
+                type: 'set-coach',
+                value: event.target.checked
+              })
+            }
+          />
+          <span>Live coach in E</span>
+        </label>
+        <button
+          type="button"
+          className="ghost"
+          disabled={view.busy || view.transcriptCount === 0}
+          onClick={() => window.smartide.mayaAnswers.command({ type: 'suggest' })}
+        >
+          Suggest a response
+        </button>
+        <button
+          type="button"
+          className="ghost"
+          disabled={view.busy || view.entries.length === 0}
+          onClick={() => window.smartide.mayaAnswers.command({ type: 'clear' })}
+        >
+          Clear
+        </button>
+      </div>
+
+      <div className="maya-log maya-answers-log" ref={logRef}>
+        {view.entries.length === 0 ? (
+          <p className="maya-empty">
+            Maya listens to the interviewer in E and writes suggested answers here. Ask a
+            follow-up below.
+          </p>
+        ) : (
+          view.entries.map(renderEntry)
+        )}
+      </div>
+
+      <form
+        className="maya-compose"
+        onSubmit={(event) => {
+          event.preventDefault()
+          send()
+        }}
+      >
+        <textarea
+          aria-label="Ask Maya about the interview"
+          placeholder="Ask Maya: what should I say next?"
+          value={draft}
+          rows={2}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={onKeyDown}
+        />
+        {view.busy ? (
+          <button
+            type="button"
+            className="maya-send maya-stop"
+            onClick={() => window.smartide.mayaAnswers.command({ type: 'stop' })}
+          >
+            Stop
+          </button>
+        ) : (
+          <button type="submit" className="maya-send" disabled={!draft.trim()}>
+            Send
+          </button>
+        )}
+      </form>
+    </div>
+  )
+}

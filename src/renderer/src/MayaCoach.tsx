@@ -1,12 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type {
-  KeyboardEvent as ReactKeyboardEvent,
-  MouseEvent as ReactMouseEvent,
-  PointerEvent as ReactPointerEvent,
-  ReactElement
-} from 'react'
-import { createPortal } from 'react-dom'
-import type { MayaMood, Mode, TranscriptEntry } from '../../shared/types'
+import type { ReactElement } from 'react'
+import type { MayaAnswerEntry, MayaMood, Mode, TranscriptEntry } from '../../shared/types'
 import {
   formatCoachConversation,
   isCoachWorthy,
@@ -18,72 +12,9 @@ import {
 import { MayaGirl, MOOD_PALETTE } from './MayaAvatar'
 
 const COACH_KEY = 'smartide.maya.coach.v1'
-const COACH_SIZE_KEY = 'smartide.maya.coach.size.v1'
 const COACH_HISTORY_KEY = 'smartide.maya.coach.history.v1'
 const COACH_HISTORY_LIMIT = 60
 const ASK_RETRY_MS = 1_200
-
-interface CoachLayout {
-  textHeight: number | null
-  windowWidth: number | null
-  panelWidth: number | null
-  panelHeight: number | null
-}
-
-const EMPTY_LAYOUT: CoachLayout = {
-  textHeight: null,
-  windowWidth: null,
-  panelWidth: null,
-  panelHeight: null
-}
-
-function readCoachLayout(): CoachLayout {
-  try {
-    const raw = JSON.parse(window.localStorage.getItem(COACH_SIZE_KEY) ?? 'null')
-    if (!raw || typeof raw !== 'object') return EMPTY_LAYOUT
-    const value = raw as Record<string, unknown>
-    const num = (input: unknown, min: number, max: number): number | null =>
-      typeof input === 'number' && Number.isFinite(input) && input >= min && input <= max
-        ? Math.round(input)
-        : null
-    return {
-      textHeight: num(value.textHeight, 48, 1200),
-      windowWidth: num(value.windowWidth, 360, 2400),
-      panelWidth: num(value.panelWidth, 320, 2000),
-      panelHeight: num(value.panelHeight, 260, 1800)
-    }
-  } catch {
-    return EMPTY_LAYOUT
-  }
-}
-
-interface StripDrag {
-  startX: number
-  startY: number
-  startW: number
-  startH: number
-  startTextH: number
-  dy: number
-  wantW: number
-  wantH: number
-  frame: number | null
-}
-
-interface PanelDrag {
-  startX: number
-  startY: number
-  startPanelW: number
-  startPanelH: number
-  startWinW: number
-  startWinH: number
-  dx: number
-  dy: number
-  wantW: number
-  wantH: number
-  wantWinW: number
-  wantWinH: number
-  frame: number | null
-}
 
 interface Props {
   mode: Mode
@@ -106,11 +37,27 @@ type CoachItem =
   | (TextualItem & { kind: 'coach'; trigger: string })
   | (TextualItem & { kind: 'maya' })
 
-type ResponseItem = Extract<CoachItem, { kind: 'coach' | 'maya' }>
-
-function isResponseItem(item: CoachItem): item is ResponseItem {
-  if (item.kind === 'user') return false
-  return item.text.trim().length > 0 || item.streaming === true || Boolean(item.placeholder)
+function toAnswerEntry(item: CoachItem): MayaAnswerEntry {
+  if (item.kind === 'user') return { id: item.id, kind: 'user', text: item.text }
+  if (item.kind === 'coach') {
+    return {
+      id: item.id,
+      kind: 'coach',
+      trigger: item.trigger,
+      text: item.text,
+      streaming: item.streaming === true,
+      error: item.error === true,
+      placeholder: item.placeholder
+    }
+  }
+  return {
+    id: item.id,
+    kind: 'maya',
+    text: item.text,
+    streaming: item.streaming === true,
+    error: item.error === true,
+    placeholder: item.placeholder
+  }
 }
 
 function readCoachHistory(): CoachItem[] {
@@ -180,39 +127,20 @@ function short(text: string, max = 140): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value
 }
 
-function SignalList({ signals }: { signals: MayaSignal[] }): ReactElement {
-  return (
-    <ul className="maya-signals">
-      {signals.map((signal, index) => (
-        <li key={index} className={`maya-signal maya-signal-${signal.tone}`}>
-          {signal.text}
-        </li>
-      ))}
-    </ul>
-  )
-}
-
 export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Props): ReactElement | null {
   const enabled = mode === 'explain'
   const initialItemsRef = useRef<CoachItem[] | null>(null)
   if (initialItemsRef.current === null) initialItemsRef.current = readCoachHistory()
   const initialItems = initialItemsRef.current
-  const [open, setOpen] = useState(false)
   const [coachOn, setCoachOn] = useState(readCoachEnabled)
   const [items, setItems] = useState<CoachItem[]>(initialItems)
-  const [draft, setDraft] = useState('')
   const [thinking, setThinking] = useState(false)
   const [streamKind, setStreamKind] = useState<StreamKind | null>(null)
-  const [dismissedId, setDismissedId] = useState<number | null>(null)
   const [designChars, setDesignChars] = useState(0)
+  const [memoryOn, setMemoryOn] = useState(true)
   const [lastSuccessAt, setLastSuccessAt] = useState(0)
   const [lastErrorAt, setLastErrorAt] = useState(0)
   const [now, setNow] = useState(() => Date.now())
-  const [viewport, setViewport] = useState(() => ({
-    w: window.innerWidth,
-    h: window.innerHeight
-  }))
-  const [layout, setLayout] = useState<CoachLayout>(readCoachLayout)
 
   const nextIdRef = useRef(initialItems.reduce((max, item) => Math.max(max, item.id), 0) + 1)
   const savedHistoryRef = useRef('')
@@ -223,29 +151,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
   const streamRef = useRef<{ id: number; kind: StreamKind } | null>(null)
   const genRef = useRef(0)
   const flushRef = useRef<() => void>(() => undefined)
-  const logRef = useRef<HTMLDivElement>(null)
-  const stripTextRef = useRef<HTMLDivElement>(null)
-  const panelRef = useRef<HTMLElement>(null)
-  const layoutRef = useRef(layout)
-  const stripDragRef = useRef<StripDrag | null>(null)
-  const panelDragRef = useRef<PanelDrag | null>(null)
-  const resizeSeqRef = useRef(0)
-
-  const updateLayout = useCallback((patch: Partial<CoachLayout>): void => {
-    setLayout((previous) => {
-      const next = { ...previous, ...patch }
-      if (
-        next.textHeight === previous.textHeight &&
-        next.windowWidth === previous.windowWidth &&
-        next.panelWidth === previous.panelWidth &&
-        next.panelHeight === previous.panelHeight
-      ) {
-        return previous
-      }
-      layoutRef.current = next
-      return next
-    })
-  }, [])
 
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
@@ -263,6 +168,28 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
     nextIdRef.current += 1
     return id
   }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void window.smartide.sessionMemory
+      .get()
+      .then((value) => {
+        if (!cancelled) setMemoryOn(value !== false)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const toggleMemory = useCallback((): void => {
+    const next = !memoryOn
+    setMemoryOn(next)
+    void window.smartide.sessionMemory
+      .set(next)
+      .then((saved) => setMemoryOn(saved === true))
+      .catch(() => setMemoryOn(!next))
+  }, [memoryOn])
 
   const finishItem = useCallback((id: number, result: FinishResult): void => {
     setItems((previous) =>
@@ -373,7 +300,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
       streamRef.current = { id, kind: 'coach' }
       setStreamKind('coach')
       setThinking(false)
-      setDismissedId(null)
       try {
         const result = await window.smartide.maya.guide({
           trigger,
@@ -504,27 +430,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
   }, [])
 
   useEffect(() => {
-    const onResize = (): void => setViewport({ w: window.innerWidth, h: window.innerHeight })
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
-
-  useEffect(() => {
-    layoutRef.current = layout
-    try {
-      window.localStorage.setItem(COACH_SIZE_KEY, JSON.stringify(layout))
-    } catch {
-      /* storage unavailable */
-    }
-  }, [layout])
-
-  useEffect(() => {
-    const stored = layoutRef.current.windowWidth
-    if (stored == null || Math.abs(stored - window.innerWidth) < 2) return
-    void window.smartide.resizeOverlay({ width: stored }).catch(() => undefined)
-  }, [])
-
-  useEffect(() => {
     try {
       if (coachOn) window.localStorage.removeItem(COACH_KEY)
       else window.localStorage.setItem(COACH_KEY, '0')
@@ -534,21 +439,19 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
   }, [coachOn])
 
   useEffect(() => {
-    if (!enabled) {
-      setOpen(false)
-      return
-    }
-    if (!open) return
+    let alive = true
     void window.smartide
       .designDoc()
-      .then((doc) => setDesignChars(doc.text.length))
+      .then((doc) => {
+        if (alive) setDesignChars(doc.text.length)
+      })
       .catch(() => undefined)
-  }, [enabled, open])
-
-  useEffect(() => {
-    const log = logRef.current
-    if (log) log.scrollTop = log.scrollHeight
-  }, [items, open, streamKind])
+    const off = window.smartide.onDesignChanged((event) => setDesignChars(event.chars))
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
 
   useEffect(() => {
     try {
@@ -635,28 +538,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
         ? 'happy'
         : 'idle'
 
-  const latestCoach = useMemo(() => {
-    for (let index = items.length - 1; index >= 0; index -= 1) {
-      const item = items[index]
-      if (item.kind === 'coach') return item
-    }
-    return null
-  }, [items])
-
-  const showing = latestCoach && dismissedId !== latestCoach.id ? latestCoach : null
-  const stripHistory = useMemo(
-    () => items.filter(isResponseItem).filter((item) => item.id !== dismissedId),
-    [items, dismissedId]
-  )
-  const stripScrollKey = stripHistory
-    .map((item) => `${item.id}:${item.text.length}:${item.streaming ? 1 : 0}:${item.error ? 1 : 0}`)
-    .join('|')
-  const stripLast = stripHistory[stripHistory.length - 1]
-  useEffect(() => {
-    const box = stripTextRef.current
-    if (box) box.scrollTop = box.scrollHeight
-  }, [stripScrollKey])
-
   const signals = useMemo<MayaSignal[]>(() => {
     const entries = transcript
     const questions = entries.filter((entry) => entry.question).length
@@ -674,6 +555,15 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
       coachOn
         ? { tone: 'ok', text: 'Live coaching: on.' }
         : { tone: 'warn', text: 'Live coaching: paused.' },
+      memoryOn
+        ? {
+            tone: 'ok',
+            text: 'Session memory: ON — screenshots and interviewer asks are kept for building the codebase.'
+          }
+        : {
+            tone: 'warn',
+            text: 'Session memory: OFF — screenshots and interviewer asks are not kept for the agent.'
+          },
       designChars > 0
         ? {
             tone: 'ok',
@@ -684,9 +574,7 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
     const last = entries[entries.length - 1]
     if (last) list.splice(2, 0, { tone: 'info', text: `Latest line: ${short(last.text, 120)}` })
     return list
-  }, [listening, transcript, coachOn, designChars])
-
-  if (!enabled) return null
+  }, [listening, transcript, coachOn, memoryOn, designChars])
 
   const palette = MOOD_PALETTE[mood]
   const headline = busy
@@ -698,220 +586,13 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
       : mood === 'alert'
         ? 'Needs attention'
         : 'Listening to the interview'
-  const speech = busy
-    ? streamKind === 'ask'
-      ? 'Answering your question about the interview…'
-      : 'Reading the latest interviewer line and drafting a short response for you…'
+  const statusText = busy
+    ? thinking
+      ? 'Heard a new line — thinking about what they asked…'
+      : 'Writing guidance for the latest line…'
     : mood === 'alert'
-      ? 'My last answer failed. Check the API key or connection, then try again.'
-      : 'I follow the interviewer conversation in E and suggest what to say. Ask me anything about the interview, the design document, or what to answer next.'
-
-  const stripHint = showing
-    ? showing.text || showing.placeholder || 'Thinking…'
-    : busy
-      ? thinking
-        ? 'Heard a new line — thinking about what they asked…'
-        : 'Writing guidance…'
-      : listening
-        ? "I'm listening to the interviewer. When they ask something, my suggested response appears here."
-        : 'Waiting for the interviewer lines in E. Press Listen above if it is off.'
-
-  const maxPanelW = Math.max(240, viewport.w - 16)
-  const maxPanelH = Math.max(220, viewport.h - 16)
-  const panelW = Math.min(layout.panelWidth ?? 400, maxPanelW)
-  const panelH = Math.min(layout.panelHeight ?? 560, maxPanelH)
-  const panelLeft = Math.max(8, Math.round((viewport.w - panelW) / 2))
-  const panelTop = Math.max(8, Math.round((viewport.h - panelH) / 2))
-  const stripHeightStyle =
-    layout.textHeight != null ? { height: layout.textHeight, maxHeight: 'none' } : undefined
-
-  const screenPoint = (event: { clientX: number; clientY: number }): { x: number; y: number } => ({
-    x: window.screenX + event.clientX,
-    y: window.screenY + event.clientY
-  })
-
-  const runStripResize = (drag: StripDrag): void => {
-    drag.frame = null
-    const seq = ++resizeSeqRef.current
-    void window.smartide
-      .resizeOverlay({ width: drag.wantW, height: drag.wantH })
-      .then((bounds) => {
-        if (!bounds || seq !== resizeSeqRef.current) return
-        if (drag.dy === 0) {
-          updateLayout({ windowWidth: bounds.width })
-          return
-        }
-        const desired = Math.max(48, drag.startTextH + drag.dy)
-        updateLayout({
-          textHeight: Math.round(Math.min(desired, Math.max(48, bounds.height - 400))),
-          windowWidth: bounds.width
-        })
-      })
-      .catch(() => undefined)
-  }
-
-  const startStripResize = (event: ReactPointerEvent<HTMLSpanElement>): void => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    event.stopPropagation()
-    const text = stripTextRef.current
-    if (!text) return
-    event.currentTarget.setPointerCapture(event.pointerId)
-    const point = screenPoint(event)
-    const startW = window.innerWidth
-    const startH = window.innerHeight
-    stripDragRef.current = {
-      startX: point.x,
-      startY: point.y,
-      startW,
-      startH,
-      startTextH: layout.textHeight ?? Math.max(text.clientHeight, 150),
-      dy: 0,
-      wantW: startW,
-      wantH: startH,
-      frame: null
-    }
-  }
-
-  const moveStripResize = (event: ReactPointerEvent<HTMLSpanElement>): void => {
-    const drag = stripDragRef.current
-    if (!drag) return
-    const point = screenPoint(event)
-    const dx = point.x - drag.startX
-    const dy = point.y - drag.startY
-    drag.dy = dy
-    const wantW = Math.round(Math.max(380, Math.min(1800, drag.startW - dx)))
-    const wantH = Math.round(Math.max(340, Math.min(1400, drag.startH + dy)))
-    if (dy === 0) {
-      updateLayout({ windowWidth: wantW })
-    } else {
-      const optimisticText = Math.round(
-        Math.max(48, Math.min(Math.max(48, wantH - 400), drag.startTextH + dy))
-      )
-      updateLayout({ textHeight: optimisticText, windowWidth: wantW })
-    }
-    if (wantW === drag.wantW && wantH === drag.wantH) return
-    drag.wantW = wantW
-    drag.wantH = wantH
-    if (drag.frame != null) return
-    drag.frame = window.requestAnimationFrame(() => {
-      const live = stripDragRef.current
-      if (live) runStripResize(live)
-    })
-  }
-
-  const endStripResize = (event: ReactPointerEvent<HTMLSpanElement>): void => {
-    const drag = stripDragRef.current
-    if (!drag) return
-    if (drag.frame != null) {
-      window.cancelAnimationFrame(drag.frame)
-      drag.frame = null
-      runStripResize(drag)
-    }
-    stripDragRef.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-  }
-
-  const resetStripResize = (event: ReactMouseEvent<HTMLSpanElement>): void => {
-    event.preventDefault()
-    event.stopPropagation()
-    resizeSeqRef.current += 1
-    updateLayout({ textHeight: null, windowWidth: null })
-    void window.smartide.resizeOverlay({ reset: true }).catch(() => undefined)
-  }
-
-  const runPanelResize = (drag: PanelDrag): void => {
-    drag.frame = null
-    if (drag.wantWinW <= drag.startWinW && drag.wantWinH <= drag.startWinH) return
-    const seq = ++resizeSeqRef.current
-    void window.smartide
-      .resizeOverlay({ width: drag.wantWinW, height: drag.wantWinH })
-      .then((bounds) => {
-        if (!bounds || seq !== resizeSeqRef.current) return
-        updateLayout({
-          panelWidth: Math.round(Math.max(320, Math.min(drag.wantW, bounds.width - 20))),
-          panelHeight: Math.round(Math.max(280, Math.min(drag.wantH, bounds.height - 20)))
-        })
-      })
-      .catch(() => undefined)
-  }
-
-  const startPanelResize = (event: ReactPointerEvent<HTMLSpanElement>): void => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    event.stopPropagation()
-    const panel = panelRef.current
-    if (!panel) return
-    event.currentTarget.setPointerCapture(event.pointerId)
-    const point = screenPoint(event)
-    const rect = panel.getBoundingClientRect()
-    const startWinW = window.innerWidth
-    const startWinH = window.innerHeight
-    panelDragRef.current = {
-      startX: point.x,
-      startY: point.y,
-      startPanelW: rect.width,
-      startPanelH: rect.height,
-      startWinW,
-      startWinH,
-      dx: 0,
-      dy: 0,
-      wantW: Math.round(rect.width),
-      wantH: Math.round(rect.height),
-      wantWinW: startWinW,
-      wantWinH: startWinH,
-      frame: null
-    }
-  }
-
-  const movePanelResize = (event: ReactPointerEvent<HTMLSpanElement>): void => {
-    const drag = panelDragRef.current
-    if (!drag) return
-    const point = screenPoint(event)
-    const dx = point.x - drag.startX
-    const dy = point.y - drag.startY
-    drag.dx = dx
-    drag.dy = dy
-    const wantW = Math.round(Math.max(320, Math.min(2000, drag.startPanelW + dx)))
-    const wantH = Math.round(Math.max(280, Math.min(1800, drag.startPanelH + dy)))
-    drag.wantW = wantW
-    drag.wantH = wantH
-    updateLayout({ panelWidth: wantW, panelHeight: wantH })
-    const wantWinW = Math.max(drag.wantWinW, wantW + 24)
-    const wantWinH = Math.max(drag.wantWinH, wantH + 24)
-    if (wantWinW === drag.wantWinW && wantWinH === drag.wantWinH) return
-    drag.wantWinW = wantWinW
-    drag.wantWinH = wantWinH
-    if (drag.frame != null) return
-    drag.frame = window.requestAnimationFrame(() => {
-      const live = panelDragRef.current
-      if (live) runPanelResize(live)
-    })
-  }
-
-  const endPanelResize = (event: ReactPointerEvent<HTMLSpanElement>): void => {
-    const drag = panelDragRef.current
-    if (!drag) return
-    if (drag.frame != null) {
-      window.cancelAnimationFrame(drag.frame)
-      drag.frame = null
-      runPanelResize(drag)
-    }
-    panelDragRef.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-  }
-
-  const resetPanelResize = (event: ReactMouseEvent<HTMLSpanElement>): void => {
-    event.preventDefault()
-    event.stopPropagation()
-    resizeSeqRef.current += 1
-    panelDragRef.current = null
-    updateLayout({ panelWidth: null, panelHeight: null })
-  }
+      ? 'My last answer failed. Open Answers to retry or check the API key.'
+      : 'Answers open in their own window. I keep listening to the interviewer in E.'
 
   const suggestFromLatest = (): void => {
     if (busy) return
@@ -921,54 +602,56 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
     void startCoach([last])
   }
 
-  const submitDraft = (): void => {
-    const text = draft.trim()
-    if (!text || streamRef.current?.kind === 'ask') return
-    setDraft('')
-    setItems((previous) => [...previous, { id: newId(), kind: 'user', text }])
-    void askMaya(text)
+  const actionsRef = useRef({
+    ask: (_text: string): void => undefined,
+    suggest: (): void => undefined,
+    stop: (): void => undefined,
+    clear: (): void => undefined,
+    setCoach: (_value: boolean): void => undefined
+  })
+  actionsRef.current = {
+    ask: (text: string): void => {
+      const trimmed = text.trim()
+      if (!trimmed || streamRef.current?.kind === 'ask') return
+      setItems((previous) => [...previous, { id: newId(), kind: 'user', text: trimmed }])
+      void askMaya(trimmed)
+    },
+    suggest: suggestFromLatest,
+    stop: stopAll,
+    clear: () => setItems([]),
+    setCoach: (value: boolean) => setCoachOn(value)
   }
 
-  const onDraftKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
-      submitDraft()
-    }
-  }
+  useEffect(() => {
+    return window.smartide.mayaAnswers.onCommand((command) => {
+      const actions = actionsRef.current
+      if (command.type === 'ask') actions.ask(command.text)
+      else if (command.type === 'suggest') actions.suggest()
+      else if (command.type === 'stop') actions.stop()
+      else if (command.type === 'clear') actions.clear()
+      else if (command.type === 'set-coach') actions.setCoach(command.value)
+    })
+  }, [])
 
-  const renderItem = (item: CoachItem): ReactElement => {
-    if (item.kind === 'user') {
-      return (
-        <div key={item.id} className="maya-item maya-user">
-          {item.text}
-        </div>
-      )
-    }
-    if (item.kind === 'coach') {
-      return (
-        <div
-          key={item.id}
-          className={`maya-item maya-say maya-coach-say${item.error ? ' maya-error' : ''}${item.streaming ? ' maya-streaming' : ''}`}
-          data-kind="coach"
-        >
-          <div className="maya-coach-trigger">Heard: “{item.trigger}”</div>
-          <div className="maya-coach-body">
-            {item.text || (item.placeholder ?? '')}
-            {item.streaming && <span className="maya-caret" aria-hidden="true" />}
-          </div>
-        </div>
-      )
-    }
-    return (
-      <div
-        key={item.id}
-        className={`maya-item maya-say${item.error ? ' maya-error' : ''}${item.streaming ? ' maya-streaming' : ''}`}
-      >
-        {item.text || (item.placeholder ?? '')}
-        {item.streaming && <span className="maya-caret" aria-hidden="true" />}
-      </div>
-    )
-  }
+  const questions = transcript.filter((entry) => entry.question).length
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      window.smartide.mayaAnswers.publish({
+        active: enabled,
+        entries: items.map(toAnswerEntry),
+        coachOn,
+        busy,
+        mood,
+        headline,
+        signals,
+        transcriptCount: transcript.length,
+        questionCount: questions
+      })
+    }, 60)
+    return () => window.clearTimeout(timer)
+  }, [enabled, items, coachOn, busy, mood, headline, signals, transcript.length, questions])
+
+  if (!enabled) return null
 
   return (
     <>
@@ -976,8 +659,8 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
         <button
           type="button"
           className="maya-coach-avatar"
-          onClick={() => setOpen(true)}
-          aria-label="Open Maya coaching panel"
+          onClick={() => void window.smartide.showMayaAnswers()}
+          aria-label="Open Maya answers window"
           title={`Maya: ${headline}`}
         >
           <MayaGirl mood={mood} size={32} />
@@ -992,17 +675,32 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
             <strong>Maya</strong>
             <span className="maya-coach-status">{headline}</span>
             <span className="maya-coach-actions">
-              {showing && (
+              {busy && (
                 <button
                   type="button"
                   className="ghost maya-coach-mini"
-                  onClick={() => setDismissedId(showing.id)}
-                  aria-label="Dismiss guidance"
-                  title="Dismiss this guidance"
+                  onClick={stopAll}
+                  aria-label="Stop Maya"
+                  title="Stop the current answer"
                 >
-                  ×
+                  Stop
                 </button>
               )}
+              <button
+                type="button"
+                className="ghost maya-coach-mini maya-memory-toggle"
+                data-active={memoryOn ? 'true' : 'false'}
+                onClick={toggleMemory}
+                aria-label={memoryOn ? 'Turn session memory off' : 'Turn session memory on'}
+                aria-pressed={memoryOn}
+                title={
+                  memoryOn
+                    ? 'Session memory is ON: screenshots + interviewer asks are kept and used by the agent to build the codebase. Click to turn off and clear it.'
+                    : 'Session memory is OFF: no screenshots are captured or kept. Click to turn on.'
+                }
+              >
+                {memoryOn ? 'Memory ON' : 'Memory OFF'}
+              </button>
               <button
                 type="button"
                 className="ghost maya-coach-mini"
@@ -1015,176 +713,19 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
               <button
                 type="button"
                 className="ghost maya-coach-mini"
-                onClick={() => setOpen(true)}
-                aria-label="Open Maya panel"
-                title="Open Maya panel"
+                onClick={() => void window.smartide.showMayaAnswers()}
+                aria-label="Open Maya answers"
+                title="Open the Maya answers window"
               >
-                Open
+                Answers
               </button>
             </span>
           </div>
-          <div
-            ref={stripTextRef}
-            className={`maya-coach-text${stripLast?.error ? ' error' : ''}${stripLast?.streaming ? ' streaming' : ''}`}
-            aria-live="polite"
-            data-kind={stripHistory.length > 0 ? 'coach' : 'hint'}
-            style={stripHeightStyle}
-          >
-            {stripHistory.length > 0 ? (
-              <div className="maya-coach-history">
-                {stripHistory.map((item) => (
-                  <div key={item.id} className="maya-coach-entry" data-kind={item.kind}>
-                    <div className="maya-coach-entry-label">
-                      {item.kind === 'coach' ? `Heard: “${item.trigger}”` : 'You asked Maya'}
-                    </div>
-                    <div className="maya-coach-entry-body">
-                      {item.text || item.placeholder || 'Thinking…'}
-                      {item.streaming && <span className="maya-caret" aria-hidden="true" />}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              stripHint
-            )}
+          <div className="maya-coach-text" aria-live="polite" data-kind="hint">
+            {statusText}
           </div>
         </div>
-        <span
-          className="maya-coach-grip"
-          role="separator"
-          aria-label="Resize Maya response"
-          title="Drag left or down to enlarge Maya's response. Double-click to reset."
-          onPointerDown={startStripResize}
-          onPointerMove={moveStripResize}
-          onPointerUp={endStripResize}
-          onPointerCancel={endStripResize}
-          onDoubleClick={resetStripResize}
-        />
       </section>
-      {open &&
-        createPortal(
-          <aside
-            ref={panelRef}
-            className="maya-panel maya-coach-panel"
-            role="dialog"
-            aria-label="Maya coaching"
-            data-mood={mood}
-            style={{ left: panelLeft, top: panelTop, width: panelW, height: panelH }}
-          >
-            <header className="maya-head">
-              <span className={`maya-head-avatar mood-${mood}`}>
-                <MayaGirl mood={mood} size={32} />
-              </span>
-              <div className="maya-heading">
-                <strong>Maya</strong>
-                <span className="maya-headline">{headline}</span>
-              </div>
-              <button
-                type="button"
-                className="ghost maya-close"
-                onClick={() => {
-                  setOpen(false)
-                  void window.smartide.hide()
-                }}
-                aria-label="Go invisible from Maya"
-                title="Go invisible — keeps listening and recording in the background (restore with the tray icon or shortcut)"
-              >
-                I
-              </button>
-              <button
-                type="button"
-                className="ghost maya-close"
-                onClick={() => setOpen(false)}
-                aria-label="Close Maya coaching"
-              >
-                Close
-              </button>
-            </header>
-            <p className="maya-speech" aria-live="polite">
-              {speech}
-            </p>
-            <section className="maya-see" aria-label="What Maya sees">
-              <div className="maya-see-title">What I see</div>
-              <SignalList signals={signals} />
-            </section>
-            <div className="maya-quick">
-              <label
-                className="maya-coach-toggle"
-                title="When on, Maya responds to every new interviewer line in E."
-              >
-                <input
-                  type="checkbox"
-                  checked={coachOn}
-                  onChange={(event) => setCoachOn(event.target.checked)}
-                />
-                <span>Live coach in E</span>
-              </label>
-              <button
-                type="button"
-                className="ghost"
-                disabled={busy || transcript.length === 0}
-                onClick={suggestFromLatest}
-              >
-                Suggest a response
-              </button>
-              <button
-                type="button"
-                className="ghost"
-                disabled={busy || items.length === 0}
-                onClick={() => setItems([])}
-              >
-                Clear
-              </button>
-            </div>
-            <div className="maya-log" ref={logRef}>
-              {items.length === 0 ? (
-                <p className="maya-empty">
-                  I listen to the interviewer in E and suggest what to say as they talk. My guidance
-                  shows in the strip above and stays here in full. Ask me a follow-up below.
-                </p>
-              ) : (
-                items.map(renderItem)
-              )}
-            </div>
-            <form
-              className="maya-compose"
-              onSubmit={(event) => {
-                event.preventDefault()
-                submitDraft()
-              }}
-            >
-              <textarea
-                aria-label="Ask Maya about the interview"
-                placeholder="Ask Maya: what should I say next?"
-                value={draft}
-                rows={2}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={onDraftKeyDown}
-              />
-              {busy ? (
-                <button type="button" className="maya-send maya-stop" onClick={stopAll}>
-                  Stop
-                </button>
-              ) : (
-                <button type="submit" className="maya-send" disabled={!draft.trim()}>
-                  Send
-                </button>
-              )}
-            </form>
-            <span
-              className="maya-panel-grip"
-              role="separator"
-              aria-label="Resize Maya panel"
-              title="Drag to resize Maya's panel. Double-click to reset."
-              onPointerDown={startPanelResize}
-              onPointerMove={movePanelResize}
-              onPointerUp={endPanelResize}
-              onPointerCancel={endPanelResize}
-              onDoubleClick={resetPanelResize}
-            />
-          </aside>,
-          document.body
-        )}
     </>
   )
 }

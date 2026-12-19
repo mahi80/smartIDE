@@ -17,13 +17,15 @@ import {
 import { captureActiveDisplay } from './capture'
 import type { ScreenRecorder } from './screenMemory'
 import { SCREEN_HISTORY_FRAMES, type ScreenFrame } from './screenMemoryCore'
-import { startClaudeCliRun, type ClaudeCliRun } from './claudeCli'
+import { claudeCliAvailable, startClaudeCliRun, type ClaudeCliRun } from './claudeCli'
 import type { EvalAnswerTiming } from './interviewEvalCore'
 import { logError } from './log'
 import { getDesignBrief, getPrepContext } from './prep'
 import { qoderCliAvailable, startQoderRun, type QoderRun } from './qoder'
 import {
+  CLI_FIRST_RESPONSE_TIMEOUT_MS,
   ProviderFallbackError,
+  answerProviderOrder,
   firstResponseTimeoutMs,
   runWithFallback,
   type AttemptGuard,
@@ -38,7 +40,8 @@ import {
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveProvider,
-  resolveQoderModel
+  resolveQoderModel,
+  resolveSessionMemoryEnabled
 } from './settings'
 import { OPENROUTER_URL, compatHttpError } from './openRouterCore'
 import { bedrockText, resolveBedrockConfig } from './bedrock'
@@ -215,19 +218,22 @@ export class AgentRunner {
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
 
-      this.send(IPC.captureState, 'capturing')
+      const memoryEnabled = resolveSessionMemoryEnabled()
       let current: ScreenFrame | null = null
-      try {
-        const shot = await captureActiveDisplay()
-        current = this.screenRecorder?.record(shot) ?? { ...shot, at: Date.now() }
-      } catch {
-        current = null
-      } finally {
-        this.send(IPC.captureState, 'idle')
+      if (memoryEnabled) {
+        this.send(IPC.captureState, 'capturing')
+        try {
+          const shot = await captureActiveDisplay()
+          current = this.screenRecorder?.record(shot) ?? { ...shot, at: Date.now() }
+        } catch {
+          current = null
+        } finally {
+          this.send(IPC.captureState, 'idle')
+        }
       }
 
       this.send(IPC.agentStarted, { kind: 'call', mode, text: trimmed })
-      const transcript = await getTranscriptContext(6000, trimmed)
+      const transcript = memoryEnabled ? await getTranscriptContext(6000, trimmed) : ''
       const baseParts = {
         mode,
         question: trimmed,
@@ -252,6 +258,7 @@ export class AgentRunner {
         prompt: screenPrompt,
         content,
         imageData: current?.data ?? null,
+        screens: current ? [...earlier, current].map((frame) => ({ data: frame.data })) : [],
         includePrep: true
       })
     } catch (error) {
@@ -454,6 +461,7 @@ export class AgentRunner {
     prompt: string
     content: MessageParam['content']
     imageData: string | null
+    screens?: ReadonlyArray<{ data: string }>
     includePrep: boolean
   }): Promise<void> {
     if (this.cancelRequested) {
@@ -506,11 +514,13 @@ export class AgentRunner {
     provider: Provider
     content: MessageParam['content']
     imageData: string | null
+    screens?: ReadonlyArray<{ data: string }>
     system: string
     fullPrompt: string
     emit: (delta: string) => void
   }): FallbackAttempt<string>[] {
     const { provider, imageData, system, fullPrompt, emit } = params
+    const screens = params.screens ?? []
     const apiKey = resolveApiKey()
     const openRouterKey = resolveOpenRouterKey()
     const attempts: FallbackAttempt<string>[] = []
@@ -528,15 +538,17 @@ export class AgentRunner {
 
     const qoderAttempt = (): FallbackAttempt<string> => ({
       label: 'Qoder',
+      timeoutMs: CLI_FIRST_RESPONSE_TIMEOUT_MS,
       run: async (guard) => {
         let attachmentPath: string | null = null
         try {
-          if (imageData) {
+          const currentData = screens.length ? screens[screens.length - 1].data : imageData
+          if (currentData) {
             attachmentPath = join(
               tmpdir(),
               `smartide-qoder-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
             )
-            await writeFile(attachmentPath, Buffer.from(imageData, 'base64'))
+            await writeFile(attachmentPath, Buffer.from(currentData, 'base64'))
           }
           const run = startQoderRun({
             prompt: fullPrompt,
@@ -554,27 +566,31 @@ export class AgentRunner {
 
     const claudeAttempt = (): FallbackAttempt<string> => ({
       label: 'Claude Code',
+      timeoutMs: CLI_FIRST_RESPONSE_TIMEOUT_MS,
       run: async (guard) => {
-        let imagePath: string | null = null
+        const imagePaths: string[] = []
         try {
-          if (imageData) {
-            imagePath = join(
+          const list = screens.length > 0 ? screens : imageData ? [{ data: imageData }] : []
+          for (let index = 0; index < list.length; index += 1) {
+            const imagePath = join(
               tmpdir(),
-              `smartide-claude-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
+              `smartide-claude-${Date.now()}-${index}-${Math.random().toString(36).slice(2)}.jpg`
             )
-            await writeFile(imagePath, Buffer.from(imageData, 'base64'))
+            await writeFile(imagePath, Buffer.from(list[index].data, 'base64'))
+            imagePaths.push(imagePath)
           }
           const run = startClaudeCliRun({
             prompt: fullPrompt,
             model: resolveClaudeCliModel(),
-            imagePath,
+            imagePath: imagePaths[0] ?? null,
+            imagePaths,
             mcpServers: resolveClaudeMcpServers(),
             onText: (delta) => relay(guard, delta)
           })
           guard.onAbort(() => run.cancel())
           return await run.done
         } finally {
-          if (imagePath) await unlink(imagePath).catch(() => undefined)
+          await Promise.all(imagePaths.map((path) => unlink(path).catch(() => undefined)))
         }
       }
     })
@@ -669,20 +685,27 @@ export class AgentRunner {
       }
     })
 
-    if (provider === 'qoder') {
-      add('qoder', qoderAttempt())
-    } else if (provider === 'claude-cli') {
-      add('claude-cli', claudeAttempt())
-    } else if (isCompatProvider(provider)) {
-      add('compat', compatAttempt(provider))
-    } else if (provider === 'bedrock') {
-      add('bedrock', bedrockAttempt())
-    } else if (apiKey) {
-      add('anthropic', anthropicAttempt())
+    const slots = answerProviderOrder({
+      provider,
+      hasAnthropicKey: Boolean(apiKey),
+      hasClaudeCli: claudeCliAvailable(),
+      hasQoderCli: qoderCliAvailable(),
+      hasOpenRouterKey: Boolean(openRouterKey)
+    })
+    for (const slot of slots) {
+      if (slot === 'configured') {
+        if (isCompatProvider(provider)) add('compat', compatAttempt(provider))
+        else if (provider === 'bedrock') add('bedrock', bedrockAttempt())
+      } else if (slot === 'anthropic') {
+        add('anthropic', anthropicAttempt())
+      } else if (slot === 'claude-cli') {
+        add('claude-cli', claudeAttempt())
+      } else if (slot === 'qoder') {
+        add('qoder', qoderAttempt())
+      } else if (slot === 'openrouter') {
+        add('openrouter', openRouterAttempt())
+      }
     }
-    if (openRouterKey) add('openrouter', openRouterAttempt())
-    if (provider !== 'anthropic' && apiKey) add('anthropic', anthropicAttempt())
-    if (provider !== 'qoder' && openRouterKey && qoderCliAvailable()) add('qoder', qoderAttempt())
     return attempts
   }
 

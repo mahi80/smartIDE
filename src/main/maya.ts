@@ -15,11 +15,16 @@ import {
   MAYA_GAP_SYSTEM,
   parseGapReport
 } from '../shared/mayaCore'
+import { formatScreenMemoryNote } from './answerCore'
 import { buildDesignBrief } from './designBriefCore'
 import { friendlyError, streamModelText, type ModelStreamState } from './designChat'
 import { designSourceTexts } from './designSources'
 import { logError } from './log'
 import { readDesignDoc } from './prep'
+import type { ScreenFrame } from './screenMemoryCore'
+import { SESSION_MEMORY_TRANSCRIPT_CHARS } from './sessionMemoryCore'
+import { resolveSessionMemoryEnabled } from './settings'
+import { getTranscriptContext } from './transcript'
 
 const MAX_CONTEXT_CHARS = 4500
 const DESIGN_BRIEF_CHARS = 6000
@@ -56,7 +61,8 @@ function makeEmit(onDelta: (delta: string) => void): (delta: string) => void {
 
 export async function askMaya(
   request: MayaAskRequest,
-  onDelta: (delta: string) => void
+  onDelta: (delta: string) => void,
+  screens: ReadonlyArray<ScreenFrame> = []
 ): Promise<MayaAnswerResult> {
   const question = String(request?.question ?? '').trim()
   if (!question) return { ok: false, error: 'Type a question for Maya first.' }
@@ -68,14 +74,19 @@ export async function askMaya(
     const doc = await readDesignDoc(request?.root ?? undefined)
     const brief = doc.text.trim() ? buildDesignBrief(doc.text, DESIGN_BRIEF_CHARS) : ''
     const context = String(request?.context ?? '').slice(0, MAX_CONTEXT_CHARS)
+    const transcript = resolveSessionMemoryEnabled()
+      ? await getTranscriptContext(SESSION_MEMORY_TRANSCRIPT_CHARS).catch(() => '')
+      : ''
+    const screenMemoryNote = formatScreenMemoryNote(Math.max(0, screens.length - 1))
     const raw = await streamModelText(
       MAYA_CHAT_SYSTEM,
-      buildMayaChatPrompt({ question, context, designBrief: brief }),
+      buildMayaChatPrompt({ question, context, designBrief: brief, transcript, screenMemoryNote }),
       makeEmit(onDelta),
       state,
       {
         maxTokens: 1500,
-        limitMessage: 'Maya reached the answer length limit. Ask a shorter question.'
+        limitMessage: 'Maya reached the answer length limit. Ask a shorter question.',
+        screens
       }
     )
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
@@ -142,7 +153,8 @@ export async function checkMayaGaps(
 export async function guideMayaConversation(
   request: MayaGuideRequest,
   onDelta: (delta: string) => void,
-  editorExcerpt = ''
+  editorExcerpt = '',
+  screens: ReadonlyArray<ScreenFrame> = []
 ): Promise<MayaAnswerResult> {
   const trigger = String(request?.trigger ?? '').trim()
   const conversation = String(request?.conversation ?? '').trim()
@@ -159,14 +171,28 @@ export async function guideMayaConversation(
     const doc = await readDesignDoc(request?.root ?? undefined).catch(() => ({ path: '', text: '' }))
     const brief = doc.text.trim() ? buildDesignBrief(doc.text, DESIGN_BRIEF_CHARS) : ''
     const context = String(request?.context ?? '').slice(0, MAX_CONTEXT_CHARS)
+    const storedTranscript = resolveSessionMemoryEnabled()
+      ? await getTranscriptContext(SESSION_MEMORY_TRANSCRIPT_CHARS).catch(() => '')
+      : ''
+    const fullConversation =
+      storedTranscript.length > conversation.length ? storedTranscript : conversation
+    const screenMemoryNote = formatScreenMemoryNote(Math.max(0, screens.length - 1))
     const raw = await streamModelText(
       MAYA_COACH_SYSTEM,
-      buildMayaCoachPrompt({ trigger, conversation, designBrief: brief, context, editorExcerpt }),
+      buildMayaCoachPrompt({
+        trigger,
+        conversation: fullConversation,
+        designBrief: brief,
+        context,
+        editorExcerpt,
+        screenMemoryNote
+      }),
       makeEmit(onDelta),
       state,
       {
         maxTokens: 700,
-        limitMessage: 'Maya reached the guidance length limit.'
+        limitMessage: 'Maya reached the guidance length limit.',
+        screens
       }
     )
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }

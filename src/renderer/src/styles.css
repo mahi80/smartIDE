@@ -8491,6 +8491,10 @@ button.bw-event-url:hover {
   font-size: 10.5px;
 }
 
+.maya-memory-toggle[data-active='false'] {
+  color: #f2a7a7;
+}
+
 .maya-coach-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -8503,103 +8507,8 @@ button.bw-event-url:hover {
   color: var(--muted);
 }
 
-.maya-coach-history {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.maya-coach-entry + .maya-coach-entry {
-  border-top: 1px solid var(--line);
-  padding-top: 8px;
-}
-
-.maya-coach-entry-label {
-  margin-bottom: 2px;
-  font-size: 10.5px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.maya-coach-entry-body {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .maya-coach-text.error {
   color: #ffb4ae;
-}
-
-.maya-coach-grip {
-  position: absolute;
-  left: 3px;
-  bottom: 3px;
-  width: 12px;
-  height: 12px;
-  cursor: nesw-resize;
-  touch-action: none;
-  -webkit-app-region: no-drag;
-  opacity: 0.7;
-  background: linear-gradient(
-    45deg,
-    transparent 0 52%,
-    rgba(214, 219, 231, 0.6) 52% 66%,
-    transparent 66% 74%,
-    rgba(214, 219, 231, 0.6) 74% 88%,
-    transparent 88%
-  );
-}
-
-.maya-coach-grip:hover {
-  opacity: 1;
-}
-
-.maya-coach-panel {
-  padding-bottom: 14px;
-}
-
-.maya-panel-grip {
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 14px;
-  height: 14px;
-  cursor: nwse-resize;
-  touch-action: none;
-  opacity: 0.7;
-  background: linear-gradient(
-    135deg,
-    transparent 0 52%,
-    rgba(214, 219, 231, 0.6) 52% 66%,
-    transparent 66% 74%,
-    rgba(214, 219, 231, 0.6) 74% 88%,
-    transparent 88%
-  );
-}
-
-.maya-panel-grip:hover {
-  opacity: 1;
-}
-
-.maya-coach-panel .maya-coach-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-right: auto;
-  padding: 4px 8px;
-  font-size: 11px;
-  background: #0f131b;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.maya-coach-panel .maya-coach-toggle input {
-  margin: 0;
-  accent-color: var(--maya-color);
 }
 
 .maya-coach-say {
@@ -8625,6 +8534,92 @@ button.bw-event-url:hover {
   overflow-wrap: anywhere;
 }
 
+
+/* Maya answers popup window */
+.maya-answers-window {
+  --maya-color: #5f7cf7;
+  --maya-glow: rgba(95, 124, 247, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100vh;
+  padding: 12px 14px 14px;
+  background: #0b0e14;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.maya-answers-window[data-mood='working'] {
+  --maya-color: #d29922;
+  --maya-glow: rgba(210, 153, 34, 0.38);
+}
+
+.maya-answers-window[data-mood='happy'] {
+  --maya-color: #3fb950;
+  --maya-glow: rgba(63, 185, 80, 0.38);
+}
+
+.maya-answers-window[data-mood='alert'] {
+  --maya-color: #f85149;
+  --maya-glow: rgba(248, 81, 73, 0.42);
+}
+
+.maya-answers-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.maya-answers-btn {
+  padding: 4px 9px;
+  font-size: 11px;
+}
+
+.maya-answers-inactive {
+  flex: none;
+  padding: 7px 9px;
+  font-size: 11.5px;
+  color: #ffd8a3;
+  background: rgba(210, 153, 34, 0.12);
+  border: 1px solid rgba(210, 153, 34, 0.4);
+  border-radius: 8px;
+}
+
+.maya-answers-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  font-size: 11px;
+  background: #0f131b;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.maya-answers-toggle input {
+  margin: 0;
+  accent-color: var(--maya-color);
+}
+
+.maya-answers-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
+}
+
+.maya-answers-window .maya-log {
+  flex: 1;
+  min-height: 0;
+}
 
 /* ---------- Screenshot artifacts, checkpoints and project memory ---------- */
 

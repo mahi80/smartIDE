@@ -7,7 +7,7 @@ export interface ScreenFrame {
 }
 
 export const SCREEN_RECORD_INTERVAL_MS = 3000
-export const SCREEN_MEMORY_LIMIT = 60
+export const SCREEN_MEMORY_LIMIT = 120
 export const SCREEN_HISTORY_FRAMES = 2
 export const SCREEN_STORE_GAP_MS = 15_000
 export const SCREEN_SIGNATURE_EDGE = 32
@@ -31,14 +31,21 @@ export function screenSignatureDiff(previous: Uint8Array, next: Uint8Array): num
 }
 
 /**
- * Rolling in-memory record of the screen while the app runs. Frames are only
- * stored when the screen visibly changed (or after a short gap, so slow edits
- * still land), and the oldest frames fall out once the limit is reached.
+ * Rolling record of the screen kept while the app runs. Frames are only stored
+ * when the screen visibly changed (or after a short gap, so slow edits still
+ * land), and the oldest frames fall out once the limit is reached.
  */
 export class ScreenMemory {
   private frames: ScreenFrame[] = []
   private lastSignature: Uint8Array | null = null
   private lastStoredAt = 0
+  private readonly onStore?: (frame: ScreenFrame) => void
+  private readonly limit: number
+
+  constructor(onStore?: (frame: ScreenFrame) => void, limit = SCREEN_MEMORY_LIMIT) {
+    this.onStore = onStore
+    this.limit = limit
+  }
 
   get size(): number {
     return this.frames.length
@@ -59,10 +66,30 @@ export class ScreenMemory {
       screenSignatureDiff(this.lastSignature, signature) >= SCREEN_DIFF_PIXELS
     if (!gapElapsed && !changed) return false
     this.frames.push(frame)
-    if (this.frames.length > SCREEN_MEMORY_LIMIT) this.frames.shift()
+    if (this.frames.length > this.limit) this.frames.shift()
     this.lastStoredAt = frame.at
     if (signature) this.lastSignature = signature
+    this.onStore?.(frame)
     return true
+  }
+
+  /** Loads earlier frames (oldest first) such as persisted memory from a previous run. */
+  seed(frames: ReadonlyArray<ScreenFrame>): void {
+    const sorted = [...frames].filter((frame) => frame?.data).sort((a, b) => a.at - b.at)
+    const deduped: ScreenFrame[] = []
+    for (const frame of sorted) {
+      const previous = deduped[deduped.length - 1]
+      if (previous && previous.data === frame.data) continue
+      deduped.push(frame)
+    }
+    this.frames = deduped.slice(-this.limit)
+    this.lastStoredAt = this.frames[this.frames.length - 1]?.at ?? 0
+    this.lastSignature = null
+  }
+
+  /** All stored frames, oldest first. */
+  all(): ScreenFrame[] {
+    return this.frames.slice()
   }
 
   /** Up to `count` stored frames whose content differs from the given frame, oldest first. */

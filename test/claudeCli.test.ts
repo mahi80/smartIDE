@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   buildClaudeCliArgs,
+  buildClaudeCliImagePrompt,
   cleanClaudeEnv,
   claudeFailureMessage,
   listClaudeCliModels,
@@ -30,6 +31,18 @@ test('the Read tool is only allowed when a screenshot is attached', () => {
   assert.ok(!buildClaudeCliArgs('sonnet').includes('--allowedTools'))
   const withImage = buildClaudeCliArgs('sonnet', 'C:\\temp\\shot.jpg')
   assert.equal(withImage[withImage.indexOf('--allowedTools') + 1], 'Read')
+})
+
+test('buildClaudeCliImagePrompt lists multiple screenshots oldest first', () => {
+  assert.equal(buildClaudeCliImagePrompt('answer me', []), 'answer me')
+  assert.match(
+    buildClaudeCliImagePrompt('answer me', ['C:\\temp\\one.jpg']),
+    /^A screenshot is attached at C:\\temp\\one\.jpg\./
+  )
+  const multi = buildClaudeCliImagePrompt('answer me', ['C:\\temp\\one.jpg', 'C:\\temp\\two.jpg'])
+  assert.match(multi, /^2 screenshots of the screen are attached oldest first at: C:\\temp\\one\.jpg, C:\\temp\\two\.jpg\./)
+  assert.match(multi, /last one is the current screen/)
+  assert.match(multi, /answer me$/)
 })
 
 test('child env drops API billing credentials but keeps everything else', () => {

@@ -13,9 +13,18 @@ function reply(text: string) {
 
 function promptText(body: any): string {
   return (body.messages ?? [])
-    .map((message: any) =>
-      typeof message.content === 'string' ? message.content : JSON.stringify(message.content)
-    )
+    .map((message: any) => {
+      if (typeof message.content === 'string') return message.content
+      if (Array.isArray(message.content)) {
+        return message.content
+          .map((block: any) =>
+            block?.type === 'text' && typeof block.text === 'string' ? block.text : ''
+          )
+          .filter(Boolean)
+          .join('\n')
+      }
+      return JSON.stringify(message.content)
+    })
     .join('\n')
 }
 
@@ -130,9 +139,16 @@ test.describe('maya browser observation', () => {
         (text) => (window as any).smartide.transcript.append({ text, question: true }),
         question
       )
-      await expect(overlay.locator('.maya-coach-text')).toContainText('eu-central-1', {
+      await expect(overlay.locator('.maya-coach')).toBeVisible()
+      await overlay.getByRole('button', { name: 'Open Maya answers', exact: true }).click()
+      await expect
+        .poll(() => smart.app.windows().some((page) => page.url().includes('#maya-answers')))
+        .toBe(true)
+      const answers = smart.app.windows().find((page) => page.url().includes('#maya-answers'))!
+      await expect(answers.locator('.maya-answers-log')).toContainText('eu-central-1', {
         timeout: 20_000
       })
+      await answers.getByRole('button', { name: 'Close Maya answers' }).click()
 
       // Maya's live coach request carried the real browser page and console content.
       await expect.poll(() => fake.messageRequests.length).toBeGreaterThan(queued)

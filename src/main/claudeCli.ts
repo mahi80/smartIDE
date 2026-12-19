@@ -140,6 +140,8 @@ export interface ClaudeCliRunOptions {
   prompt: string
   model: string
   imagePath?: string | null
+  /** Multiple screenshots oldest first; enables the Read tool like imagePath. */
+  imagePaths?: string[]
   mcpServers?: Record<string, ClaudeMcpServer>
   onText?: (text: string) => void
   timeoutMs?: number
@@ -150,17 +152,38 @@ export interface ClaudeCliRun {
   cancel: () => void
 }
 
+export function buildClaudeCliImagePrompt(prompt: string, imagePaths: string[]): string {
+  const paths = imagePaths.filter(Boolean)
+  if (paths.length > 1) {
+    return (
+      `${paths.length} screenshots of the screen are attached oldest first at: ` +
+      `${paths.join(', ')}. Use the Read tool to view each before answering; ` +
+      `the last one is the current screen.\n\n${prompt}`
+    )
+  }
+  if (paths.length === 1) {
+    return `A screenshot is attached at ${paths[0]}. Use the Read tool to view it before answering.\n\n${prompt}`
+  }
+  return prompt
+}
+
 export function startClaudeCliRun(options: ClaudeCliRunOptions): ClaudeCliRun {
   const cli = resolveClaudeCli()
   if (!cli) {
     return { done: Promise.reject(new Error(CLAUDE_MISSING)), cancel: () => undefined }
   }
 
-  const prompt = options.imagePath
-    ? `A screenshot is attached at ${options.imagePath}. Use the Read tool to view it before answering.\n\n${options.prompt}`
-    : options.prompt
+  const imagePaths = (options.imagePaths ?? []).filter(Boolean)
+  const prompt = buildClaudeCliImagePrompt(
+    options.prompt,
+    imagePaths.length ? imagePaths : options.imagePath ? [options.imagePath] : []
+  )
 
-  const args = buildClaudeCliArgs(options.model, options.imagePath, options.mcpServers)
+  const args = buildClaudeCliArgs(
+    options.model,
+    imagePaths.length ? imagePaths[0] : options.imagePath,
+    options.mcpServers
+  )
 
   let child: ChildProcessByStdio<Writable, Readable, Readable>
   try {

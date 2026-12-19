@@ -1,10 +1,20 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { delimiter } from 'node:path'
-import { expect, launchSmartIde, setEditorText, test, userDataDir, type SmartIde } from './support/app'
+import { expect, launchSmartIde, makeProject, openProject, setEditorText, test, userDataDir, type SmartIde } from './support/app'
 
 function settingsFile(smart: SmartIde): any {
   return JSON.parse(readFileSync(join(userDataDir(smart.home), 'settings.json'), 'utf8'))
+}
+
+function storedMemoryFrames(smart: SmartIde): number {
+  const file = join(userDataDir(smart.home), 'session-memory', 'index.json')
+  if (!existsSync(file)) return 0
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')).frames.length
+  } catch {
+    return 0
+  }
 }
 
 async function overlayVisible(smart: SmartIde): Promise<boolean> {
@@ -50,6 +60,60 @@ test.describe('assistant overlay', () => {
       .join('\n')
     expect(text).toMatch(/Screen memory: \d+ earlier screen snapshot\(s\)/)
     expect(blocks.filter((block) => block.type === 'image').length).toBeGreaterThanOrEqual(2)
+  })
+
+  test('session memory toggles off and on from the Maya overlay', async ({ smart }) => {
+    const toggle = smart.overlay.locator('.maya-memory-toggle')
+    await expect(toggle).toHaveText('Memory ON')
+    await expect.poll(() => storedMemoryFrames(smart), { timeout: 15_000 }).toBeGreaterThan(0)
+
+    await toggle.click()
+    await expect(toggle).toHaveText('Memory OFF')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await expect.poll(() => settingsFile(smart).sessionMemory).toBe(false)
+    await expect.poll(() => storedMemoryFrames(smart)).toBe(0)
+
+    await toggle.click()
+    await expect(toggle).toHaveText('Memory ON')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(() => settingsFile(smart).sessionMemory).toBeUndefined()
+    await expect.poll(() => storedMemoryFrames(smart), { timeout: 15_000 }).toBeGreaterThan(0)
+  })
+
+  test('the coding agent receives screenshot memory and interviewer asks', async ({ smart, fake }) => {
+    const root = makeProject({ 'README.md': '# Memory demo\n' })
+    await smart.overlay.evaluate(async () => {
+      await (window as any).smartide.transcript.append({
+        text: 'Build a dashboard for the audit log.',
+        question: true
+      })
+    })
+    await expect.poll(() => storedMemoryFrames(smart), { timeout: 15_000 }).toBeGreaterThan(0)
+    await openProject(smart, root)
+    fake.reply('Built from session memory.')
+    const composer = smart.ide.locator('.chat-compose textarea')
+    await composer.fill('Start from what was shown and asked in the interview.')
+    await composer.press('Enter')
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Built from session memory.', {
+      timeout: 15_000
+    })
+    const body = fake.messageRequests
+      .map((request) => request.body)
+      .find((requestBody) => JSON.stringify(requestBody).includes('Session memory'))
+    expect(body).toBeTruthy()
+    const messages = body.messages as Array<{ role: string; content: any }>
+    const firstUser = messages.find((message) => message.role === 'user')!
+    const blocks = Array.isArray(firstUser.content)
+      ? firstUser.content
+      : [{ type: 'text', text: String(firstUser.content) }]
+    const text = blocks
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+    expect(text).toContain('Session memory (continuous screenshots + interviewer asks)')
+    expect(text).toContain('Build a dashboard for the audit log.')
+    expect(text).toMatch(/Screenshot memory: \d+ screenshot\(s\) captured this session/)
+    expect(blocks.filter((block) => block.type === 'image').length).toBeGreaterThanOrEqual(1)
   })
 
   test('closing the IDE window keeps the avatar overlay and chat running in the tray', async ({ smart, fake }) => {
@@ -204,8 +268,14 @@ test.describe('assistant overlay', () => {
         question: true
       })
     })
-    const strip = coach.locator('.maya-coach-text')
-    await expect(strip).toContainText('Say: The CAP theorem', { timeout: 15_000 })
+    await smart.overlay.getByRole('button', { name: 'Open Maya answers', exact: true }).click()
+    await expect
+      .poll(() => smart.app.windows().some((page) => page.url().includes('#maya-answers')))
+      .toBe(true)
+    const answers = smart.app.windows().find((page) => page.url().includes('#maya-answers'))!
+    await answers.waitForSelector('.maya-answers-window')
+    const answerLog = answers.locator('.maya-answers-log')
+    await expect(answerLog).toContainText('Say: The CAP theorem', { timeout: 15_000 })
     await expect(coach).toHaveAttribute('data-mood', 'happy')
     const firstRequest = fake.messageRequests.find((request) =>
       JSON.stringify(request.body).includes('New lines from the interviewer')
@@ -224,7 +294,7 @@ test.describe('assistant overlay', () => {
         question: true
       })
     })
-    await expect(strip).toContainText('Say: Use tokenization', { timeout: 15_000 })
+    await expect(answerLog).toContainText('Say: Use tokenization', { timeout: 15_000 })
     const coachRequests = fake.messageRequests
       .slice(before)
       .filter((request) => JSON.stringify(request.body).includes('New lines from the interviewer'))
@@ -233,21 +303,59 @@ test.describe('assistant overlay', () => {
     expect(secondBody).toContain('We also need to cover PCI cardholder data.')
     expect(secondBody).toContain('How would you design tokenization for the underwriter?')
 
-    await smart.overlay.getByRole('button', { name: 'Open Maya panel' }).click()
-    const dialog = smart.overlay.getByRole('dialog', { name: 'Maya coaching' })
-    await expect(dialog).toBeVisible()
-    await expect(dialog).toContainText('What I see')
-    await expect(dialog).toContainText('Interviewer transcript: 3 lines, 2 questions.')
-    await expect(dialog.locator('.maya-coach-trigger').last()).toContainText('tokenization')
-    await dialog.getByLabel('Ask Maya about the interview').fill('What should I lead with?')
-    await dialog.getByRole('button', { name: 'Send' }).click()
-    await expect(dialog.locator('.maya-item.maya-say').last()).toContainText(
+    await expect(answers.locator('.maya-see')).toContainText('What I see')
+    await expect(answers.locator('.maya-see')).toContainText(
+      'Interviewer transcript: 3 lines, 2 questions.'
+    )
+    await expect(answers.locator('.maya-coach-trigger').last()).toContainText('tokenization')
+    await answers.getByLabel('Ask Maya about the interview').fill('What should I lead with?')
+    await answers.getByRole('button', { name: 'Send' }).click()
+    await expect(answers.locator('.maya-item.maya-say').last()).toContainText(
       'Lead with the AP trade-off',
       { timeout: 15_000 }
     )
-    await expect(dialog.locator('.maya-item.maya-user').last()).toContainText('What should I lead with?')
-    await smart.overlay.getByRole('button', { name: 'Close Maya coaching' }).click()
-    await expect(dialog).toHaveCount(0)
+    await expect(answers.locator('.maya-item.maya-user').last()).toContainText(
+      'What should I lead with?'
+    )
+
+    const answersHandle = await smart.app.browserWindow(answers)
+    expect(await answersHandle.evaluate((win) => win.isContentProtected())).toBe(true)
+    expect(await answersHandle.evaluate((win) => win.isResizable())).toBe(true)
+    const compact = await answersHandle.evaluate((win) => win.getBounds())
+    await answers.getByRole('button', { name: 'Expand Maya answers window' }).click()
+    await expect(answers.getByRole('button', { name: 'Restore Maya answers window' })).toBeVisible()
+    await expect
+      .poll(async () => (await answersHandle.evaluate((win) => win.getBounds())).width)
+      .toBeGreaterThan(compact.width)
+    await expect
+      .poll(async () => (await answersHandle.evaluate((win) => win.getBounds())).height)
+      .toBeGreaterThan(compact.height)
+    await answers.getByRole('button', { name: 'Restore Maya answers window' }).click()
+    await expect(answers.getByRole('button', { name: 'Expand Maya answers window' })).toBeVisible()
+    await expect
+      .poll(async () => (await answersHandle.evaluate((win) => win.getBounds())).width)
+      .toBe(compact.width)
+    await expect
+      .poll(async () => (await answersHandle.evaluate((win) => win.getBounds())).height)
+      .toBe(compact.height)
+
+    const ideHandle = await smart.app.browserWindow(smart.ide)
+    const overlayHandle = await smart.app.browserWindow(smart.overlay)
+    await ideHandle.evaluate((win) => win.close())
+    await expect.poll(() => ideHandle.evaluate((win) => win.isVisible())).toBe(false)
+    expect(await overlayHandle.evaluate((win) => win.isVisible())).toBe(true)
+    expect(await overlayHandle.evaluate((win) => win.isContentProtected())).toBe(true)
+    expect(await answersHandle.evaluate((win) => win.isVisible())).toBe(true)
+    expect(await answersHandle.evaluate((win) => win.isContentProtected())).toBe(true)
+    const afterIdeClosed = await answersHandle.evaluate((win) => win.getBounds())
+    expect(afterIdeClosed.width).toBe(compact.width)
+    expect(afterIdeClosed.height).toBe(compact.height)
+    await ideHandle.evaluate((win) => win.show())
+
+    await answers.getByRole('button', { name: 'Close Maya answers' }).click()
+    await expect
+      .poll(() => smart.app.windows().some((page) => page.url().includes('#maya-answers')))
+      .toBe(false)
 
     const modes = smart.overlay.locator('.composer .modes')
     await modes.locator('button.mode').nth(1).click()

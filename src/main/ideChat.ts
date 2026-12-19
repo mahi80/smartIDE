@@ -110,6 +110,19 @@ import {
   loadWorkspaceRulesPrompt,
   rememberProject
 } from './projectKnowledge'
+import {
+  SESSION_MEMORY_FRAMES,
+  formatSessionMemoryPrompt,
+  selectSessionFrames
+} from './sessionMemoryCore'
+import type { ScreenFrame } from './screenMemoryCore'
+
+export interface SessionMemorySnapshot {
+  transcript: string
+  frames: ReadonlyArray<ScreenFrame>
+}
+
+export type SessionMemoryProvider = () => Promise<SessionMemorySnapshot | null>
 
 const NO_KEY =
   'The repository chat needs an Anthropic or OpenRouter API key. Add one in the assistant overlay under Settings.'
@@ -885,7 +898,8 @@ export class IdeChatAgent {
     private readonly controlAgents?: AgentControlHandler,
     private readonly browserBridge?: ChatBrowserBridge,
     private readonly approvalProxy?: (id: string, command: string, cwd: string) => Promise<boolean>,
-    private readonly knowledgeDir = ''
+    private readonly knowledgeDir = '',
+    private readonly sessionMemory?: SessionMemoryProvider
   ) {}
 
   get isBusy(): boolean {
@@ -1126,10 +1140,27 @@ export class IdeChatAgent {
     const projectMemory = btwMode
       ? ''
       : await formatProjectMemoryForPrompt(this.knowledgeDir, roots).catch(() => '')
+    const sessionSnapshot =
+      !btwMode && !grillMode && this.sessionMemory
+        ? await this.sessionMemory().catch(() => null)
+        : null
+    const memoryFrames = sessionSnapshot
+      ? selectSessionFrames(sessionSnapshot.frames, SESSION_MEMORY_FRAMES)
+      : []
+    const memoryNote = sessionSnapshot
+      ? formatSessionMemoryPrompt({
+          transcript: sessionSnapshot.transcript,
+          frames: sessionSnapshot.frames,
+          attachedCount: memoryFrames.length
+        })
+      : ''
     const mark = this.history.length
     this.history.push({
       role: 'user',
-      content: buildUserMessage(prompt, context, roots, attachments, protocolActive)
+      content: buildUserMessage(prompt, context, roots, attachments, protocolActive, {
+        note: memoryNote,
+        images: memoryFrames
+      })
     })
 
     const graphAvailable = !btwMode && !grillMode && this.graphRoots.length > 0
@@ -2782,7 +2813,8 @@ export class IdeChatAgent {
       undefined,
       undefined,
       (approvalId, command, cwd) => this.requestApproval(approvalId, command, cwd),
-      this.knowledgeDir
+      this.knowledgeDir,
+      this.sessionMemory
     )
     this.childAgents.add(child)
     try {
@@ -3056,7 +3088,8 @@ function buildUserMessage(
   context: ChatContext,
   roots: string[],
   attachments: ChatAttachment[] = [],
-  protocolActive = false
+  protocolActive = false,
+  sessionMemory?: { note: string; images: ReadonlyArray<{ data: string }> }
 ): string | Anthropic.ContentBlockParam[] {
   const parts: string[] = [
     `Open project folders:\n${roots.map((root) => `- ${root}`).join('\n')}`
@@ -3089,6 +3122,7 @@ function buildUserMessage(
       `${label}: ${item.name}${item.path ? ` (${item.path})` : ''}:\n~~~\n${item.text}\n~~~`
     )
   }
+  if (sessionMemory?.note?.trim()) parts.push(sessionMemory.note.trim())
   if (context.memory?.trim()) parts.push(context.memory.trim())
   if (context.appContext?.trim()) {
     parts.push(
@@ -3100,7 +3134,8 @@ function buildUserMessage(
   )
   parts.push(`User request:\n${prompt}`)
   const text = parts.join('\n\n')
-  if (!attachmentParts.images.length) return text
+  const memoryImages = sessionMemory?.images ?? []
+  if (!attachmentParts.images.length && !memoryImages.length) return text
   const blocks: Anthropic.ContentBlockParam[] = [{ type: 'text', text }]
   for (const image of attachmentParts.images) {
     blocks.push({
@@ -3108,6 +3143,16 @@ function buildUserMessage(
       source: {
         type: 'base64',
         media_type: image.mediaType as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp',
+        data: image.data
+      }
+    })
+  }
+  for (const image of memoryImages) {
+    blocks.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: 'image/jpeg',
         data: image.data
       }
     })

@@ -58,6 +58,9 @@ import type {
   McpServerConfig,
   McpServerView,
   MayaAnswerResult,
+  MayaAnswersCommand,
+  MayaAnswersExpandResult,
+  MayaAnswersState,
   MayaAskRequest,
   MayaGapRequest,
   MayaGapResult,
@@ -141,6 +144,7 @@ contextBridge.exposeInMainWorld('smartide', {
   showOverlay: () => ipcRenderer.invoke(IPC.windowShowOverlay),
   showRunsMonitor: () => ipcRenderer.invoke(IPC.windowShowRuns),
   showInterviewer: () => ipcRenderer.invoke(IPC.windowShowInterviewer),
+  showMayaAnswers: () => ipcRenderer.invoke(IPC.windowShowMayaAnswers),
   guide: {
     onPointer: (callback: (pointer: GuidePointer) => void) =>
       subscribe(IPC.guidePointer, callback)
@@ -205,6 +209,21 @@ contextBridge.exposeInMainWorld('smartide', {
     cancelGuide: () => ipcRenderer.invoke(IPC.mayaGuideCancel),
     onDelta: (callback: (delta: string) => void) => subscribe(IPC.mayaDelta, callback),
     onShow: (callback: () => void) => subscribe(IPC.mayaShow, callback)
+  },
+  mayaAnswers: {
+    state: () => ipcRenderer.invoke(IPC.mayaAnswersStateGet) as Promise<MayaAnswersState | null>,
+    publish: (state: MayaAnswersState) => ipcRenderer.send(IPC.mayaAnswersPublish, state),
+    onState: (callback: (state: MayaAnswersState) => void) =>
+      subscribe(IPC.mayaAnswersState, callback),
+    command: (command: MayaAnswersCommand) => ipcRenderer.send(IPC.mayaAnswersCommand, command),
+    onCommand: (callback: (command: MayaAnswersCommand) => void) =>
+      subscribe(IPC.mayaAnswersCommand, callback),
+    toggleExpand: () =>
+      ipcRenderer.invoke(IPC.mayaAnswersToggleExpand) as Promise<MayaAnswersExpandResult | null>
+  },
+  sessionMemory: {
+    get: () => ipcRenderer.invoke(IPC.sessionMemoryGet) as Promise<boolean>,
+    set: (enabled: boolean) => ipcRenderer.invoke(IPC.sessionMemorySet, enabled) as Promise<boolean>
   },
   toggleMaximize: () => ipcRenderer.invoke(IPC.windowToggleMaximize) as Promise<boolean>,
   resizeOverlay: (size: { width?: number; height?: number; reset?: boolean }) =>

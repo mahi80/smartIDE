@@ -4,6 +4,7 @@ import {
   DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
   FirstResponseTimeoutError,
   ProviderFallbackError,
+  answerProviderOrder,
   firstResponseTimeoutMs,
   runAttempt,
   runWithFallback,
@@ -248,4 +249,60 @@ test('runAttempt reports a timeout and aborts the attempt signal', async () => {
     (error) => error instanceof FirstResponseTimeoutError && error.label === 'OpenRouter'
   )
   assert.equal(aborted, true)
+})
+
+test('answerProviderOrder puts Claude first and Qoder right behind it', () => {
+  assert.deepEqual(
+    answerProviderOrder({
+      provider: 'qoder',
+      hasAnthropicKey: true,
+      hasClaudeCli: true,
+      hasQoderCli: true,
+      hasOpenRouterKey: true
+    }),
+    ['anthropic', 'claude-cli', 'qoder', 'openrouter']
+  )
+  assert.deepEqual(
+    answerProviderOrder({
+      provider: 'qoder',
+      hasAnthropicKey: false,
+      hasClaudeCli: true,
+      hasQoderCli: true,
+      hasOpenRouterKey: false
+    }),
+    ['claude-cli', 'qoder']
+  )
+  assert.deepEqual(
+    answerProviderOrder({
+      provider: 'claude-cli',
+      hasAnthropicKey: true,
+      hasClaudeCli: true,
+      hasQoderCli: true,
+      hasOpenRouterKey: false
+    }),
+    ['claude-cli', 'anthropic', 'qoder']
+  )
+  assert.deepEqual(
+    answerProviderOrder({
+      provider: 'anthropic',
+      hasAnthropicKey: true,
+      hasClaudeCli: false,
+      hasQoderCli: true,
+      hasOpenRouterKey: false
+    }),
+    ['anthropic', 'qoder']
+  )
+})
+
+test('answerProviderOrder keeps an explicitly chosen non-Claude provider first', () => {
+  assert.deepEqual(
+    answerProviderOrder({
+      provider: 'gemini',
+      hasAnthropicKey: false,
+      hasClaudeCli: true,
+      hasQoderCli: true,
+      hasOpenRouterKey: false
+    }),
+    ['configured', 'claude-cli', 'qoder']
+  )
 })

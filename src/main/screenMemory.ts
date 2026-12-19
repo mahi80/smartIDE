@@ -25,8 +25,10 @@ function signatureOf(data: string): Uint8Array | null {
   }
 }
 
-export function createScreenRecorder(): ScreenRecorder {
-  const memory = new ScreenMemory()
+export function createScreenRecorder(
+  options: { onFrame?: (frame: ScreenFrame) => void } = {}
+): ScreenRecorder {
+  const memory = new ScreenMemory((frame) => options.onFrame?.(frame))
   let timer: ReturnType<typeof setInterval> | null = null
   let capturing = false
 

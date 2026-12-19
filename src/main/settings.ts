@@ -57,6 +57,7 @@ interface StoredSettings {
   wslDistro?: string
   overlayClickThrough?: boolean
   teamLeadReview?: boolean
+  sessionMemory?: boolean
   permissionPreset?: PermissionPreset
 }
 
@@ -429,6 +430,18 @@ export function saveGitlabToken(token: string): SettingsStatus {
 
 export function resolveOverlayClickThrough(): boolean {
   return readSettings().overlayClickThrough === true
+}
+
+export function resolveSessionMemoryEnabled(): boolean {
+  return readSettings().sessionMemory !== false
+}
+
+export function saveSessionMemoryEnabled(enabled: boolean): boolean {
+  const settings = readSettings()
+  if (enabled) delete settings.sessionMemory
+  else settings.sessionMemory = false
+  writeSettings(settings)
+  return enabled
 }
 
 export function resolveTeamLeadReview(): boolean {

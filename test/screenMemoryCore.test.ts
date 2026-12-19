@@ -80,6 +80,19 @@ test('screen memory returns earlier distinct frames oldest first', () => {
   assert.equal(memory.size, 0)
 })
 
+test('screen memory seeds persisted frames, emits stored frames and returns all oldest first', () => {
+  const stored: string[] = []
+  const memory = new ScreenMemory((frame) => stored.push(frame.data))
+  memory.seed([frame(3_000, 'three'), frame(1_000, 'one'), frame(2_000, 'two'), frame(2_500, 'two')])
+  assert.deepEqual(
+    memory.all().map((item) => item.data),
+    ['one', 'two', 'three']
+  )
+  assert.equal(memory.add(frame(4_000, 'three'), null), false)
+  assert.equal(memory.add(frame(5_000, 'four'), null), true)
+  assert.deepEqual(stored, ['four'])
+})
+
 test('screen signature diff counts only noticeably changed pixels', () => {
   const previous = signature([])
   const next = signature([

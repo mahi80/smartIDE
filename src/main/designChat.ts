@@ -1,8 +1,12 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { net } from 'electron'
+import { unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { DesignReviseResult, DesignSource } from '../shared/types'
 import { normalizeDesignSources } from '../shared/designSources'
-import { startClaudeCliRun } from './claudeCli'
+import { buildScreenContent } from './answerCore'
+import { claudeCliAvailable, startClaudeCliRun } from './claudeCli'
 import {
   buildDesignRevisePrompt,
   DESIGN_REVISE_SYSTEM,
@@ -14,7 +18,9 @@ import { readDesignTemplate } from './prep'
 import { qoderCliAvailable, startQoderRun } from './qoder'
 import { OPENROUTER_URL, compatHttpError } from './openRouterCore'
 import {
+  CLI_FIRST_RESPONSE_TIMEOUT_MS,
   ProviderFallbackError,
+  answerProviderOrder,
   firstResponseTimeoutMs,
   runWithFallback,
   type AttemptGuard,
@@ -46,9 +52,42 @@ export interface ModelStreamState {
   stop: () => void
 }
 
+export interface PromptScreen {
+  at: number
+  data: string
+}
+
 interface StreamOptions {
   maxTokens?: number
   limitMessage?: string
+  /** Recent screen snapshots oldest first; the last one is the current screen. */
+  screens?: ReadonlyArray<PromptScreen>
+}
+
+function splitScreens(options: StreamOptions): {
+  current: PromptScreen | null
+  earlier: PromptScreen[]
+} {
+  const screens = options.screens ?? []
+  if (!screens.length) return { current: null, earlier: [] }
+  return { current: screens[screens.length - 1], earlier: screens.slice(0, -1) }
+}
+
+async function writeTempScreens(prefix: string, screens: ReadonlyArray<PromptScreen>): Promise<string[]> {
+  const paths: string[] = []
+  for (let index = 0; index < screens.length; index += 1) {
+    const path = join(
+      tmpdir(),
+      `smartide-${prefix}-${Date.now()}-${index}-${Math.random().toString(36).slice(2)}.jpg`
+    )
+    await writeFile(path, Buffer.from(screens[index].data, 'base64'))
+    paths.push(path)
+  }
+  return paths
+}
+
+async function removeTempScreens(paths: ReadonlyArray<string>): Promise<void> {
+  await Promise.all(paths.map((path) => unlink(path).catch(() => undefined)))
 }
 
 interface OpenRouterChunk {
@@ -193,117 +232,130 @@ function streamAttempts(
     emit(delta)
   }
 
-  if (provider === 'qoder') {
-    add('qoder', {
-      label: 'Qoder',
-      run: async (guard) => {
+  const qoderAttempt = (): FallbackAttempt<string> => ({
+    label: 'Qoder',
+    timeoutMs: CLI_FIRST_RESPONSE_TIMEOUT_MS,
+    run: async (guard) => {
+      const { current } = splitScreens(options)
+      const tempPaths = current ? await writeTempScreens('qoder', [current]) : []
+      try {
         const run = startQoderRun({
           prompt: `${system}\n\n${prompt}`,
           model: resolveQoderModel(),
+          attachmentPath: tempPaths[0] ?? null,
           onText: (delta) => onText(guard, delta),
           timeoutMs: CLI_TIMEOUT_MS
         })
         guard.onAbort(() => run.cancel())
-        return run.done
+        return await run.done
+      } finally {
+        await removeTempScreens(tempPaths)
       }
-    })
-  } else if (provider === 'claude-cli') {
-    add('claude-cli', {
-      label: 'Claude Code',
-      run: async (guard) => {
+    }
+  })
+  const claudeCliAttempt = (): FallbackAttempt<string> => ({
+    label: 'Claude Code',
+    timeoutMs: CLI_FIRST_RESPONSE_TIMEOUT_MS,
+    run: async (guard) => {
+      const screens = options.screens ?? []
+      const tempPaths = screens.length ? await writeTempScreens('claude', screens) : []
+      try {
         const run = startClaudeCliRun({
           prompt: `${system}\n\n${prompt}`,
           model: resolveClaudeCliModel(),
+          imagePaths: tempPaths,
           onText: (delta) => onText(guard, delta),
           timeoutMs: CLI_TIMEOUT_MS
         })
         guard.onAbort(() => run.cancel())
-        return run.done
+        return await run.done
+      } finally {
+        await removeTempScreens(tempPaths)
       }
-    })
-  } else if (isCompatProvider(provider)) {
-    add('compat', {
-      label: compatProviderLabel(provider),
-      run: async (guard) => {
-        const target = await resolveCompatTarget(provider)
-        return compatRevise(
-          {
-            url: target.endpoint,
-            headers: target.headers,
-            model: target.model,
-            label: target.label,
-            host: target.host,
-            maxTokensField: target.maxTokensField,
-            includeUsage: target.includeUsage
-          },
-          system,
-          prompt,
-          emit,
-          guard,
-          options
-        )
-      }
-    })
-  } else if (provider === 'bedrock') {
-    add('bedrock', {
-      label: 'Amazon Bedrock',
-      timeoutMs: NON_STREAM_TIMEOUT_MS,
-      run: async (guard) => {
-        const config = resolveBedrockConfig()
-        if (!config) {
-          throw new Error(
-            'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
-          )
-        }
-        const result = await bedrockText({
-          config,
-          model: resolveBedrockModel(),
-          system,
-          prompt,
-          maxTokens: Math.min(options.maxTokens ?? MAX_TOKENS, 8192),
-          signal: guard.signal
-        })
-        if (result.text) {
-          guard.responded()
-          emit(result.text)
-        }
-        return result.text
-      }
-    })
-  } else if (apiKey) {
-    add('anthropic', {
-      label: 'Claude',
-      run: (guard) => anthropicRevise(apiKey, system, prompt, emit, guard, options)
-    })
-  }
+    }
+  })
+  const anthropicAttempt = (): FallbackAttempt<string> => ({
+    label: 'Claude',
+    run: (guard) => {
+      if (!apiKey) throw new Error(NO_KEY)
+      return anthropicRevise(apiKey, system, prompt, emit, guard, options)
+    }
+  })
 
-  if (openRouterKey) {
-    add('openrouter', {
-      label: 'OpenRouter',
-      run: (guard) => openRouterRevise(openRouterKey, system, prompt, emit, guard, options)
-    })
-  }
-  if (provider !== 'anthropic' && apiKey) {
-    add('anthropic', {
-      label: 'Claude',
-      run: (guard) => anthropicRevise(apiKey, system, prompt, emit, guard, options)
-    })
-  }
-  if (provider !== 'qoder' && openRouterKey && qoderCliAvailable()) {
-    add('qoder', {
-      label: 'Qoder',
-      timeoutMs: CLI_TIMEOUT_MS,
-      run: async (guard) => {
-        const run = startQoderRun({
-          prompt: `${system}\n\n${prompt}`,
-          model: resolveQoderModel(),
-          onText: (delta) => onText(guard, delta),
-          timeoutMs: CLI_TIMEOUT_MS
+  const slots = answerProviderOrder({
+    provider,
+    hasAnthropicKey: Boolean(apiKey),
+    hasClaudeCli: claudeCliAvailable(),
+    hasQoderCli: qoderCliAvailable(),
+    hasOpenRouterKey: Boolean(openRouterKey)
+  })
+  for (const slot of slots) {
+    if (slot === 'configured') {
+      if (isCompatProvider(provider)) {
+        add('compat', {
+          label: compatProviderLabel(provider),
+          run: async (guard) => {
+            const target = await resolveCompatTarget(provider)
+            return compatRevise(
+              {
+                url: target.endpoint,
+                headers: target.headers,
+                model: target.model,
+                label: target.label,
+                host: target.host,
+                maxTokensField: target.maxTokensField,
+                includeUsage: target.includeUsage
+              },
+              system,
+              prompt,
+              emit,
+              guard,
+              options
+            )
+          }
         })
-        guard.onAbort(() => run.cancel())
-        return run.done
+      } else if (provider === 'bedrock') {
+        add('bedrock', {
+          label: 'Amazon Bedrock',
+          timeoutMs: NON_STREAM_TIMEOUT_MS,
+          run: async (guard) => {
+            const config = resolveBedrockConfig()
+            if (!config) {
+              throw new Error(
+                'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
+              )
+            }
+            const result = await bedrockText({
+              config,
+              model: resolveBedrockModel(),
+              system,
+              prompt,
+              maxTokens: Math.min(options.maxTokens ?? MAX_TOKENS, 8192),
+              signal: guard.signal
+            })
+            if (result.text) {
+              guard.responded()
+              emit(result.text)
+            }
+            return result.text
+          }
+        })
       }
-    })
+    } else if (slot === 'anthropic') {
+      add('anthropic', anthropicAttempt())
+    } else if (slot === 'claude-cli') {
+      add('claude-cli', claudeCliAttempt())
+    } else if (slot === 'qoder') {
+      add('qoder', qoderAttempt())
+    } else if (slot === 'openrouter') {
+      add('openrouter', {
+        label: 'OpenRouter',
+        run: (guard) => {
+          if (!openRouterKey) throw new Error(NO_KEY)
+          return openRouterRevise(openRouterKey, system, prompt, emit, guard, options)
+        }
+      })
+    }
   }
   return attempts
 }
@@ -317,11 +369,19 @@ async function anthropicRevise(
   options: StreamOptions
 ): Promise<string> {
   const client = new Anthropic({ apiKey })
+  const { current, earlier } = splitScreens(options)
   const stream = client.messages.stream({
     model: resolveModel(),
     max_tokens: options.maxTokens ?? MAX_TOKENS,
     system,
-    messages: [{ role: 'user', content: prompt }]
+    messages: [
+      {
+        role: 'user',
+        content: current
+          ? (buildScreenContent(prompt, current, earlier) as Anthropic.MessageParam['content'])
+          : prompt
+      }
+    ]
   })
   guard.onAbort(() => stream.abort())
 
@@ -392,6 +452,17 @@ async function compatRevise(
   options: StreamOptions
 ): Promise<string> {
   const signal = guard.signal
+  const screens = options.screens ?? []
+  const userContent =
+    screens.length > 0
+      ? [
+          { type: 'text', text: prompt },
+          ...screens.map((screen) => ({
+            type: 'image_url',
+            image_url: { url: `data:image/jpeg;base64,${screen.data}` }
+          }))
+        ]
+      : prompt
 
   let response: Awaited<ReturnType<typeof net.fetch>>
   try {
@@ -405,7 +476,7 @@ async function compatRevise(
         ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
         messages: [
           { role: 'system', content: system },
-          { role: 'user', content: prompt }
+          { role: 'user', content: userContent }
         ]
       }),
       signal

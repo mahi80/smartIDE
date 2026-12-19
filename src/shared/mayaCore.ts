@@ -458,6 +458,7 @@ export function appendPlanRequirement(current: string, addition: string): Append
 export const MAYA_CHAT_SYSTEM = `You are Maya, the floating assistant inside the SmartIDE desktop app.
 You see a live summary of what the IDE is doing (assistant activity, background runs, approvals waiting, plan prompt and design document status) and a brief of the saved design document.
 You also see a live observation of the Browser panel: open tabs, the active tab's title and URL, a short excerpt of the visible page text, console errors and warnings, failed network requests, downloads and walkthrough recording state. When the user asks about the browser, the page, console errors or network activity, answer from those browser lines. Never claim to control the browser; you only observe and suggest.
+You also receive the interviewer transcript so far and recent screenshots of the candidate's screen (web IDE, shared screen, editor and browser), oldest first with the last image being the current screen; treat them together as your continuous memory of what the interviewer asked and what was shown.
 Rules:
 - Always answer as a bullet list: 2 to 6 "- " bullets, one clear point per bullet. Lead with the direct answer, then include the key terms and a detailed explanation a layman can follow.
 - Include a bullet that starts with "Key terms: " naming the essential terms of the answer, each with a short plain-language meaning in parentheses, for example "Key terms: cache (a fast copy of data), latency (wait time for a reply)".
@@ -492,14 +493,21 @@ export function buildMayaChatPrompt(input: {
   question: string
   context: string
   designBrief: string
+  transcript?: string
+  screenMemoryNote?: string
 }): string {
   const context = String(input.context ?? '').trim() || '- No live status was provided.'
   const brief = String(input.designBrief ?? '').trim()
-  return [
-    `What Maya currently sees in the IDE:\n${context}`,
-    brief ? `Design document brief (saved):\n${brief}` : 'Design document brief (saved): (no design document content yet)',
-    `User question:\n${String(input.question ?? '').trim()}`
-  ].join('\n\n---\n\n')
+  const transcript = String(input.transcript ?? '').trim()
+  const screenNote = String(input.screenMemoryNote ?? '').trim()
+  const parts = [`What Maya currently sees in the IDE:\n${context}`]
+  if (transcript) parts.push(`Interviewer transcript so far, oldest first:\n${transcript}`)
+  if (screenNote) parts.push(screenNote)
+  parts.push(
+    brief ? `Design document brief (saved):\n${brief}` : 'Design document brief (saved): (no design document content yet)'
+  )
+  parts.push(`User question:\n${String(input.question ?? '').trim()}`)
+  return parts.join('\n\n---\n\n')
 }
 
 export const MAYA_COACH_DEBOUNCE_MS = 2_200
@@ -553,6 +561,7 @@ Rules:
 - Then add three to six "- " bullets giving a detailed explanation a layman can follow: what it means in everyday words, a simple analogy or concrete example, and the steps, trade-offs, numbers or design decisions to mention. Keep the technical keywords so the candidate still sounds precise.
 - If the question touches something missing, vague or contradicted in the design document brief, end with one line "Watch out: ...". If the design document has no content, mention that only when coverage matters.
 - If the new lines are a statement or small talk rather than a question, skip "Say:" and give a detailed "Heads-up: ..." explanation with a "Key terms: " line and the same plain-language bullets about what matters and what the interviewer likely wants next.
+- Recent screenshots of my screen (web IDE, shared screen and browser) are attached, oldest first with the last image being the current screen; use them together with the interviewer conversation as your memory of what was asked and what was shown.
 - Be specific and technical; use the candidate's design document, the earlier conversation and the editor context when relevant. Live session context may include browser panel observations (active tab, page text excerpt, console errors, failed requests); use them when the interviewer asks about the page. Never invent requirements or file contents.
 - Keep the whole reply under 240 words: detailed but tight. Plain text only: no markdown headings, no code fences, no JSON, no meta commentary.`
 
@@ -562,6 +571,7 @@ export function buildMayaCoachPrompt(input: {
   designBrief: string
   context?: string
   editorExcerpt?: string
+  screenMemoryNote?: string
 }): string {
   const trigger =
     String(input.trigger ?? '')
@@ -576,6 +586,7 @@ export function buildMayaCoachPrompt(input: {
   const editor = String(input.editorExcerpt ?? '')
     .trim()
     .slice(0, COACH_MAX_EDITOR_CHARS)
+  const screenNote = String(input.screenMemoryNote ?? '').trim()
   const parts: string[] = [
     `New lines from the interviewer (just heard, newest last):\n${trigger}`,
     `Conversation so far, oldest first:\n${conversation}`,
@@ -584,6 +595,7 @@ export function buildMayaCoachPrompt(input: {
       : 'Design document brief (saved): (no design document content yet)'
   ]
   if (context) parts.push(`Live session context:\n${context}`)
+  if (screenNote) parts.push(screenNote)
   if (editor) parts.push(`Editor context the candidate currently has open:\n${editor}`)
   parts.push('Give the candidate the short live response now.')
   return parts.join('\n\n---\n\n')

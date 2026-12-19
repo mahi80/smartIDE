@@ -503,6 +503,55 @@ export interface MayaAnswerResult {
   canceled?: boolean
 }
 
+export type MayaAnswerEntry =
+  | { id: number; kind: 'user'; text: string }
+  | {
+      id: number
+      kind: 'coach'
+      trigger: string
+      text: string
+      streaming?: boolean
+      error?: boolean
+      placeholder?: string
+    }
+  | {
+      id: number
+      kind: 'maya'
+      text: string
+      streaming?: boolean
+      error?: boolean
+      placeholder?: string
+    }
+
+export interface MayaAnswerSignal {
+  tone: 'ok' | 'warn' | 'info' | 'error'
+  text: string
+}
+
+export interface MayaAnswersState {
+  active: boolean
+  entries: MayaAnswerEntry[]
+  coachOn: boolean
+  busy: boolean
+  mood: MayaMood
+  headline: string
+  signals: MayaAnswerSignal[]
+  transcriptCount: number
+  questionCount: number
+}
+
+export type MayaAnswersCommand =
+  | { type: 'ask'; text: string }
+  | { type: 'suggest' }
+  | { type: 'stop' }
+  | { type: 'clear' }
+  | { type: 'set-coach'; value: boolean }
+
+export interface MayaAnswersExpandResult {
+  expanded: boolean
+  bounds: { x: number; y: number; width: number; height: number } | null
+}
+
 export interface ChatAttachment {
   name: string
   mediaType: string
@@ -1405,6 +1454,7 @@ export interface SmartIdeApi {
   showOverlay(): Promise<unknown>
   showRunsMonitor(): Promise<unknown>
   showInterviewer(): Promise<unknown>
+  showMayaAnswers(): Promise<unknown>
   guide: {
     onPointer(cb: (pointer: GuidePointer) => void): () => void
   }
@@ -1434,6 +1484,18 @@ export interface SmartIdeApi {
     cancelGuide(): Promise<unknown>
     onDelta(callback: (delta: string) => void): () => void
     onShow(callback: () => void): () => void
+  }
+  mayaAnswers: {
+    state(): Promise<MayaAnswersState | null>
+    publish(state: MayaAnswersState): void
+    onState(cb: (state: MayaAnswersState) => void): () => void
+    command(command: MayaAnswersCommand): void
+    onCommand(cb: (command: MayaAnswersCommand) => void): () => void
+    toggleExpand(): Promise<MayaAnswersExpandResult | null>
+  }
+  sessionMemory: {
+    get(): Promise<boolean>
+    set(enabled: boolean): Promise<boolean>
   }
   toggleMaximize(): Promise<boolean>
   resizeOverlay(size: OverlayResizeRequest): Promise<OverlayBounds | null>
