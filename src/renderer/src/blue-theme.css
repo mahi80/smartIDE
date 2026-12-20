@@ -936,3 +936,21 @@ html[data-theme='blue'] .memory-form input {
   background: #0a1b36;
   color: #e6f0ff;
 }
+
+/* QA mode blue overrides */
+html[data-theme='blue'] .qa-toolbar,
+html[data-theme='blue'] .qa-side,
+html[data-theme='blue'] .qa-check,
+html[data-theme='blue'] .qa-meta-grid > div,
+html[data-theme='blue'] .qa-audit-grid > div { background: rgba(222, 235, 255, 0.05); }
+html[data-theme='blue'] .qa-root select,
+html[data-theme='blue'] .qa-chip,
+html[data-theme='blue'] .qa-command-list code { background: rgba(222, 235, 255, 0.06); color: var(--text); }
+html[data-theme='blue'] .qa-req-table th { background: rgba(222, 235, 255, 0.06); }
+html[data-theme='blue'] .qa-output pre { background: rgba(0, 0, 0, 0.25); }
+html[data-theme='blue'] .qa-pill.running { color: #85b8ff; border-color: rgba(56, 139, 255, 0.5); background: rgba(56, 139, 255, 0.16); }
+html[data-theme='blue'] .qa-pill.passed { color: #57d9a3; border-color: rgba(56, 178, 96, 0.41); background: rgba(80, 200, 120, 0.12); }
+html[data-theme='blue'] .qa-pill.failed,
+html[data-theme='blue'] .qa-pill.error { color: #ff8f8f; border-color: rgba(205, 29, 29, 0.41); background: rgba(230, 116, 116, 0.11); }
+html[data-theme='blue'] .qa-pill.cancelled,
+html[data-theme='blue'] .qa-pill.partial { color: #f5c26b; border-color: rgba(205, 146, 29, 0.36); background: rgba(228, 186, 101, 0.09); }

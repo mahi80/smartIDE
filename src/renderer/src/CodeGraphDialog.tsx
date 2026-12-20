@@ -12,6 +12,7 @@ import { cleanError } from './errors'
 interface Props {
   projects: { root: string; name: string }[]
   initialRoot: string
+  allowExport?: boolean
   onClose: () => void
 }
 
@@ -126,7 +127,7 @@ function edgePath(from: NodePosition, to: NodePosition): string {
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
 }
 
-export function CodeGraphDialog({ projects, initialRoot, onClose }: Props): ReactElement {
+export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onClose }: Props): ReactElement {
   const firstRoot = initialRoot || projects[0]?.root || ''
   const [root, setRoot] = useState(firstRoot)
   const [graph, setGraph] = useState<CodeGraph | null>(null)
@@ -136,6 +137,9 @@ export function CodeGraphDialog({ projects, initialRoot, onClose }: Props): Reac
   const [selectedNode, setSelectedNode] = useState<string | null>(null)
   const [selectedReq, setSelectedReq] = useState<string | null>(null)
   const [filter, setFilter] = useState<RequirementFilter>('all')
+  const [exporting, setExporting] = useState(false)
+  const [exportNotice, setExportNotice] = useState<string | null>(null)
+  const [exportFailed, setExportFailed] = useState(false)
 
   useEffect(() => {
     if (!root) {
@@ -148,6 +152,8 @@ export function CodeGraphDialog({ projects, initialRoot, onClose }: Props): Reac
     setError(null)
     setSelectedNode(null)
     setSelectedReq(null)
+    setExportNotice(null)
+    setExportFailed(false)
     void window.smartide.codeGraph
       .build(root)
       .then((next) => {
@@ -225,6 +231,23 @@ export function CodeGraphDialog({ projects, initialRoot, onClose }: Props): Reac
     setSelectedReq((current) => (current === id ? null : id))
   }
 
+  const exportBundle = async (): Promise<void> => {
+    if (!root || exporting) return
+    setExporting(true)
+    setExportNotice(null)
+    setExportFailed(false)
+    try {
+      const saved = await window.smartide.knowledgeBundle.export(root)
+      setExportFailed(false)
+      setExportNotice(saved ? `Saved ${saved.name}` : 'Export canceled.')
+    } catch (exportError) {
+      setExportFailed(true)
+      setExportNotice(cleanError(exportError))
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const nodeIsDim = (node: CodeGraphNode): boolean => {
     if (selectedNode) {
       return (
@@ -275,6 +298,16 @@ export function CodeGraphDialog({ projects, initialRoot, onClose }: Props): Reac
                 ))}
               </select>
             )}
+            {allowExport && (
+              <button
+                className="ide-mini"
+                onClick={() => void exportBundle()}
+                disabled={loading || exporting || !graph}
+                title="Save an Open Knowledge Format (OKF) Markdown bundle as a zip"
+              >
+                {exporting ? 'Exporting…' : 'Export knowledge bundle'}
+              </button>
+            )}
             <button
               className="ide-mini"
               onClick={() => setRefreshNonce((value) => value + 1)}
@@ -315,6 +348,14 @@ export function CodeGraphDialog({ projects, initialRoot, onClose }: Props): Reac
                   {note}
                 </span>
               ))}
+              {exportNotice && (
+                <span
+                  className={`${exportFailed ? 'warn' : 'hint'} codegraph-export-note`}
+                  role="status"
+                >
+                  {exportNotice}
+                </span>
+              )}
             </div>
 
             <div className="codegraph-body">

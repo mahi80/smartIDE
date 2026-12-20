@@ -18,6 +18,7 @@ import { ArtifactsDialog } from './ArtifactsPanel'
 import { CheckpointsDialog } from './CheckpointsPanel'
 import { ProjectMemoryDialog } from './ProjectMemoryPanel'
 import { HubDialog } from './HubDialog'
+import QaDialog from './QaDialog'
 import { CloneDialog } from './CloneDialog'
 import { CodeGraphDialog } from './CodeGraphDialog'
 import { EditorPane } from './EditorPane'
@@ -69,6 +70,7 @@ export function IdeApp(): ReactElement {
   const [chatOpen, setChatOpen] = useState(true)
   const [browserOpen, setBrowserOpen] = useState(false)
   const [artifactsOpen, setArtifactsOpen] = useState(false)
+  const [qaOpen, setQaOpen] = useState(false)
   const [checkpointsOpen, setCheckpointsOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [hubOpen, setHubOpen] = useState(false)
@@ -678,6 +680,15 @@ export function IdeApp(): ReactElement {
           </button>
           {!isGuest && (
             <button
+              className={qaOpen ? 'on' : undefined}
+              onClick={() => setQaOpen(true)}
+              title="QA mode — isolated test runs, browser smoke and UI/UX audit, evidence report and fix handoff"
+            >
+              QA
+            </button>
+          )}
+          {!isGuest && (
+            <button
               onClick={() => setCheckpointsOpen(true)}
               disabled={projects.length === 0}
               title="Workspace checkpoints — changed files per agent turn and whole-workspace restore"
@@ -1062,6 +1073,29 @@ export function IdeApp(): ReactElement {
           }}
         />
       )}
+      {qaOpen && !isGuest && (
+        <QaDialog
+          projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
+          initialRoot={activeRoot}
+          onClose={() => setQaOpen(false)}
+          onOpenFile={(path) => {
+            void window.smartide
+              .readFile(path)
+              .then((file) => {
+                if (!file) return
+                loadNonceRef.current += 1
+                setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current })
+                setNotice(null)
+              })
+              .catch((err: unknown) => setNotice(cleanError(err)))
+          }}
+          onOpenRuns={(runId) => {
+            setQaOpen(false)
+            setFocusRun({ id: runId, at: Date.now() })
+            setRunsOpen(true)
+          }}
+        />
+      )}
       {checkpointsOpen && !isGuest && (
         <CheckpointsDialog
           projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
@@ -1079,6 +1113,7 @@ export function IdeApp(): ReactElement {
         <CodeGraphDialog
           projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
           initialRoot={graphOpen}
+          allowExport={!isGuest}
           onClose={() => setGraphOpen(null)}
         />
       )}

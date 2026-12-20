@@ -18,7 +18,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { execFile, execFileSync } from 'node:child_process'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { unwatchFile, watchFile } from 'node:fs'
-import { basename, join, resolve, sep } from 'node:path'
+import { basename, join, relative, resolve, sep } from 'node:path'
 import { IPC } from '../shared/ipc'
 import { MAX_MEET_SOURCES } from '../shared/meetingCore'
 import type {
@@ -91,6 +91,7 @@ import { listProjectMemory, rememberProject, removeProjectMemory } from './proje
 import { exportDiagnosticsBundle } from './diagnostics'
 import { recordChatUsage } from './telemetry'
 import { buildCodeGraphView } from './codeGraph'
+import { exportKnowledgeBundle } from './knowledgeBundle'
 import { normalizeChatAttachments } from '../shared/chatAttachments'
 import { normalizeAppOpenLink } from '../shared/mcpAppCore'
 import { handleMcpAppRequest } from './mcpApps'
@@ -119,6 +120,7 @@ import { GateRunner } from './gate'
 import { IdeChatAgent } from './ideChat'
 import { activateLicense, isLicenseBlocked, licenseStatus } from './license'
 import { PlanManager } from './plans'
+import { QaManager } from './qa'
 import { RunManager } from './runs'
 import { AppVerifier } from './verifier'
 import { checkForUpdates, getUpdateStatus, initUpdater, installUpdate } from './updater'
@@ -258,6 +260,7 @@ let mayaAnswersBoundsBeforeExpand: { x: number; y: number; width: number; height
 let runner: AgentRunner | null = null
 let chat: IdeChatAgent | null = null
 let runManager: RunManager | null = null
+let qaManager: QaManager | null = null
 let planManager: PlanManager | null = null
 let demoManager: DemoRunner | null = null
 let workflowManager: WorkflowManager | null = null
@@ -458,6 +461,7 @@ if (!gotLock) {
       verifier,
       () => resolveTeamLeadReview()
     )
+    qaManager = new QaManager((channel, ...args) => sendIde(channel, ...args), verifier, runManager)
     const gates = new GateRunner((dir, key) => verifier.verify({ id: key, root: dir, dir }))
     planManager = new PlanManager(
       (channel, ...args) => {
@@ -508,6 +512,8 @@ if (!gotLock) {
     pythonKernel.dispose()
     disposeTerminals()
     chat?.cancel()
+    qaManager?.dispose()
+    qaManager = null
     runManager?.dispose()
     appVerifier?.dispose()
     demoManager?.dispose()
@@ -1570,6 +1576,37 @@ function registerIpc(): void {
   ipcMain.handle(IPC.runsVerifyImage, (_event, id: unknown, name: unknown) => {
     if (!runManager) return null
     return runManager.verifyImage(String(id ?? ''), String(name ?? ''))
+  })
+
+  ipcMain.handle(IPC.qaStart, async (_event, root: unknown) => {
+    if (!qaManager) throw new Error('QA is not ready.')
+    if (collabGuest?.isActive) throw new Error('QA runs are host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    return qaManager.start(String(root ?? ''))
+  })
+
+  ipcMain.handle(IPC.qaList, () => {
+    if (!qaManager || collabGuest?.isActive) return []
+    return qaManager.list()
+  })
+
+  ipcMain.handle(IPC.qaCancel, (_event, id: unknown) => {
+    if (!qaManager || collabGuest?.isActive) return null
+    return qaManager.cancel(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.qaFix, async (_event, id: unknown) => {
+    if (!qaManager) throw new Error('QA is not ready.')
+    if (collabGuest?.isActive) throw new Error('Fix handoff is host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    return qaManager.fixHandoff(String(id ?? ''))
+  })
+
+  ipcMain.handle(IPC.qaImage, (_event, id: unknown, name: unknown) => {
+    if (!qaManager || collabGuest?.isActive) return null
+    return qaManager.image(String(id ?? ''), String(name ?? ''))
   })
 
   ipcMain.handle(IPC.plansStatus, () => {
@@ -2735,6 +2772,45 @@ function registerIpc(): void {
     const walkthroughs = browserController ? browserController.listWalkthroughs(projectRoot) : []
     const matrix = buildAcceptanceMatrix(doc.text, plans, runs, Date.now(), walkthroughs)
     return buildCodeGraphView(root, matrix, plans, runs)
+  })
+
+  ipcMain.handle(IPC.knowledgeBundleExport, async (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Knowledge bundle export is host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
+    const rawRoot = typeof root === 'string' ? root.trim() : ''
+    if (!rawRoot) throw new Error('Open a project folder before exporting a knowledge bundle.')
+    const projectRoot = resolve(rawRoot)
+    const doc = await readDesignDoc(projectRoot).catch(() => ({ path: '', text: '' }))
+    const { plans, runs } = await scopedPlansAndRuns(projectRoot)
+    const walkthroughs = browserController ? browserController.listWalkthroughs(projectRoot) : []
+    const matrix = buildAcceptanceMatrix(doc.text, plans, runs, Date.now(), walkthroughs)
+    const graph = await buildCodeGraphView(projectRoot, matrix, plans, runs)
+    const qaRuns = qaManager
+      ? (await qaManager.list().catch(() => [])).filter((run) => sameRoot(run.root, projectRoot))
+      : []
+    const memory = projectMemoryDir
+      ? await listProjectMemory(projectMemoryDir, projectRoot).catch(() => [])
+      : []
+    let designPath: string | null = null
+    if (doc.path) {
+      const rel = relative(projectRoot, doc.path)
+      if (rel && !rel.startsWith('..') && !rel.startsWith('/') && !rel.startsWith('\\')) {
+        designPath = rel.replace(/\\/g, '/')
+      }
+    }
+    return exportKnowledgeBundle(
+      {
+        root: projectRoot,
+        projectName: basename(projectRoot),
+        graph,
+        matrix,
+        qaRuns,
+        memory,
+        designPath
+      },
+      dialogParent()
+    )
   })
 
   ipcMain.handle(IPC.audioLinuxStart, (event) => linuxAudio.start(event.sender))

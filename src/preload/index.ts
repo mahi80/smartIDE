@@ -85,6 +85,8 @@ import type {
   Provider,
   PullRequestResult,
   PythonResult,
+  QaEvent,
+  QaRun,
   RemoteBrowseResult,
   RemoteCommandResult,
   RemoteHostRecord,
@@ -502,6 +504,15 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.runsVerifyImage, id, name) as Promise<string | null>,
     onEvent: (callback: (event: RunEvent) => void) => subscribe(IPC.runsEvent, callback)
   },
+  qa: {
+    start: (root: string) => ipcRenderer.invoke(IPC.qaStart, root) as Promise<QaRun>,
+    list: () => ipcRenderer.invoke(IPC.qaList) as Promise<QaRun[]>,
+    cancel: (id: string) => ipcRenderer.invoke(IPC.qaCancel, id) as Promise<QaRun | null>,
+    fixHandoff: (id: string) => ipcRenderer.invoke(IPC.qaFix, id) as Promise<QaRun>,
+    image: (id: string, name: string) =>
+      ipcRenderer.invoke(IPC.qaImage, id, name) as Promise<string | null>,
+    onEvent: (callback: (event: QaEvent) => void) => subscribe(IPC.qaEvent, callback)
+  },
   acceptance: {
     matrix: (root?: string | null) =>
       ipcRenderer.invoke(IPC.acceptanceMatrix, root ?? null) as Promise<AcceptanceMatrix>,
@@ -510,6 +521,10 @@ contextBridge.exposeInMainWorld('smartide', {
   },
   codeGraph: {
     build: (root: string) => ipcRenderer.invoke(IPC.codeGraphBuild, root) as Promise<CodeGraph>
+  },
+  knowledgeBundle: {
+    export: (root: string) =>
+      ipcRenderer.invoke(IPC.knowledgeBundleExport, root) as Promise<SavedFile | null>
   },
   eval: {
     runInterview: (maxQuestions?: number, root?: string | null) =>

@@ -1,4 +1,4 @@
-import type { VerifyCheck, VerifyReport } from '../shared/types'
+import type { QaUiAuditMetrics, VerifyCheck, VerifyReport } from '../shared/types'
 
 export const VERIFY_REPAIR_LIMIT = 1
 
@@ -22,6 +22,7 @@ export interface VerifyReportInput {
   consoleErrors: string[]
   failedRequests: string[]
   screenshots: string[]
+  audit?: QaUiAuditMetrics | null
   error?: string | null
 }
 
@@ -180,7 +181,8 @@ export function buildVerifyReport(input: VerifyReportInput): VerifyReport {
     failedRequests: [...input.failedRequests],
     screenshots: [...input.screenshots],
     summary: '',
-    error: input.error ?? null
+    error: input.error ?? null,
+    ...(input.audit ? { audit: input.audit } : {})
   }
   report.summary = summarizeVerifyReport(report)
   return report

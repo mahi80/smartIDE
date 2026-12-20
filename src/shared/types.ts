@@ -791,6 +791,23 @@ export interface VerifyCheck {
   detail: string
 }
 
+export interface QaUiAuditMetrics {
+  lang: string
+  images: number
+  imagesMissingAlt: number
+  unlabeledInputs: number
+  unnamedButtons: number
+  unnamedLinks: number
+  h1Count: number
+  headingJumps: number
+  landmarks: number
+  focusable: number
+  desktopOverflow: boolean
+  mobileOverflow: boolean
+  smallTapTargets: number
+  tinyTextCount: number
+}
+
 export interface VerifyReport {
   id: string
   status: VerifyStatus
@@ -804,7 +821,85 @@ export interface VerifyReport {
   screenshots: string[]
   summary: string
   error?: string | null
+  audit?: QaUiAuditMetrics | null
 }
+
+export type QaStatus = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled' | 'error'
+export type QaCheckStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped'
+export type QaCheckKind =
+  | 'test'
+  | 'typecheck'
+  | 'lint'
+  | 'build'
+  | 'ui'
+  | 'accessibility'
+  | 'responsive'
+export type QaIsolation = 'git-worktree' | 'copy'
+
+export interface QaCommand {
+  id: string
+  kind: 'test' | 'typecheck' | 'lint' | 'build'
+  title: string
+  command: string
+}
+
+export interface QaProfile {
+  root: string
+  name: string
+  stacks: string[]
+  packageManager: string | null
+  commands: QaCommand[]
+  appRecipe: DemoRecipe | null
+  uiCapable: boolean
+  notes: string[]
+}
+
+export interface QaCheck {
+  id: string
+  kind: QaCheckKind
+  title: string
+  command: string | null
+  status: QaCheckStatus
+  detail: string
+  output: string
+  durationMs: number | null
+}
+
+export interface QaRequirementResult {
+  requirementId: string
+  kind: RequirementKind
+  text: string
+  section: string
+  status: 'passed' | 'failed' | 'partial' | 'not-tested'
+  checks: string[]
+  evidence: string[]
+}
+
+export interface QaRun {
+  id: string
+  title: string
+  root: string
+  status: QaStatus
+  isolation: QaIsolation | null
+  profile: QaProfile | null
+  requirements: QaRequirementResult[]
+  checks: QaCheck[]
+  audit: QaUiAuditMetrics | null
+  screenshots: string[]
+  verifyId: string | null
+  reportPath: string | null
+  reportHtmlPath: string | null
+  summary: string
+  error: string | null
+  createdAt: number
+  startedAt: number | null
+  finishedAt: number | null
+  fixRunId: string | null
+}
+
+export type QaEvent =
+  | { type: 'status'; run: QaRun }
+  | { type: 'removed'; runId: string }
 
 export type RequirementKind =
   | 'functional'
@@ -1727,8 +1822,19 @@ export interface SmartIdeApi {
     matrix(root?: string | null): Promise<AcceptanceMatrix>
     exportPdf(root?: string | null): Promise<SavedFile | null>
   }
+  qa: {
+    start(root: string): Promise<QaRun>
+    list(): Promise<QaRun[]>
+    cancel(id: string): Promise<QaRun | null>
+    fixHandoff(id: string): Promise<QaRun>
+    image(id: string, name: string): Promise<string | null>
+    onEvent(cb: (event: QaEvent) => void): () => void
+  }
   codeGraph: {
     build(root: string): Promise<CodeGraph>
+  }
+  knowledgeBundle: {
+    export(root: string): Promise<SavedFile | null>
   }
   eval: {
     runInterview(maxQuestions?: number, root?: string | null): Promise<EvalReport>

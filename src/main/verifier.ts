@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { get as httpGet } from 'node:http'
-import { join } from 'node:path'
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { createServer, get as httpGet, type Server } from 'node:http'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { app, BrowserWindow, session } from 'electron'
-import type { VerifyReport } from '../shared/types'
+import type { DemoRecipe, QaUiAuditMetrics, VerifyReport } from '../shared/types'
 import { cleanChildEnv } from './childEnv'
 import { detectDemoRecipe, extractDemoUrl, normalizeDemoUrl } from './demoCore'
 import { readDemoFiles } from './demoRun'
@@ -22,6 +22,10 @@ export interface VerifyJob {
   dir: string
   signal?: AbortSignal
   startTimeoutMs?: number
+  audit?: boolean
+  port?: number
+  /** undefined auto-detects a recipe; null forces the built-in static preview. */
+  recipe?: DemoRecipe | null
 }
 
 const MAX_ERRORS = 30
@@ -75,18 +79,19 @@ function shortUrl(url: string): string {
   }
 }
 
-function spawnApp(dir: string, command: string): ChildProcess {
+function spawnApp(dir: string, command: string, extraEnv: Record<string, string> = {}): ChildProcess {
+  const env = cleanChildEnv(process.env, { FORCE_COLOR: '0', NO_COLOR: '1', BROWSER: 'none', ...extraEnv })
   if (process.platform === 'win32') {
     return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
       cwd: dir,
-      env: cleanChildEnv(process.env, { FORCE_COLOR: '0', NO_COLOR: '1', BROWSER: 'none' }),
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     })
   }
   return spawn(process.env.SHELL || '/bin/sh', ['-lc', command], {
     cwd: dir,
-    env: cleanChildEnv(process.env, { FORCE_COLOR: '0', NO_COLOR: '1', BROWSER: 'none' }),
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     detached: true
@@ -119,6 +124,173 @@ export function verifyArtifactsDir(id: string): string {
   return artifactsDir(id)
 }
 
+const STATIC_MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.pdf': 'application/pdf'
+}
+
+interface StaticPreview {
+  url: string
+  close: () => Promise<void>
+}
+
+function isInside(root: string, target: string): boolean {
+  const rel = relative(root, target)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+async function startStaticPreview(dir: string, requestedPort: number): Promise<StaticPreview> {
+  const root = await realpath(resolve(dir))
+  const indexFile = join(root, 'index.html')
+  const server: Server = createServer(async (req, res) => {
+    try {
+      const method = (req.method || 'GET').toUpperCase()
+      if (method !== 'GET' && method !== 'HEAD') {
+        res.writeHead(405, { Allow: 'GET, HEAD' })
+        res.end()
+        return
+      }
+      let pathname = '/'
+      try {
+        pathname = decodeURIComponent(new URL(req.url || '/', 'http://127.0.0.1').pathname)
+      } catch {
+        res.writeHead(400)
+        res.end('Bad request')
+        return
+      }
+      if (pathname.includes('\0')) {
+        res.writeHead(400)
+        res.end('Bad request')
+        return
+      }
+      const segments = pathname.split('/').filter(Boolean)
+      if (segments.some((segment) => segment === '..' || segment.startsWith('.'))) {
+        res.writeHead(403)
+        res.end('Forbidden')
+        return
+      }
+      let target = resolve(root, `.${pathname}`)
+      if (target !== root && !isInside(root, target)) {
+        res.writeHead(403)
+        res.end('Forbidden')
+        return
+      }
+      let info = await stat(target).catch(() => null)
+      if (info?.isDirectory()) {
+        target = join(target, 'index.html')
+        info = await stat(target).catch(() => null)
+      }
+      if (!info || !info.isFile()) {
+        target = indexFile
+        info = await stat(target).catch(() => null)
+      }
+      if (!info || !info.isFile()) {
+        res.writeHead(404)
+        res.end('Not found')
+        return
+      }
+      const realTarget = await realpath(target)
+      if (!isInside(root, realTarget)) {
+        res.writeHead(403)
+        res.end('Forbidden')
+        return
+      }
+      const data = await readFile(realTarget)
+      const type = STATIC_MIME[extname(realTarget).toLowerCase()] || 'application/octet-stream'
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': String(data.length), 'Cache-Control': 'no-store' })
+      if (method === 'HEAD') res.end()
+      else res.end(data)
+    } catch {
+      try {
+        res.writeHead(500)
+        res.end('Static preview failed')
+      } catch {
+        /* response already closed */
+      }
+    }
+  })
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen)
+    server.listen(requestedPort, '127.0.0.1', () => resolveListen())
+  })
+  const address = server.address()
+  const port = address && typeof address === 'object' ? address.port : requestedPort
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    close: () =>
+      new Promise<void>((done) => {
+        try {
+          server.close(() => done())
+          server.closeAllConnections?.()
+        } catch {
+          done()
+        }
+      })
+  }
+}
+
+interface RawUiAudit {
+  error?: string
+  lang?: unknown
+  images?: unknown
+  imagesMissingAlt?: unknown
+  unlabeledInputs?: unknown
+  unnamedButtons?: unknown
+  unnamedLinks?: unknown
+  h1Count?: unknown
+  headingJumps?: unknown
+  landmarks?: unknown
+  focusable?: unknown
+  overflow?: unknown
+  smallTapTargets?: unknown
+  tinyTextCount?: unknown
+}
+
+function auditCount(value: unknown): number {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0
+}
+
+function normalizeAudit(raw: RawUiAudit): QaUiAuditMetrics {
+  return {
+    lang: String(raw.lang ?? '').trim().slice(0, 24),
+    images: auditCount(raw.images),
+    imagesMissingAlt: auditCount(raw.imagesMissingAlt),
+    unlabeledInputs: auditCount(raw.unlabeledInputs),
+    unnamedButtons: auditCount(raw.unnamedButtons),
+    unnamedLinks: auditCount(raw.unnamedLinks),
+    h1Count: auditCount(raw.h1Count),
+    headingJumps: auditCount(raw.headingJumps),
+    landmarks: auditCount(raw.landmarks),
+    focusable: auditCount(raw.focusable),
+    desktopOverflow: Boolean(raw.overflow),
+    mobileOverflow: Boolean(raw.overflow),
+    smallTapTargets: auditCount(raw.smallTapTargets),
+    tinyTextCount: auditCount(raw.tinyTextCount)
+  }
+}
+
 export class AppVerifier {
   private readonly active = new Set<{ child?: ChildProcess; win?: BrowserWindow }>()
 
@@ -126,9 +298,22 @@ export class AppVerifier {
     const dir = String(job.dir ?? '').trim()
     if (!dir) return null
     const files = await readDemoFiles(dir).catch(() => [])
-    const design = await readDesignDoc(job.root).catch(() => ({ path: '', text: '' }))
-    const recipe = detectDemoRecipe(files, design.text)
-    if (!recipe) return null
+    let recipe: DemoRecipe | null
+    if (job.recipe === undefined) {
+      const design = await readDesignDoc(job.root).catch(() => ({ path: '', text: '' }))
+      recipe = detectDemoRecipe(files, design.text)
+    } else {
+      recipe = job.recipe
+    }
+    const jobPort =
+      typeof job.port === 'number' && Number.isInteger(job.port) && job.port >= 1024 && job.port <= 65535
+        ? job.port
+        : null
+    const hasStaticIndex =
+      !recipe && (await stat(join(dir, 'index.html')).then((info) => info.isFile()).catch(() => false))
+    if (!recipe && !hasStaticIndex) return null
+    const recipeLabel = recipe ? recipe.command : 'static preview (built-in server)'
+    const collectAudit = Boolean(job.audit)
 
     const startedAt = Date.now()
     const id = sanitizeId(job.id)
@@ -137,11 +322,17 @@ export class AppVerifier {
     const screenshots: string[] = []
     const consoleErrors: string[] = []
     const failedRequests: string[] = []
-    let activeUrl = recipe.url || (recipe.port ? `http://localhost:${recipe.port}` : null)
+    let staticPreview: StaticPreview | null = null
+    let activeUrl = recipe
+      ? jobPort
+        ? `http://127.0.0.1:${jobPort}`
+        : recipe.url || (recipe.port ? `http://localhost:${recipe.port}` : null)
+      : null
     let output = ''
     let child: ChildProcess | null = null
     let win: BrowserWindow | null = null
     let renderGone: string | null = null
+    let audit: QaUiAuditMetrics | null = null
 
     const slot: { child?: ChildProcess; win?: BrowserWindow } = {}
     this.active.add(slot)
@@ -166,11 +357,15 @@ export class AppVerifier {
     }
 
     try {
+      if (!recipe) {
+        staticPreview = await startStaticPreview(dir, jobPort ?? 0)
+        activeUrl = staticPreview.url
+      }
       if (!activeUrl) {
         return buildVerifyReport({
           id,
           url: null,
-          recipe: recipe.command,
+          recipe: recipeLabel,
           startedAt,
           page: {
             loaded: false,
@@ -187,47 +382,65 @@ export class AppVerifier {
         })
       }
 
-      logLine('verify', `start id=${id} kind=${recipe.kind} port=${recipe.port ?? '-'}`)
-      child = spawnApp(dir, recipe.command)
-      slot.child = child
-      const appendOutput = (chunk: Buffer): void => {
-        output = `${output}${stripAnsi(chunk.toString('utf8'))}`.slice(-12_000)
-        for (const line of stripAnsi(chunk.toString('utf8')).split(/\r?\n/)) {
-          const found = extractDemoUrl(line, recipe.port)
-          if (found) activeUrl = found
+      if (recipe) {
+        logLine('verify', `start id=${id} kind=${recipe.kind} port=${jobPort ?? recipe.port ?? '-'}`)
+        child = spawnApp(dir, recipe.command, jobPort ? { PORT: String(jobPort) } : {})
+        slot.child = child
+        const appendOutput = (chunk: Buffer): void => {
+          output = `${output}${stripAnsi(chunk.toString('utf8'))}`.slice(-12_000)
+          for (const line of stripAnsi(chunk.toString('utf8')).split(/\r?\n/)) {
+            const found = extractDemoUrl(line, jobPort ?? recipe.port)
+            if (found) activeUrl = found
+          }
         }
-      }
-      child.stdout?.on('data', appendOutput)
-      child.stderr?.on('data', appendOutput)
-      const childState: { exited: { code: number | null; signal: NodeJS.Signals | null } | null } = {
-        exited: null
-      }
-      child.on('exit', (code, exitSignal) => {
-        childState.exited = { code, signal: exitSignal }
-      })
+        child.stdout?.on('data', appendOutput)
+        child.stderr?.on('data', appendOutput)
+        const childState: { exited: { code: number | null; signal: NodeJS.Signals | null } | null } = {
+          exited: null
+        }
+        child.on('exit', (code, exitSignal) => {
+          childState.exited = { code, signal: exitSignal }
+        })
 
-      const timeoutMs = job.startTimeoutMs ?? DEFAULT_START_TIMEOUT
-      const deadline = Date.now() + timeoutMs
-      let ready = false
-      while (Date.now() < deadline) {
-        if (signal?.aborted) throw new Error('Verification was cancelled.')
-        if (childState.exited) {
+        const timeoutMs = job.startTimeoutMs ?? DEFAULT_START_TIMEOUT
+        const deadline = Date.now() + timeoutMs
+        let ready = false
+        while (Date.now() < deadline) {
+          if (signal?.aborted) throw new Error('Verification was cancelled.')
+          if (childState.exited) {
+            throw new Error(
+              `The app exited before it started listening (code ${childState.exited.code ?? 'null'}). ${clip(output, 400)}`
+            )
+          }
+          if (await ping(activeUrl)) {
+            ready = true
+            break
+          }
+          await wait(500, signal)
+        }
+        if (!ready) {
           throw new Error(
-            `The app exited before it started listening (code ${childState.exited.code ?? 'null'}). ${clip(output, 400)}`
+            `The app did not start listening at ${activeUrl} within ${Math.round(timeoutMs / 1000)}s. ${clip(output, 400)}`
           )
         }
-        if (await ping(activeUrl)) {
-          ready = true
-          break
+      } else {
+        const timeoutMs = job.startTimeoutMs ?? 15_000
+        const deadline = Date.now() + timeoutMs
+        let ready = false
+        while (Date.now() < deadline) {
+          if (signal?.aborted) throw new Error('Verification was cancelled.')
+          if (await ping(activeUrl)) {
+            ready = true
+            break
+          }
+          await wait(200, signal)
         }
-        await wait(500, signal)
+        if (!ready) {
+          throw new Error(`The built-in static preview server did not respond at ${activeUrl}.`)
+        }
       }
-      if (!ready) {
-        throw new Error(
-          `The app did not start listening at ${activeUrl} within ${Math.round(timeoutMs / 1000)}s. ${clip(output, 400)}`
-        )
-      }
-      activeUrl = normalizeDemoUrl(activeUrl) ?? activeUrl
+      const targetUrl = activeUrl
+      activeUrl = normalizeDemoUrl(targetUrl) ?? targetUrl
 
       // Each verification gets its own in-memory session so parallel steps never share
       // request hooks or storage state.
@@ -309,6 +522,45 @@ export class AppVerifier {
           .catch(() => initial)
       }
 
+      if (collectAudit && !loadError) {
+        const initialSize = win.getContentSize()
+        try {
+          const rawDesktop = (await page.executeJavaScript(UI_AUDIT_SCRIPT)) as RawUiAudit | null
+          if (signal?.aborted) throw new Error('Verification was cancelled.')
+          if (rawDesktop && !rawDesktop.error) {
+            const desktop = normalizeAudit(rawDesktop)
+            try {
+              page.setZoomFactor(1)
+            } catch {
+              /* zoom stays default */
+            }
+            win.setContentSize(390, 844)
+            await wait(700, signal)
+            await capture('03-mobile.png')
+            const rawMobile = (await page.executeJavaScript(UI_AUDIT_SCRIPT)) as RawUiAudit | null
+            audit =
+              rawMobile && !rawMobile.error
+                ? {
+                    ...desktop,
+                    mobileOverflow: Boolean(rawMobile.overflow),
+                    smallTapTargets: auditCount(rawMobile.smallTapTargets),
+                    tinyTextCount: auditCount(rawMobile.tinyTextCount)
+                  }
+                : desktop
+            win.setContentSize(initialSize[0], initialSize[1])
+            await wait(350, signal)
+          }
+        } catch (error) {
+          if (signal?.aborted) throw error
+          logError('verify audit', error)
+          try {
+            if (win && !win.isDestroyed()) win.setContentSize(initialSize[0], initialSize[1])
+          } catch {
+            /* window already gone */
+          }
+        }
+      }
+
       let interaction: string | null = null
       let interactionError: string | null = null
       if (!loadError) {
@@ -343,12 +595,13 @@ export class AppVerifier {
       const report = buildVerifyReport({
         id,
         url: activeUrl,
-        recipe: recipe.command,
+        recipe: recipeLabel,
         startedAt,
         page: pageResult,
         consoleErrors,
         failedRequests,
-        screenshots
+        screenshots,
+        audit
       })
       logLine('verify', `done id=${id} status=${report.status}`)
       return report
@@ -359,7 +612,7 @@ export class AppVerifier {
       return buildVerifyReport({
         id,
         url: activeUrl,
-        recipe: recipe.command,
+        recipe: recipeLabel,
         startedAt,
         page: {
           loaded: false,
@@ -372,6 +625,7 @@ export class AppVerifier {
         consoleErrors,
         failedRequests,
         screenshots,
+        audit,
         error: message
       })
     } finally {
@@ -385,6 +639,11 @@ export class AppVerifier {
         }
       }
       if (child) killProcessTree(child)
+      if (staticPreview) {
+        const preview = staticPreview
+        staticPreview = null
+        await preview.close().catch(() => undefined)
+      }
     }
   }
 
@@ -430,5 +689,125 @@ const INTERACTION_SCRIPT = `(() => {
     return { clicked: label, error: null };
   } catch (error) {
     return { clicked: null, error: String(error) };
+  }
+})()`
+
+const UI_AUDIT_SCRIPT = `(() => {
+  try {
+    const norm = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+    const isVisible = (el) => {
+      if (!el || !(el instanceof Element)) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const style = window.getComputedStyle(el);
+      return style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.opacity !== '0';
+    };
+    const labelById = (ids) => norm(ids).split(/\\s+/).map((id) => {
+      if (!id) return '';
+      const node = document.getElementById(id);
+      return node ? norm(node.innerText || node.textContent || '') : '';
+    }).join(' ');
+    const accessibleName = (el) => {
+      const aria = norm(el.getAttribute('aria-label'));
+      if (aria) return aria;
+      const labelledBy = labelById(el.getAttribute('aria-labelledby'));
+      if (labelledBy) return labelledBy;
+      const text = norm(el.innerText || el.textContent || '');
+      if (text) return text;
+      const value = norm(el.getAttribute('value') || '');
+      if (value) return value;
+      const title = norm(el.getAttribute('title') || '');
+      if (title) return title;
+      if (el.id) {
+        const escaped = window.CSS && CSS.escape ? CSS.escape(el.id) : el.id.replace(/"/g, '\\\\"');
+        const explicit = document.querySelector('label[for="' + escaped + '"]');
+        if (explicit) {
+          const labelText = norm(explicit.innerText || explicit.textContent || '');
+          if (labelText) return labelText;
+        }
+      }
+      const wrapping = el.closest('label');
+      if (wrapping) {
+        const wrapText = norm(wrapping.innerText || wrapping.textContent || '');
+        if (wrapText) return wrapText;
+      }
+      const img = el.querySelector && el.querySelector('img[alt]');
+      if (img) {
+        const alt = norm(img.getAttribute('alt'));
+        if (alt) return alt;
+      }
+      return '';
+    };
+    const images = Array.from(document.querySelectorAll('img'));
+    const imagesMissingAlt = images.filter((img) => !img.hasAttribute('alt') && img.getAttribute('aria-hidden') !== 'true').length;
+    const controls = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), select, textarea'));
+    const unlabeledInputs = controls.filter((el) => {
+      if (!isVisible(el)) return false;
+      const placeholder = norm(el.getAttribute('placeholder'));
+      return !accessibleName(el) && !placeholder;
+    }).length;
+    const buttonSelector = 'button, [role="button"], input[type="submit"], input[type="button"], input[type="reset"]';
+    const buttons = Array.from(document.querySelectorAll(buttonSelector)).filter(isVisible);
+    const unnamedButtons = buttons.filter((el) => !accessibleName(el)).length;
+    const links = Array.from(document.querySelectorAll('a[href]')).filter(isVisible);
+    const unnamedLinks = links.filter((el) => !accessibleName(el)).length;
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, h6')).filter(isVisible);
+    const h1Count = headings.filter((el) => el.tagName === 'H1').length;
+    let headingJumps = 0;
+    let prev = 0;
+    for (const heading of headings) {
+      const level = Number(heading.tagName.slice(1)) || 0;
+      if (prev > 0 && level > prev + 1) headingJumps += 1;
+      prev = level;
+    }
+    const landmarkSelector = 'header, nav, main, footer, aside, [role="banner"], [role="navigation"], [role="main"], [role="contentinfo"], [role="complementary"], [role="region"]';
+    const landmarks = Array.from(document.querySelectorAll(landmarkSelector)).filter(isVisible).length;
+    const focusSelector = 'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
+    const focusables = Array.from(document.querySelectorAll(focusSelector)).filter(isVisible);
+    const interactive = Array.from(document.querySelectorAll(buttonSelector + ', a[href], input, select, textarea')).filter(isVisible);
+    const smallTapTargets = interactive.filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && (rect.width < 24 || rect.height < 24);
+    }).length;
+    let tinyTextCount = 0;
+    const seenTextParents = new Set();
+    if (document.body) {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      let scanned = 0;
+      while (node && scanned < 4000) {
+        const parent = node.parentElement;
+        if (parent && norm(node.nodeValue).length > 0 && !seenTextParents.has(parent)) {
+          seenTextParents.add(parent);
+          scanned += 1;
+          if (isVisible(parent)) {
+            const size = parseFloat(window.getComputedStyle(parent).fontSize || '16');
+            if (Number.isFinite(size) && size > 0 && size < 12) tinyTextCount += 1;
+          }
+        }
+        node = walker.nextNode();
+      }
+    }
+    const doc = document.documentElement;
+    const body = document.body;
+    const scrollWidth = Math.max(doc ? doc.scrollWidth : 0, body ? body.scrollWidth : 0);
+    const clientWidth = Math.max(doc ? doc.clientWidth : 0, window.innerWidth || 0);
+    return {
+      lang: norm(doc ? doc.getAttribute('lang') : '').slice(0, 24),
+      images: images.length,
+      imagesMissingAlt,
+      unlabeledInputs,
+      unnamedButtons,
+      unnamedLinks,
+      h1Count,
+      headingJumps,
+      landmarks,
+      focusable: focusables.length,
+      overflow: scrollWidth > clientWidth + 2,
+      smallTapTargets,
+      tinyTextCount
+    };
+  } catch (error) {
+    return { error: String(error) };
   }
 })()`
