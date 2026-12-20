@@ -96,7 +96,7 @@ export class PlanManager {
       .map((plan) => clonePlan(plan))
   }
 
-  async create(goal: string, root: string, autoApprove = true): Promise<PlanInfo> {
+  async create(goal: string, root: string, autoApprove = false): Promise<PlanInfo> {
     const text = String(goal ?? '').replace(/\r\n/g, '\n').trim()
     const project = String(root ?? '').trim()
     if (text.length < 8) throw new Error('Describe the goal in a sentence first.')
@@ -141,7 +141,7 @@ export class PlanManager {
       updatedAt: Date.now(),
       revision: 1,
       checkpoint: this.store?.kind ?? 'file',
-      autoApprove: autoApprove !== false,
+      autoApprove: autoApprove === true,
       error: null,
       merged: false,
       leadRunId: null
@@ -458,7 +458,7 @@ export class PlanManager {
       for (const plan of plans) {
         plan.checkpoint = this.store.kind
         plan.merged = plan.merged === true
-        plan.autoApprove = plan.autoApprove !== false
+        plan.autoApprove = plan.autoApprove === true
         plan.contracts = Array.isArray(plan.contracts)
           ? plan.contracts
               .filter((contract) => contract && typeof contract.content === 'string')
@@ -929,7 +929,7 @@ function normalizeStep(step: PlanStepInfo, index: number): PlanStepInfo {
 function clonePlan(plan: PlanInfo): PlanInfo {
   return {
     ...plan,
-    autoApprove: plan.autoApprove !== false,
+    autoApprove: plan.autoApprove === true,
     leadRunId: plan.leadRunId ?? null,
     contracts: (plan.contracts ?? []).map((contract) => ({ ...contract })),
     mergeSummary: plan.mergeSummary

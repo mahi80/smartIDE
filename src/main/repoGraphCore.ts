@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { cleanChildEnv } from './childEnv.ts'
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -124,13 +125,12 @@ export function runCra(options: CraRunOptions): Promise<CraRunResult> {
     const child = spawn(options.python, args, {
       cwd: options.root,
       windowsHide: true,
-      env: {
-        ...process.env,
+      env: cleanChildEnv(process.env, {
         PYTHONPATH: pythonPath,
         PYTHONIOENCODING: 'utf-8',
         PYTHONUTF8: '1',
         PYTHONDONTWRITEBYTECODE: '1'
-      },
+      }),
       stdio: ['ignore', 'pipe', 'pipe']
     })
     const timer = setTimeout(() => {

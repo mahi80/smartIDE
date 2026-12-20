@@ -4,6 +4,7 @@ import { get as httpGet } from 'node:http'
 import { join } from 'node:path'
 import { app, BrowserWindow, session } from 'electron'
 import type { VerifyReport } from '../shared/types'
+import { cleanChildEnv } from './childEnv'
 import { detectDemoRecipe, extractDemoUrl, normalizeDemoUrl } from './demoCore'
 import { readDemoFiles } from './demoRun'
 import { logError, logLine } from './log'
@@ -78,14 +79,14 @@ function spawnApp(dir: string, command: string): ChildProcess {
   if (process.platform === 'win32') {
     return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
       cwd: dir,
-      env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', BROWSER: 'none' },
+      env: cleanChildEnv(process.env, { FORCE_COLOR: '0', NO_COLOR: '1', BROWSER: 'none' }),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     })
   }
   return spawn(process.env.SHELL || '/bin/sh', ['-lc', command], {
     cwd: dir,
-    env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', BROWSER: 'none' },
+    env: cleanChildEnv(process.env, { FORCE_COLOR: '0', NO_COLOR: '1', BROWSER: 'none' }),
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     detached: true

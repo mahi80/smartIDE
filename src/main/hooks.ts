@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { HookDef, HooksSaveResult } from '../shared/types'
+import { cleanChildEnv } from './childEnv'
 import {
   decidePostHook,
   decidePreHook,
@@ -83,14 +84,13 @@ export function runHookCommand(hook: HookDef, payload: unknown, cwd: string): Pr
         cwd,
         shell: true,
         windowsHide: true,
-        env: {
-          ...process.env,
+        env: cleanChildEnv(process.env, {
           SMARTIDE_HOOK_EVENT: hook.event,
           SMARTIDE_HOOK_ID: hook.id,
           SMARTIDE_HOOK_TOOL: typeof (payload as { tool_name?: unknown })?.tool_name === 'string'
             ? String((payload as { tool_name?: string }).tool_name)
             : ''
-        }
+        })
       })
     } catch (error) {
       stderr = error instanceof Error ? error.message : String(error)

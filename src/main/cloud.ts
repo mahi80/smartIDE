@@ -12,6 +12,7 @@ import type {
 import { gitBinary } from './binaries'
 import { githubCreateRepoPayload, gitlabCreateProjectPayload } from './cloudCore'
 import { logError } from './log'
+import { cleanChildEnv } from './childEnv'
 import { gitAuthEnvFor } from './gitRemote'
 import { resolveGithubToken, resolveGitlabToken } from './settings'
 
@@ -29,7 +30,7 @@ function tokenHint(provider: CloudProvider): string {
 }
 
 export function gitAuthEnv(host: string): NodeJS.ProcessEnv {
-  return gitAuthEnvFor(host, tokenFor, process.env)
+  return gitAuthEnvFor(host, tokenFor, cleanChildEnv(process.env))
 }
 
 async function apiMessage(response: Response): Promise<string> {

@@ -5,7 +5,6 @@ import {
   mkdir,
   readFile,
   readdir,
-  realpath,
   stat,
   unlink,
   writeFile
@@ -61,7 +60,9 @@ import {
 } from './certifiedChain'
 import { logError, logLine } from './log'
 import { PauseGate } from './pauseGate'
+import { cleanChildEnv } from './childEnv'
 import { AUTO_APPROVE_COVERS, isCommandAutoApproved } from './commandPolicy'
+import { resolveRealPath } from './pathSafety'
 import { PONYTAIL_RULES } from './ponytail'
 import { QUALITY_RULES } from './quality'
 import { INTERVIEW_PROTOCOL_PROMPT } from './interviewProtocol'
@@ -1231,6 +1232,18 @@ export class IdeChatAgent {
         const toolUses = response.content.filter(
           (block): block is Anthropic.ToolUseBlock => block.type === 'tool_use'
         )
+        if (
+          toolUses.length > 0 &&
+          (response.stopReason === 'max_tokens' || response.stopReason === 'length')
+        ) {
+          logLine(
+            'chat',
+            `reply hit the output limit with ${toolUses.length} unfinished tool call(s); skipped them`
+          )
+          throw new Error(
+            'The model reply hit its output limit before a tool call finished, so no tools were run. Ask again with a smaller step.'
+          )
+        }
         this.history.push({
           role: 'assistant',
           content: response.content
@@ -1548,7 +1561,7 @@ export class IdeChatAgent {
     apiKey: string | null,
     fallbackKey: string | null,
     direct: { failed: boolean; error: unknown }
-  ): Promise<{ content: Anthropic.ContentBlockParam[] }> {
+  ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
     const startedAt = Date.now()
     if (this.compatTarget) {
       return this.compatRound(this.compatTarget, systemPrompt, tools, startedAt)
@@ -1571,13 +1584,21 @@ export class IdeChatAgent {
           ...(tools.length ? { tools } : {})
         })
         this.activeStream = stream
-        stream.on('text', (delta) => {
-          if (!delta) return
+        const markAnswered = (): void => {
           answered = true
           if (timer) {
             clearTimeout(timer)
             timer = null
           }
+        }
+        stream.on('streamEvent', (event) => {
+          if (event.type === 'content_block_start' || event.type === 'content_block_delta') {
+            markAnswered()
+          }
+        })
+        stream.on('text', (delta) => {
+          if (!delta) return
+          markAnswered()
           if (this.cancelRequested) return
           this.chatEmit(IPC.chatDelta, delta)
         })
@@ -1604,8 +1625,11 @@ export class IdeChatAgent {
             startedAt
           )
         }
-        if (this.cancelRequested) return { content: [] }
-        return { content: response.content as Anthropic.ContentBlockParam[] }
+        if (this.cancelRequested) return { content: [], stopReason: null }
+        return {
+          content: response.content as Anthropic.ContentBlockParam[],
+          stopReason: response.stop_reason ?? null
+        }
       } catch (error) {
         const failure = timedOut ? new FirstResponseTimeoutError('Claude', timeoutMs) : error
         if (this.cancelRequested || (!timedOut && isAbort(error)) || answered) throw failure
@@ -1637,7 +1661,7 @@ export class IdeChatAgent {
     systemPrompt: string,
     tools: Anthropic.Tool[],
     startedAt: number
-  ): Promise<{ content: Anthropic.ContentBlockParam[] }> {
+  ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
     return this.compatRound(
       {
         provider: 'openrouter',
@@ -1659,7 +1683,7 @@ export class IdeChatAgent {
     systemPrompt: string,
     tools: Anthropic.Tool[],
     startedAt: number
-  ): Promise<{ content: Anthropic.ContentBlockParam[] }> {
+  ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
     return this.compatRound(
       {
         provider: 'opencode',
@@ -1681,7 +1705,7 @@ export class IdeChatAgent {
     systemPrompt: string,
     tools: Anthropic.Tool[],
     startedAt: number
-  ): Promise<{ content: Anthropic.ContentBlockParam[] }> {
+  ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
     return this.compatRound(
       {
         provider: 'gemini',
@@ -1711,7 +1735,7 @@ export class IdeChatAgent {
     systemPrompt: string,
     tools: Anthropic.Tool[],
     startedAt: number
-  ): Promise<{ content: Anthropic.ContentBlockParam[] }> {
+  ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
     const controller = new AbortController()
     this.activeAbort = controller
     const tokenField = target.maxTokensField ?? 'max_tokens'
@@ -1745,7 +1769,7 @@ export class IdeChatAgent {
         streamedChars += delta.length
         this.chatEmit(IPC.chatDelta, delta)
       })
-      if (this.cancelRequested) return { content: [] }
+      if (this.cancelRequested) return { content: [], stopReason: null }
       const blocks = accumulator.contentBlocks()
       if (!blocks.length) throw new Error(`${target.label} returned an empty response.`)
       const hasInput = typeof accumulator.inputTokens === 'number' && accumulator.inputTokens > 0
@@ -1758,7 +1782,11 @@ export class IdeChatAgent {
         !hasInput || !hasOutput,
         startedAt
       )
-      return { content: blocks as unknown as Anthropic.ContentBlockParam[] }
+      const stopReason = accumulator.finishReason === 'length' ? 'max_tokens' : accumulator.finishReason
+      return {
+        content: blocks as unknown as Anthropic.ContentBlockParam[],
+        stopReason: stopReason ?? null
+      }
     } finally {
       this.activeAbort = null
     }
@@ -1768,7 +1796,7 @@ export class IdeChatAgent {
     systemPrompt: string,
     tools: Anthropic.Tool[],
     startedAt: number
-  ): Promise<{ content: Anthropic.ContentBlockParam[] }> {
+  ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
     const config = this.bedrockConfig
     if (!config) throw new Error(BEDROCK_NO_KEY)
     const model = this.roundModel ?? resolveBedrockModel()
@@ -1784,7 +1812,7 @@ export class IdeChatAgent {
         maxTokens: 4096,
         signal: controller.signal
       })
-      if (this.cancelRequested) return { content: [] }
+      if (this.cancelRequested) return { content: [], stopReason: null }
       let chars = 0
       for (const block of result.content) {
         if (block.type === 'text' && block.text) {
@@ -1801,7 +1829,10 @@ export class IdeChatAgent {
         !result.inputTokens || !result.outputTokens,
         startedAt
       )
-      return { content: result.content as unknown as Anthropic.ContentBlockParam[] }
+      return {
+        content: result.content as unknown as Anthropic.ContentBlockParam[],
+        stopReason: result.stopReason === 'length' ? 'max_tokens' : (result.stopReason ?? null)
+      }
     } finally {
       this.activeAbort = null
     }
@@ -2310,6 +2341,7 @@ export class IdeChatAgent {
     let truncated = false
 
     for (const base of bases) {
+      await this.assertRealInside(base)
       const info = await stat(base.abs).catch(() => null)
       if (!info) throw new Error(`No such folder: ${base.rel || base.abs}`)
       if (!info.isDirectory()) {
@@ -2441,6 +2473,7 @@ export class IdeChatAgent {
 
     for (const item of bases) {
       if (matches.length >= maxResults) break
+      await this.assertRealInside(item)
       const info = await stat(item.abs).catch(() => null)
       if (!info) continue
       const labelPrefix = !input.path && this.roots.length > 1 ? `${basename(item.root)}/` : ''
@@ -2505,6 +2538,9 @@ export class IdeChatAgent {
     const target = this.resolveTarget(input.path)
     await this.assertRealInside(target)
     this.assertEditable(target)
+    if (isGitMetadataPath(target.root, target.abs)) {
+      throw new Error('Git metadata files cannot be modified by the agent.')
+    }
     if (isSecretFile(basename(target.abs))) {
       throw new Error('That file may contain secrets and is blocked from editing.')
     }
@@ -2543,6 +2579,9 @@ export class IdeChatAgent {
     const target = this.resolveTarget(input.path)
     await this.assertRealInside(target)
     this.assertEditable(target)
+    if (isGitMetadataPath(target.root, target.abs)) {
+      throw new Error('Git metadata files cannot be modified by the agent.')
+    }
     if (isSecretFile(basename(target.abs))) {
       throw new Error('That file may contain secrets and is blocked from writing.')
     }
@@ -2566,6 +2605,7 @@ export class IdeChatAgent {
     if (command.length > 2_000) throw new Error('Command is too long.')
 
     const cwdTarget = input.cwd ? this.resolveTarget(input.cwd) : null
+    if (cwdTarget) await this.assertRealInside(cwdTarget)
     const cwd = cwdTarget?.abs ?? this.activeRoot ?? this.roots[0]
     const info = await stat(cwd).catch(() => null)
     if (!info || !info.isDirectory()) throw new Error(`No such folder: ${input.cwd ?? cwd}`)
@@ -2600,7 +2640,7 @@ export class IdeChatAgent {
           cwd,
           shell: true,
           windowsHide: true,
-          env: process.env
+          env: cleanChildEnv(process.env)
         })
         this.activeCommand = child
         const timer = setTimeout(() => {
@@ -3027,11 +3067,8 @@ export class IdeChatAgent {
   }
 
   private async assertRealInside(target: ResolvedTarget): Promise<void> {
-    const realRoot = await realpath(target.root).catch(() => target.root)
-    const real = await realpath(target.abs).catch(async () => {
-      const parent = await realpath(dirname(target.abs)).catch(() => dirname(target.abs))
-      return join(parent, basename(target.abs))
-    })
+    const realRoot = await resolveRealPath(target.root)
+    const real = await resolveRealPath(target.abs)
     if (!isInside(real, realRoot)) {
       throw new Error('That path resolves outside the open project folders.')
     }
@@ -3313,6 +3350,12 @@ function isInside(child: string, parent: string): boolean {
   const to = process.platform === 'win32' ? child.toLowerCase() : child
   const rel = relative(from, to)
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+function isGitMetadataPath(root: string, abs: string): boolean {
+  const rel = relative(root, abs)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return false
+  return rel.split(/[\\/]+/).some((part) => part.toLowerCase() === '.git')
 }
 
 function isSecretFile(name: string): boolean {

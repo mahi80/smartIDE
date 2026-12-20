@@ -16,7 +16,6 @@ const PYTHON_TOOLS = new Set([
 ])
 const PYTHON_MODULES = new Set([...PYTHON_TOOLS, 'unittest', 'compileall', 'build'])
 const MANAGERS = new Set(['npm', 'pnpm', 'yarn'])
-const MANIFEST_ACTIONS = new Set(['install', 'ci', 'i', 'add'])
 const SCRIPTS = new Set([
   'test',
   'build',
@@ -108,7 +107,7 @@ const UNSAFE_ENV = new Set([
 ])
 
 export const AUTO_APPROVE_COVERS =
-  'scaffold and dependency installs (npm/pnpm/yarn install/ci/add, pip and python -m pip install, python -m venv, uv/poetry/pipenv/pdm installs), mkdir/touch/chmod, read-only git, test/lint/format/typecheck/build tools (pytest, ruff, pylint, mypy, flake8, black, eslint, prettier, tsc, vitest, jest, also via python -m, uv/poetry/pipenv/pdm run or npx), npm/pnpm/yarn test/lint/build/typecheck/format scripts (including test:* and lint:* variants), safe cd && chains, output pipes and docker build'
+  'test/lint/format/typecheck/build tools (pytest, ruff, pylint, mypy, flake8, black, eslint, prettier, tsc, vitest, jest, also via python -m, uv/poetry/pipenv/pdm run or npx), npm/pnpm/yarn test/lint/build/typecheck/format scripts (including test:* and lint:* variants), python -m venv, mkdir/touch/chmod, read-only git, safe cd && chains and output pipes'
 
 function tokenize(text: string): string[] | null {
   const tokens: string[] = []
@@ -247,7 +246,6 @@ function unsafeInstallFlag(token: string): boolean {
 
 function pipAllowed(args: string[]): boolean {
   const first = (args[0] ?? '').toLowerCase()
-  if (first === 'install') return !args.some(unsafeInstallFlag)
   return ['check', 'list', 'freeze', 'show'].includes(first)
 }
 
@@ -255,7 +253,8 @@ function isUnsafeTarget(token: string): boolean {
   const normalized = token.replace(/\\/g, '/')
   if (!normalized) return false
   if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return true
-  return normalized.split('/').includes('..')
+  const segments = normalized.split('/')
+  return segments.includes('..') || segments.some((part) => part.toLowerCase() === '.git')
 }
 
 function onlyRelativeTargets(tokens: string[]): boolean {
@@ -291,7 +290,7 @@ function scriptAllowed(name: string): boolean {
 
 function managerAllowed(manager: string, rest: string[]): boolean {
   const first = (rest[0] ?? '').toLowerCase()
-  if (!first) return manager === 'yarn'
+  if (!first) return false
   if (first === 'test') return !rest.some(unsafeInstallFlag)
   if (first === 'run') {
     return scriptAllowed(rest[1] ?? '') && !rest.some(unsafeInstallFlag)
@@ -301,7 +300,6 @@ function managerAllowed(manager: string, rest: string[]): boolean {
     if (inner[0] === '--') inner.shift()
     return simpleCommandAllowed(inner)
   }
-  if (MANIFEST_ACTIONS.has(first)) return !rest.some(unsafeInstallFlag)
   if (manager !== 'npm' && scriptAllowed(first) && !rest.some(unsafeInstallFlag)) return true
   if (manager !== 'npm' && JS_TOOLS.has(first)) return jsToolAllowed(first, rest.slice(1))
   return false
@@ -348,28 +346,13 @@ function wrapperRun(rest: string[]): boolean {
 function uvAllowed(rest: string[]): boolean {
   const first = (rest[0] ?? '').toLowerCase()
   if (first === 'venv') return venvAllowed(rest.slice(1))
-  if (first === 'pip') {
-    const sub = (rest[1] ?? '').toLowerCase()
-    if (sub === 'install') return pipAllowed(rest.slice(1))
-    return ['sync', 'check', 'list', 'freeze'].includes(sub)
-  }
-  if (['sync', 'lock', 'add', 'remove'].includes(first)) {
-    return !rest.some(unsafeInstallFlag)
-  }
+  if (first === 'pip') return pipAllowed(rest.slice(1))
   if (first === 'run') return wrapperRun(rest.slice(1))
   return false
 }
 
-function pythonProjectAllowed(base: string, rest: string[]): boolean {
-  const first = (rest[0] ?? '').toLowerCase()
-  if (first === 'run') return wrapperRun(rest.slice(1))
-  if (base === 'poetry') {
-    return ['install', 'lock', 'add', 'remove', 'update'].includes(first) && !rest.some(unsafeInstallFlag)
-  }
-  if (base === 'pipenv') {
-    return ['install', 'sync', 'lock', 'update'].includes(first) && !rest.some(unsafeInstallFlag)
-  }
-  return ['install', 'lock', 'add', 'remove', 'sync', 'update'].includes(first) && !rest.some(unsafeInstallFlag)
+function pythonProjectAllowed(rest: string[]): boolean {
+  return (rest[0] ?? '').toLowerCase() === 'run' && wrapperRun(rest.slice(1))
 }
 
 function cdAllowed(rest: string[]): boolean {
@@ -381,7 +364,20 @@ function cdAllowed(rest: string[]): boolean {
 
 function gitAllowed(rest: string[]): boolean {
   const sub = (rest[0] ?? '').toLowerCase()
-  if (rest.some((token) => token.toLowerCase().startsWith('--output'))) return false
+  if (
+    rest.some((token) => {
+      const lower = token.toLowerCase()
+      return (
+        lower.startsWith('--output') ||
+        lower === '--no-index' ||
+        lower.startsWith('--no-index=') ||
+        lower === '--ext-diff' ||
+        lower.startsWith('--ext-diff=')
+      )
+    })
+  ) {
+    return false
+  }
   if (sub === 'branch') {
     const args = rest.slice(1)
     if (!args.length) return true
@@ -452,14 +448,13 @@ function simpleCommandAllowed(tokens: string[]): boolean {
   }
   if (base === 'uv') return uvAllowed(rest)
   if (base === 'poetry' || base === 'pipenv' || base === 'pdm') {
-    return pythonProjectAllowed(base, rest)
+    return pythonProjectAllowed(rest)
   }
   if (JS_TOOLS.has(base)) return jsToolAllowed(base, rest)
   if (base === 'npx') return npxAllowed(rest)
   if (base === 'git') return gitAllowed(rest)
   if (base === 'cd') return cdAllowed(rest)
   if (fileCommandAllowed(base, rest)) return true
-  if (base === 'docker') return rest[0]?.toLowerCase() === 'build'
   return false
 }
 

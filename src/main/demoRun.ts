@@ -11,6 +11,7 @@ import type {
   DemoStatus,
   DemoTarget
 } from '../shared/types'
+import { cleanChildEnv } from './childEnv'
 import { buildProjectZip } from './collab/zip'
 import { detectDemoRecipe, extractDemoUrl, type DemoFile } from './demoCore'
 import { logError, logLine } from './log'
@@ -156,7 +157,7 @@ export class DemoRunner {
     try {
       child = spawn(file, args, {
         cwd: root,
-        env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', WSL_UTF8: '1' },
+        env: cleanChildEnv(process.env, { FORCE_COLOR: '0', NO_COLOR: '1', WSL_UTF8: '1' }),
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         detached: process.platform !== 'win32'

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { createInterface, type Interface } from 'node:readline'
 import { app } from 'electron'
 import type { PythonResult } from '../shared/types'
+import { cleanChildEnv } from './childEnv'
 import { resolvePython } from './pythonPath'
 import { resolveRuntime, resolveWslDistro } from './settings'
 import { ensureWslPython, wslExecArgs, WSL_EXE } from './wsl'
@@ -106,7 +107,7 @@ export class PythonKernel {
           const proc = spawn(spec.file, spec.args, {
             cwd: app.getPath('home'),
             windowsHide: true,
-            env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+            env: cleanChildEnv(process.env, { PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' }),
             stdio: ['pipe', 'pipe', 'pipe']
           })
           this.proc = proc

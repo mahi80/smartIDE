@@ -206,7 +206,7 @@ export class RunManager {
       finished: false,
       output: '',
       directive: typeof request?.directive === 'string' ? request.directive.slice(0, 20_000) : null,
-      autoApprove: request?.autoApprove !== false,
+      autoApprove: request?.autoApprove === true,
       maxIterations:
         typeof request?.maxIterations === 'number' && Number.isFinite(request.maxIterations)
           ? Math.floor(request.maxIterations)

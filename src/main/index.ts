@@ -1502,7 +1502,7 @@ function registerIpc(): void {
     return runManager.create({
       task: String(record.task ?? ''),
       root: String(record.root ?? ''),
-      autoApprove: record.autoApprove !== false,
+      autoApprove: record.autoApprove === true,
       verify: record.verify === true
     })
   })
@@ -1692,7 +1692,7 @@ function registerIpc(): void {
     return planManager.create(
       String(record.goal ?? ''),
       String(record.root ?? ''),
-      record.autoApprove !== false
+      record.autoApprove === true
     )
   })
 

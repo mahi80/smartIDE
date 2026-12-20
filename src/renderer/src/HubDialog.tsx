@@ -295,7 +295,7 @@ function emptyWorkflow(root: string): WorkflowDraft {
     name: '',
     description: '',
     root,
-    autoApprove: true,
+    autoApprove: false,
     steps: [{ key: 'step-1', title: '', task: '', subagent: '', model: '', dependsOn: [] }]
   }
 }
@@ -658,7 +658,7 @@ function WorkflowsTab({ projects }: { projects: { root: string; name: string }[]
               checked={draft.autoApprove}
               onChange={(event) => setDraft({ ...draft, autoApprove: event.target.checked })}
             />
-            <span>Auto-approve safe commands</span>
+            <span>Auto-approve test, lint and build commands</span>
           </label>
           <span className="hub-spacer" />
           <button className="primary" disabled={busy} onClick={() => void save()}>

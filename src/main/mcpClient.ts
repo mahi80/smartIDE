@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface, type Interface } from 'node:readline'
 import type { McpServerConfig } from '../shared/types'
+import { cleanChildEnv } from './childEnv.ts'
 import {
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME,
@@ -735,7 +736,7 @@ function spawnServer(
   server: McpServerConfig,
   cwd: string
 ): ChildProcessWithoutNullStreams {
-  const env = { ...process.env, ...(server.env ?? {}) }
+  const env = cleanChildEnv(process.env, server.env ?? {})
   if (isBatchCommand(server.command)) {
     const line = [server.command, ...server.args].map(quoteWinArg).join(' ')
     return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {

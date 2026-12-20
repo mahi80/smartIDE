@@ -20,7 +20,11 @@ test('read-only command detection allows inspection commands and pipelines', () 
     'wc -l src/main/index.ts',
     'node --version',
     'git branch',
-    'git remote -v'
+    'git remote -v',
+    'echo READONLY_OK',
+    'cat src/main/index.ts',
+    'git diff --no-ext-diff --stat',
+    'cat .env.example'
   ]) {
     assert.equal(isReadOnlyCommand(command), true, command)
   }
@@ -45,7 +49,28 @@ test('read-only command detection rejects mutations, redirects and substitutions
     'node script.js',
     'python -c "import os"',
     'ls &',
-    'git diff --output=patch.diff'
+    'git diff --output=patch.diff',
+    'printenv',
+    'cat ~/.ssh/id_rsa',
+    'diff ~/.aws/credentials README.md',
+    'cat /etc/passwd',
+    'cat ../secret.txt',
+    'type C:\Users\me\.ssh\id_rsa',
+    'cat %USERPROFILE%\.ssh\id_rsa',
+    'echo $HOME',
+    'git diff --no-index -- ~/.ssh/id_rsa /dev/null',
+    'git --no-pager diff --ext-diff',
+    'git -c core.fsmonitor=touch status',
+    'git --git-dir=/tmp/other status',
+    'find .. -name id_rsa',
+    'PATH=. ls',
+    'cd .. && ls',
+    'cat --file=/etc/passwd',
+    'cat .env',
+    'cat .env.local',
+    'cat credentials.json',
+    'cat id_rsa',
+    'cat certs/server.key'
   ]) {
     assert.equal(isReadOnlyCommand(command), false, command)
   }

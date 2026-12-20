@@ -152,7 +152,7 @@ export function validateWorkflowInput(raw: WorkflowInput | null | undefined): Va
     description,
     root,
     steps,
-    autoApprove: raw.autoApprove !== false
+    autoApprove: raw.autoApprove === true
   }
 }
 

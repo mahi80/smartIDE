@@ -22,7 +22,7 @@ export function parsePermissionPreset(
 
 export function describePermissionPreset(preset: PermissionPreset): string {
   if (preset === 'read-only') {
-    return 'Agents can read, search and draft plans, but file edits and commands that change anything are blocked in both agent tools and the terminal.'
+    return 'Agents can read, search and draft plans, but file edits and commands that change anything are blocked in both agent tools and the terminal. Shell inspection commands may only use workspace-relative paths.'
   }
   if (preset === 'unrestricted') {
     return 'Agents edit files, run commands and call MCP tools without asking for approval.'
@@ -33,7 +33,7 @@ export function describePermissionPreset(preset: PermissionPreset): string {
 const READ_ONLY_COMMANDS = new Set([
   'ls', 'dir', 'pwd', 'echo', 'cat', 'type', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep',
   'rg', 'findstr', 'find', 'tree', 'stat', 'file', 'du', 'df', 'which', 'where', 'whereis',
-  'whoami', 'hostname', 'uname', 'date', 'env', 'printenv', 'sort', 'uniq', 'cut', 'tr',
+  'whoami', 'hostname', 'uname', 'date', 'sort', 'uniq', 'cut', 'tr',
   'diff', 'cmp', 'basename', 'dirname', 'realpath', 'readlink', 'md5sum', 'sha1sum',
   'sha256sum', 'cd', 'true', 'false'
 ])
@@ -46,26 +46,75 @@ const GIT_READ_SUBCOMMANDS = new Set([
 ])
 
 const WRITE_FLAGS = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'])
+const GIT_GLOBAL_FLAGS = new Set(['--no-pager', '-P', '--no-optional-locks'])
+const GIT_UNSAFE_FLAGS = new Set([
+  '--output',
+  '--no-index',
+  '--ext-diff',
+  '--textconv',
+  '--git-dir',
+  '--work-tree',
+  '--exec-path',
+  '--open-files-in-pager',
+  '--upload-pack',
+  '--receive-pack',
+  '--paginate'
+])
 
 function unquote(token: string): string {
   return token.replace(/^['"]|['"]$/g, '')
 }
 
+function isSecretReadToken(value: string): boolean {
+  const name = value.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
+  if (!name) return false
+  if (name === '.env') return true
+  if (name.startsWith('.env.') && !/\.(example|sample|template)$/.test(name)) return true
+  if (/^id_(rsa|dsa|ecdsa|ed25519)(\.|$)/.test(name)) return true
+  if (/\.(pem|key|pfx|p12)$/.test(name)) return true
+  return /^credentials(\..+)?$/.test(name)
+}
+
+function hasUnsafeReadOnlyToken(token: string): boolean {
+  if (/[$`]/.test(token)) return true
+  if (/%[A-Za-z_][A-Za-z0-9_]*%/.test(token) || /![A-Za-z_][A-Za-z0-9_]*!/.test(token)) return true
+  const value =
+    token.startsWith('-') && token.includes('=') ? token.slice(token.indexOf('=') + 1) : token
+  const normalized = value.replace(/\\/g, '/')
+  if (!normalized) return false
+  if (isSecretReadToken(normalized)) return true
+  if (normalized.startsWith('/') || normalized.startsWith('~') || /^[A-Za-z]:/.test(normalized)) {
+    return true
+  }
+  return normalized.split('/').includes('..')
+}
+
 function isReadOnlySegment(rawSegment: string): boolean {
   const segment = rawSegment.trim()
   if (!segment) return true
-  if (/[`]|\$\(/.test(segment) || /[<>]/.test(segment)) return false
-  let tokens = segment.split(/\s+/).map(unquote).filter(Boolean)
-  while (tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens = tokens.slice(1)
+  if (/[`$]/.test(segment) || /[<>]/.test(segment)) return false
+  const tokens = segment.split(/\s+/).map(unquote).filter(Boolean)
   if (!tokens.length) return true
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) return false
   const command = tokens[0].toLowerCase().replace(/\.exe$/, '')
   if (command === 'sudo' || command === 'su' || command === 'env') return false
+  if (tokens.slice(1).some(hasUnsafeReadOnlyToken)) return false
   if (command === 'git') {
     let args = tokens.slice(1)
-    while (args.length && args[0].startsWith('-')) args = args.slice(1)
+    while (args.length && args[0].startsWith('-')) {
+      if (!GIT_GLOBAL_FLAGS.has(args[0].toLowerCase())) return false
+      args = args.slice(1)
+    }
     const sub = (args[0] ?? '').toLowerCase()
     const rest = args.slice(1).map((token) => token.toLowerCase())
-    if (rest.some((token) => token === '--output' || token.startsWith('--output='))) return false
+    if (
+      rest.some((token) => {
+        const flag = token.includes('=') ? token.slice(0, token.indexOf('=')) : token
+        return GIT_UNSAFE_FLAGS.has(flag)
+      })
+    ) {
+      return false
+    }
     if (GIT_READ_SUBCOMMANDS.has(sub)) return true
     if (sub === 'branch') {
       return rest.every(

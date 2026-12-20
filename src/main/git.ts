@@ -9,6 +9,7 @@ import type {
   PullRequestResult
 } from '../shared/types'
 import { gitBinary } from './binaries'
+import { cleanChildEnv } from './childEnv'
 import { createCloudRepo, createPullRequest, gitAuthEnv, tokenFor } from './cloud'
 import { normalizeNewRepoName } from './cloudCore'
 import { parseRemote } from './gitRemote'
@@ -97,10 +98,10 @@ async function git(
   try {
     const { stdout } = await execFileAsync(
       gitBinary(),
-      ['-c', 'core.safecrlf=false', ...args],
+      ['-c', 'core.safecrlf=false', '-c', 'core.fsmonitor=false', ...args],
       {
         cwd: root,
-        env: env ?? { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        env: env ?? cleanChildEnv(process.env, { GIT_TERMINAL_PROMPT: '0' }),
         windowsHide: true,
         timeout,
         maxBuffer: 16 * 1024 * 1024

@@ -54,7 +54,7 @@ test('validateWorkflowInput validates steps, deps and cycles', () => {
   assert.equal(wf.steps[1].subagent, 'reviewer')
   assert.equal(wf.steps[1].provider, 'gemini')
   assert.equal(wf.steps[1].model, 'gemini-2.5-flash')
-  assert.equal(wf.autoApprove, true)
+  assert.equal(wf.autoApprove, false)
 
   assert.throws(() => validateWorkflowInput({ name: 'WF', root: '/r', steps: [] }), /at least one step/)
   assert.throws(() => validateWorkflowInput({ name: 'WF', root: '/r', steps: [{ title: 'T', task: 'tiny' }] }), /at least 8/)

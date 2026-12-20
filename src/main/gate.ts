@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { GateCheck, VerifyReport } from '../shared/types'
+import { cleanChildEnv } from './childEnv'
 import { detectGateCommands, type GateCommandSpec } from './gateCore'
 import { logLine } from './log'
 import { killProcessTree } from './processTree'
@@ -67,7 +68,7 @@ function runCommand(dir: string, spec: GateCommandSpec): Promise<CommandResult> 
     let settled = false
     const child = spawn(file, args, {
       cwd: dir,
-      env: { ...process.env, CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' },
+      env: cleanChildEnv(process.env, { CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32'
