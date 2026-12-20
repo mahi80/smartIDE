@@ -7807,7 +7807,7 @@ button.bw-event-url:hover {
 
 .maya-avatar-button {
   position: fixed;
-  z-index: 30;
+  z-index: 32;
   width: 64px;
   height: 64px;
   padding: 0;
@@ -7897,6 +7897,99 @@ button.bw-event-url:hover {
   border-radius: 14px;
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5);
   overflow: hidden;
+}
+
+body.maya-resizing {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.maya-resize {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+.maya-resize-n {
+  top: 0;
+  left: 10px;
+  right: 10px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.maya-resize-s {
+  bottom: 0;
+  left: 10px;
+  right: 10px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.maya-resize-e {
+  top: 10px;
+  right: 0;
+  bottom: 10px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.maya-resize-w {
+  top: 10px;
+  left: 0;
+  bottom: 10px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.maya-resize-ne,
+.maya-resize-nw,
+.maya-resize-se,
+.maya-resize-sw {
+  width: 14px;
+  height: 14px;
+}
+
+.maya-resize-ne {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+
+.maya-resize-nw {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+
+.maya-resize-se {
+  right: 0;
+  bottom: 0;
+  cursor: nwse-resize;
+}
+
+.maya-resize-sw {
+  left: 0;
+  bottom: 0;
+  cursor: nesw-resize;
+}
+
+.maya-resize-se::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid rgba(232, 235, 241, 0.5);
+  border-bottom: 2px solid rgba(232, 235, 241, 0.5);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.maya-resize-se:hover::after {
+  border-color: var(--maya-color);
 }
 
 .maya-head {

@@ -29,11 +29,30 @@ import {
 
 const AVATAR_SIZE = 64
 const POS_KEY = 'smartide.maya.pos.v1'
+const SIZE_KEY = 'smartide.maya.size.v1'
+const DEFAULT_PANEL_W = 368
+const DEFAULT_PANEL_H = 520
+const MIN_PANEL_W = 300
+const MIN_PANEL_H = 260
 const MAX_GAP_PROPOSALS_PER_ITEM = 2
+const RESIZE_DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as const
+type ResizeDir = (typeof RESIZE_DIRS)[number]
 
 interface Pos {
   x: number
   y: number
+}
+
+interface PanelRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+interface PanelSize {
+  w: number
+  h: number
 }
 
 type ProposalAction =
@@ -100,6 +119,54 @@ function readPos(): Pos {
   return defaultPos()
 }
 
+function readPanelSize(): PanelSize {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(SIZE_KEY) ?? '{}') as {
+      w?: unknown
+      h?: unknown
+    }
+    if (
+      typeof parsed.w === 'number' &&
+      typeof parsed.h === 'number' &&
+      Number.isFinite(parsed.w) &&
+      Number.isFinite(parsed.h)
+    ) {
+      return {
+        w: Math.max(MIN_PANEL_W, Math.min(4000, parsed.w)),
+        h: Math.max(MIN_PANEL_H, Math.min(4000, parsed.h))
+      }
+    }
+  } catch {
+    /* fall through to the default size */
+  }
+  return { w: DEFAULT_PANEL_W, h: DEFAULT_PANEL_H }
+}
+
+function clampPanelRect(rect: PanelRect, width: number, height: number): PanelRect {
+  const maxW = Math.max(200, width - 16)
+  const maxH = Math.max(200, height - 16)
+  const w = Math.min(Math.max(MIN_PANEL_W, rect.w), maxW)
+  const h = Math.min(Math.max(MIN_PANEL_H, rect.h), maxH)
+  return {
+    x: Math.min(Math.max(8, rect.x), Math.max(8, width - w - 8)),
+    y: Math.min(Math.max(8, rect.y), Math.max(8, height - h - 8)),
+    w,
+    h
+  }
+}
+
+function defaultPanelRect(pos: Pos, size: PanelSize, width: number, height: number): PanelRect {
+  const maxW = Math.max(200, width - 16)
+  const maxH = Math.max(200, height - 16)
+  const w = Math.min(Math.max(MIN_PANEL_W, size.w), maxW)
+  const h = Math.min(Math.max(MIN_PANEL_H, size.h), maxH)
+  let x = pos.x - w - 12
+  if (x < 12) x = pos.x + AVATAR_SIZE + 12
+  x = Math.min(Math.max(12, x), Math.max(12, width - w - 12))
+  const y = Math.min(Math.max(12, pos.y + AVATAR_SIZE - h), Math.max(12, height - h - 12))
+  return { x, y, w, h }
+}
+
 function cleanError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -127,6 +194,8 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
   const [open, setOpen] = useState(false)
   const [hidden, setHidden] = useState(false)
   const [pos, setPos] = useState<Pos>(readPos)
+  const [panelSize, setPanelSize] = useState<PanelSize>(readPanelSize)
+  const [panelRect, setPanelRect] = useState<PanelRect | null>(null)
   const [viewport, setViewport] = useState(() => ({
     w: window.innerWidth,
     h: window.innerHeight
@@ -154,6 +223,10 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
   busyRef.current = busy
   const posRef = useRef(pos)
   posRef.current = pos
+  const panelRectRef = useRef(panelRect)
+  panelRectRef.current = panelRect
+  const panelSizeRef = useRef(panelSize)
+  panelSizeRef.current = panelSize
   const runtimeRef = useRef<MayaRuntime>({ chatStreaming, designStreaming, runs })
   runtimeRef.current = { chatStreaming, designStreaming, runs }
   const dragRef = useRef<{
@@ -161,6 +234,7 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
     startY: number
     originX: number
     originY: number
+    panelStart: PanelRect | null
     moved: boolean
     pointerId: number
   } | null>(null)
@@ -258,9 +332,22 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
   }, [pos])
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(SIZE_KEY, JSON.stringify(panelSize))
+    } catch {
+      /* storage unavailable */
+    }
+  }, [panelSize])
+
+  useEffect(() => {
     const onResize = (): void => {
-      setViewport({ w: window.innerWidth, h: window.innerHeight })
+      const width = window.innerWidth
+      const height = window.innerHeight
+      setViewport({ w: width, h: height })
       setPos((previous) => clampPos(previous))
+      setPanelRect((previous) =>
+        previous ? clampPanelRect(previous, width, height) : previous
+      )
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
@@ -802,34 +889,62 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
 
   const onAvatarPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     if (event.button !== 0) return
+    event.preventDefault()
+    const pointerId = event.pointerId
     dragRef.current = {
       startX: event.clientX,
       startY: event.clientY,
-      originX: pos.x,
-      originY: pos.y,
+      originX: posRef.current.x,
+      originY: posRef.current.y,
+      panelStart: panelRectRef.current,
       moved: false,
-      pointerId: event.pointerId
+      pointerId
     }
-    event.currentTarget.setPointerCapture(event.pointerId)
-  }
-
-  const onAvatarPointerMove = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    const dx = event.clientX - drag.startX
-    const dy = event.clientY - drag.startY
-    if (!drag.moved && Math.hypot(dx, dy) < 5) return
-    drag.moved = true
-    if (!dragging) setDragging(true)
-    setPos(clampPos({ x: drag.originX + dx, y: drag.originY + dy }))
-  }
-
-  const endDrag = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    dragRef.current = null
-    setDragging(false)
-    if (drag.moved) suppressClickRef.current = true
+    const onMove = (moveEvent: PointerEvent): void => {
+      const drag = dragRef.current
+      if (!drag || drag.pointerId !== pointerId) return
+      const dx = moveEvent.clientX - drag.startX
+      const dy = moveEvent.clientY - drag.startY
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return
+      drag.moved = true
+      setDragging(true)
+      const nextPos = clampPos({ x: drag.originX + dx, y: drag.originY + dy })
+      dragRef.current = { ...drag, moved: true }
+      setPos(nextPos)
+      if (drag.panelStart) {
+        const movedX = nextPos.x - drag.originX
+        const movedY = nextPos.y - drag.originY
+        setPanelRect(
+          clampPanelRect(
+            {
+              ...drag.panelStart,
+              x: drag.panelStart.x + movedX,
+              y: drag.panelStart.y + movedY
+            },
+            window.innerWidth,
+            window.innerHeight
+          )
+        )
+      }
+    }
+    const finish = (finishEvent: PointerEvent): void => {
+      if (finishEvent.pointerId !== pointerId) return
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      const drag = dragRef.current
+      dragRef.current = null
+      setDragging(false)
+      if (drag?.moved) {
+        suppressClickRef.current = true
+        window.setTimeout(() => {
+          suppressClickRef.current = false
+        }, 0)
+      }
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
   }
 
   const onAvatarClick = (): void => {
@@ -837,7 +952,82 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
       suppressClickRef.current = false
       return
     }
-    setOpen((value) => !value)
+    if (open) {
+      setOpen(false)
+      setPanelRect(null)
+      return
+    }
+    const rect = defaultPanelRect(
+      posRef.current,
+      panelSizeRef.current,
+      window.innerWidth,
+      window.innerHeight
+    )
+    setPanelRect(rect)
+    setOpen(true)
+  }
+
+  const startPanelResize = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    dir: ResizeDir
+  ): void => {
+    if (event.button !== 0) return
+    const start = panelRectRef.current
+    if (!start) return
+    event.preventDefault()
+    event.stopPropagation()
+    const pointerId = event.pointerId
+    const startX = event.clientX
+    const startY = event.clientY
+    document.body.classList.add('maya-resizing')
+    const onMove = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== pointerId) return
+      const width = window.innerWidth
+      const height = window.innerHeight
+      const maxW = Math.max(200, width - 16)
+      const maxH = Math.max(200, height - 16)
+      const dx = moveEvent.clientX - startX
+      const dy = moveEvent.clientY - startY
+      let left = start.x
+      let top = start.y
+      let right = start.x + start.w
+      let bottom = start.y + start.h
+      if (dir.includes('e')) {
+        right = Math.min(Math.max(start.x + MIN_PANEL_W, right + dx), Math.min(start.x + maxW, width - 8))
+      }
+      if (dir.includes('s')) {
+        bottom = Math.min(Math.max(start.y + MIN_PANEL_H, bottom + dy), Math.min(start.y + maxH, height - 8))
+      }
+      if (dir.includes('w')) {
+        left = Math.max(Math.min(start.x + start.w - MIN_PANEL_W, left + dx), 8)
+      }
+      if (dir.includes('n')) {
+        top = Math.max(Math.min(start.y + start.h - MIN_PANEL_H, top + dy), 8)
+      }
+      const next = {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top
+      }
+      setPanelRect(next)
+      setPanelSize({ w: next.w, h: next.h })
+    }
+    const finish = (finishEvent: PointerEvent): void => {
+      if (finishEvent.pointerId !== pointerId) return
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      document.body.classList.remove('maya-resizing')
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+  }
+
+  const closePanel = (): void => {
+    setOpen(false)
+    setPanelRect(null)
   }
 
   const onComposeKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
@@ -847,15 +1037,14 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
     }
   }
 
-  const panelW = Math.min(368, viewport.w - 24)
-  const panelH = Math.min(520, viewport.h - 24)
-  let panelLeft = pos.x - panelW - 12
-  if (panelLeft < 12) panelLeft = pos.x + AVATAR_SIZE + 12
-  panelLeft = Math.min(Math.max(12, panelLeft), Math.max(12, viewport.w - panelW - 12))
-  const panelTop = Math.min(
-    Math.max(12, pos.y + AVATAR_SIZE - panelH),
-    Math.max(12, viewport.h - panelH - 12)
-  )
+  const fallbackRect = defaultPanelRect(pos, panelSize, viewport.w, viewport.h)
+  const panel = panelRect
+    ? clampPanelRect(panelRect, viewport.w, viewport.h)
+    : fallbackRect
+  const panelLeft = panel.x
+  const panelTop = panel.y
+  const panelW = panel.w
+  const panelH = panel.h
 
   const renderItem = (item: MayaItem): ReactElement => {
     if (item.kind === 'user') {
@@ -970,9 +1159,7 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
         aria-expanded={open}
         title={`Maya: ${status.headline}`}
         onPointerDown={onAvatarPointerDown}
-        onPointerMove={onAvatarPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
+        onDragStart={(event) => event.preventDefault()}
         onClick={onAvatarClick}
       >
         <span className="maya-avatar-frame">
@@ -991,7 +1178,14 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
             role="dialog"
             aria-label="Maya"
             data-mood={status.mood}
-            style={{ left: panelLeft, top: panelTop, width: panelW, height: panelH }}
+            style={{
+              left: panelLeft,
+              top: panelTop,
+              width: panelW,
+              height: panelH,
+              minWidth: MIN_PANEL_W,
+              minHeight: MIN_PANEL_H
+            }}
           >
             <header className="maya-head">
               <span className={`maya-head-avatar mood-${status.mood}`}>
@@ -1004,7 +1198,7 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
               <button
                 type="button"
                 className="ghost maya-close"
-                onClick={() => setOpen(false)}
+                onClick={closePanel}
                 aria-label="Close Maya"
               >
                 Close
@@ -1013,7 +1207,7 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
                 type="button"
                 className="ghost maya-close"
                 onClick={() => {
-                  setOpen(false)
+                  closePanel()
                   setHidden(true)
                 }}
                 aria-label="Hide Maya avatar"
@@ -1097,6 +1291,15 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
                 </button>
               )}
             </form>
+            {RESIZE_DIRS.map((dir) => (
+              <div
+                key={dir}
+                className={`maya-resize maya-resize-${dir}`}
+                data-resize={dir}
+                aria-hidden="true"
+                onPointerDown={(event) => startPanelResize(event, dir)}
+              />
+            ))}
           </aside>,
           document.body
         )}

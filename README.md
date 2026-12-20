@@ -8,11 +8,14 @@ https://github.com/user-attachments/assets/0a0a1d85-05fd-458e-b6af-f6ebecdbf8cd
 
 86-second feature tour — overlay assistant, embedded terminal, review-first edits, skills, and parallel agents. The same cut is in the [downloads README](https://github.com/mahi80/smartide-downloads#demo) and the [latest release](https://github.com/mahi80/smartide-downloads/releases/latest/download/smartide-demo.mp4).
 
-## What's new in 0.1.65
+## What's new in 0.1.69
 
+- **Maya assistant — drag and resize.** Drag the round Maya avatar anywhere in the IDE; it stays where you drop it and remembers its position. Click the avatar to open the Maya panel, then resize it in width and height from any edge or corner (minimum 300 × 260). The panel stays clamped inside the window, remembers its size, reflows its content and keeps the avatar clickable above it.
+- **Code graph — clearer and easier to test.** Open **Graph** to see project files grouped by folder with import arrows. Select a file to highlight its direct and transitive blast radius and inspect symbols, **Imports**, **Imported by** and plan steps; use **All / FR / NFR / Pending** filters and click a requirement to highlight the files that implement it. The graph is read-only, flags partial graphs on very large projects, and exports the OKF knowledge bundle.
+- **Fixes and hardening.** Chat **Undo** reliably restores the last agent edit after conversation state changes; Hub plugin marketplace URLs must use HTTPS and reject local/private hosts; Linux packages now include sharp's native libvips libraries so local Whisper transcription works.
 - **Pure QA mode.** Click **QA** in the IDE header to run end-to-end QA on any project in an isolated Git worktree or snapshot copy. SmartIDE profiles the stack and available test, typecheck, lint and build scripts, runs project checks plus a headless browser smoke flow with accessibility and responsive UI/UX checks, maps requirements to evidence, and saves Markdown and self-contained HTML reports with screenshots. Failures can be handed off as approval-gated fix runs, and your working files stay untouched. QA is host-only and hidden from guests.
 - **OKF knowledge bundle export.** Open **Graph** and click **Export knowledge bundle** to save a Google Open Knowledge Format 0.2 ZIP with deterministic Markdown/YAML concepts for the code graph, requirements, QA evidence and project memory (`index.md`, `log.md`, `project.md`, `code-graph.md`, `code/`, `requirements/`, `qa/`, `memory/`). Local paths and secrets are redacted, content is scoped to the current project, and export is host-only.
-- **Updated QA guide.** The illustrated end-to-end guide covers QA mode, evidence reports, fix handoff and knowledge bundle export: [SmartIDE QA End-to-End Guide v0.1.65](docs/SmartIDE-QA-End-to-End-Guide-v0.1.65.pdf).
+- **Updated QA guide.** The illustrated end-to-end guide covers Maya drag/resize, the Code graph, QA mode, evidence reports, fix handoff and knowledge bundle export: [SmartIDE QA End-to-End Guide v0.1.69](docs/SmartIDE-QA-End-to-End-Guide-v0.1.69.pdf).
 - **Design workspace in the Assistant panel.** The overlay Design sheet is shared with a **Design** tab beside **Chat** in the IDE Assistant panel: edit the design document, generate it from a plan prompt, review the Acceptance matrix, run the Eval answer evaluation and revise with AI. Streaming progress appears in both windows.
 - **Hub.** Five tabs in one dialog: **Agents** (custom subagents), **Workflows** (multi-step runs with per-step model and subagent overrides), **Automations** (scheduled background runs), **Plugins** (marketplace and registry installs of skill bundles) and **Remote** (SSH hosts to test, browse and run commands on).
 - **Voice mode.** Speak to send chat messages and have replies read aloud, with a live listening/speaking indicator.
@@ -213,7 +216,7 @@ For a larger change, ask the chat to plan it. The planner returns 2–6 steps wi
 - **QA mode** starts from **QA** in the IDE header. Pick a project and click **Run QA**: SmartIDE uses an isolated Git worktree when available or a snapshot copy for non-Git folders, so your working files are untouched.
 - It profiles the project, runs detected test, typecheck, lint and build scripts, runs a headless browser smoke flow with accessibility and responsive UI/UX checks, maps requirements to evidence, and saves Markdown and self-contained HTML reports with screenshots. Failed runs can be handed off as approval-gated fix runs; host-only controls keep QA hidden from guests.
 - **Export knowledge bundle** in the **Graph** dialog saves a Google Open Knowledge Format 0.2 ZIP (`index.md`, `log.md`, `project.md`, `code-graph.md`, and slugged concept files under `code/`, `requirements/`, `qa/` and `memory/`). It is deterministic, scoped to the current project, redacts secrets and local paths, and is hidden for guests.
-- The illustrated walkthrough is in [docs/SmartIDE-QA-End-to-End-Guide-v0.1.65.pdf](docs/SmartIDE-QA-End-to-End-Guide-v0.1.65.pdf).
+- The illustrated walkthrough is in [docs/SmartIDE-QA-End-to-End-Guide-v0.1.69.pdf](docs/SmartIDE-QA-End-to-End-Guide-v0.1.69.pdf).
 
 ## Hub, voice and extra panels
 

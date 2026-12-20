@@ -92,6 +92,52 @@ test.describe('maya browser observation', () => {
     await expect(avatar).toBeVisible()
   })
 
+  test('Maya avatar drags and the panel resizes in width and height', async ({ smart }) => {
+    await openProject(smart, makeProject({ 'main.py': 'print("hi")\n' }))
+    const { ide } = smart
+    const avatar = ide.locator('.maya-avatar-button')
+    await expect(avatar).toBeVisible()
+
+    const before = (await avatar.boundingBox())!
+    await ide.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+    await ide.mouse.down()
+    await ide.mouse.move(before.x - 180, before.y - 100, { steps: 8 })
+    await ide.mouse.up()
+    const moved = (await avatar.boundingBox())!
+    expect(moved.x).toBeLessThan(before.x - 120)
+    expect(moved.y).toBeLessThan(before.y - 60)
+
+    await avatar.click()
+    const panel = ide.locator('.maya-panel')
+    await expect(panel).toBeVisible()
+    const panelBefore = (await panel.boundingBox())!
+    const grip = (await ide.locator('.maya-resize-se').boundingBox())!
+    await ide.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
+    await ide.mouse.down()
+    await ide.mouse.move(grip.x + grip.width / 2 + 80, grip.y + grip.height / 2 + 50, { steps: 6 })
+    await ide.mouse.up()
+    const panelAfter = (await panel.boundingBox())!
+    expect(panelAfter.width).toBeGreaterThan(panelBefore.width + 50)
+    expect(panelAfter.height).toBeGreaterThan(panelBefore.height + 25)
+
+    await panel.getByRole('button', { name: 'Close Maya' }).click()
+    await expect(panel).toHaveCount(0)
+    await avatar.click()
+    await expect(panel).toBeVisible()
+    const reopened = (await panel.boundingBox())!
+    expect(Math.abs(reopened.width - panelAfter.width)).toBeLessThan(3)
+    expect(Math.abs(reopened.height - panelAfter.height)).toBeLessThan(3)
+
+    const panelBeforeMove = (await panel.boundingBox())!
+    const avatarBox = (await avatar.boundingBox())!
+    await ide.mouse.move(avatarBox.x + avatarBox.width / 2, avatarBox.y + avatarBox.height / 2)
+    await ide.mouse.down()
+    await ide.mouse.move(avatarBox.x - 100, avatarBox.y + 30, { steps: 6 })
+    await ide.mouse.up()
+    const panelAfterMove = (await panel.boundingBox())!
+    expect(panelAfterMove.x).toBeLessThan(panelBeforeMove.x - 50)
+  })
+
   test('mock interview session: Maya coach sees the browser page, records transcript and walkthrough', async ({
     smart,
     fake
