@@ -851,7 +851,7 @@ export function ChatPanel({
   handleVoiceRef.current = handleVoiceSegment
 
   const newChat = async (): Promise<void> => {
-    if (busy) return
+    if (busy || guest) return
     lastSavedRef.current = JSON.stringify(persistableEntries(entries))
     await window.smartide.chat.reset()
     setActiveId(null)
@@ -929,7 +929,7 @@ export function ChatPanel({
   }
 
   const undo = async (): Promise<void> => {
-    if (busy) return
+    if (busy || guest) return
     try {
       const result = await window.smartide.chat.undo()
       setEntries((previous) => [
@@ -951,6 +951,7 @@ export function ChatPanel({
   }
 
   const decide = (id: string, allow: boolean): void => {
+    if (guest) return
     setEntries((previous) =>
       previous.map((entry) =>
         entry.kind === 'approval' && entry.id === id
@@ -1066,7 +1067,7 @@ export function ChatPanel({
               </button>
             </>
           )}
-          {view === 'chat' && (
+          {view === 'chat' && !guest && (
             <>
               <button className="ide-mini" onClick={() => void newChat()} disabled={busy} title="Start a new chat">
                 New
@@ -1258,7 +1259,7 @@ export function ChatPanel({
         </div>
       )}
 
-      {status && !status.hasKey && status.openRouterKeySource === 'none' && (
+      {status && !guest && !status.hasKey && status.openRouterKeySource === 'none' && (
         <div className="chat-banner">
           <span>No Anthropic or OpenRouter API key. Add one in the assistant overlay under Settings.</span>
           <button className="ide-mini" onClick={() => void window.smartide.showOverlay()}>
@@ -1363,6 +1364,8 @@ export function ChatPanel({
                   <span className={`chat-approval-decision ${entry.decision}`}>
                     {entry.decision === 'allowed' ? 'Allowed' : 'Denied'}
                   </span>
+                ) : guest ? (
+                  <span className="chat-approval-decision">Waiting for the host to approve</span>
                 ) : (
                   <div className="chat-approval-actions">
                     <button className="primary" onClick={() => decide(entry.id, true)}>

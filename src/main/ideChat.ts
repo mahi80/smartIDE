@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { net } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import {
+  lstat,
   mkdir,
   readFile,
   readdir,
@@ -63,6 +64,8 @@ import { PauseGate } from './pauseGate'
 import { cleanChildEnv } from './childEnv'
 import { AUTO_APPROVE_COVERS, isCommandAutoApproved } from './commandPolicy'
 import { resolveRealPath } from './pathSafety'
+import { killProcessTree } from './processTree'
+import { PRIVATE_DIRS, isSecretName } from './project'
 import { PONYTAIL_RULES } from './ponytail'
 import { QUALITY_RULES } from './quality'
 import { INTERVIEW_PROTOCOL_PROMPT } from './interviewProtocol'
@@ -946,7 +949,7 @@ export class IdeChatAgent {
     this.activeStream?.abort()
     this.activeAbort?.abort()
     this.activeAbort = null
-    this.activeCommand?.kill()
+    if (this.activeCommand) killProcessTree(this.activeCommand)
     for (const child of this.childAgents) child.cancel()
     for (const resolve of this.approvals.values()) resolve(false)
     this.approvals.clear()
@@ -989,17 +992,32 @@ export class IdeChatAgent {
     if (this.busy) return { ok: false, error: 'Stop the current run before undoing an edit.' }
     const backup = this.backups.pop()
     if (!backup) return { ok: false, error: 'No file edit to undo.' }
+    let safeTarget = false
     try {
+      const target = this.resolveTarget(backup.path)
+      await this.assertRealInside(target)
+      if (
+        isGitMetadataPath(target.root, target.abs) ||
+        hasPrivateDirectory(target.root, target.abs) ||
+        isSecretFile(basename(target.abs))
+      ) {
+        throw new Error('That edit can no longer be undone safely.')
+      }
+      const info = await lstat(target.abs).catch(() => null)
+      if (info?.isSymbolicLink()) {
+        throw new Error('That edit can no longer be undone safely.')
+      }
+      safeTarget = true
       if (backup.previous === null) {
-        await unlink(backup.path).catch(() => undefined)
+        await unlink(target.abs).catch(() => undefined)
       } else {
-        await writeFile(backup.path, backup.previous, 'utf8')
-        this.send(IPC.editorFileChanged, { path: backup.path, content: backup.previous })
+        await writeFile(target.abs, backup.previous, 'utf8')
+        this.send(IPC.editorFileChanged, { path: target.abs, content: backup.previous })
       }
       this.history = []
-      return { ok: true, path: backup.path }
+      return { ok: true, path: target.abs }
     } catch (error) {
-      this.backups.push(backup)
+      if (safeTarget) this.backups.push(backup)
       return { ok: false, error: messageOf(error) }
     }
   }
@@ -2503,6 +2521,9 @@ export class IdeChatAgent {
   private async toolReadFile(input: Record<string, unknown>): Promise<ToolResult> {
     const target = this.resolveTarget(input.path)
     await this.assertRealInside(target)
+    if (isGitMetadataPath(target.root, target.abs) || hasPrivateDirectory(target.root, target.abs)) {
+      throw new Error('Git metadata and private key folders are blocked from reading.')
+    }
     if (isSecretFile(basename(target.abs))) {
       throw new Error('That file may contain secrets and is blocked from reading.')
     }
@@ -2538,8 +2559,8 @@ export class IdeChatAgent {
     const target = this.resolveTarget(input.path)
     await this.assertRealInside(target)
     this.assertEditable(target)
-    if (isGitMetadataPath(target.root, target.abs)) {
-      throw new Error('Git metadata files cannot be modified by the agent.')
+    if (isGitMetadataPath(target.root, target.abs) || hasPrivateDirectory(target.root, target.abs)) {
+      throw new Error('Git metadata and private key folders cannot be modified by the agent.')
     }
     if (isSecretFile(basename(target.abs))) {
       throw new Error('That file may contain secrets and is blocked from editing.')
@@ -2579,8 +2600,8 @@ export class IdeChatAgent {
     const target = this.resolveTarget(input.path)
     await this.assertRealInside(target)
     this.assertEditable(target)
-    if (isGitMetadataPath(target.root, target.abs)) {
-      throw new Error('Git metadata files cannot be modified by the agent.')
+    if (isGitMetadataPath(target.root, target.abs) || hasPrivateDirectory(target.root, target.abs)) {
+      throw new Error('Git metadata and private key folders cannot be modified by the agent.')
     }
     if (isSecretFile(basename(target.abs))) {
       throw new Error('That file may contain secrets and is blocked from writing.')
@@ -2645,7 +2666,7 @@ export class IdeChatAgent {
         this.activeCommand = child
         const timer = setTimeout(() => {
           timedOut = true
-          child.kill()
+          killProcessTree(child)
         }, timeoutSeconds * 1000)
         child.stdout?.on('data', (chunk: Buffer) => {
           if (stdout.length < 200_000) stdout += chunk.toString()
@@ -3358,14 +3379,16 @@ function isGitMetadataPath(root: string, abs: string): boolean {
   return rel.split(/[\\/]+/).some((part) => part.toLowerCase() === '.git')
 }
 
+function hasPrivateDirectory(root: string, abs: string): boolean {
+  const rel = relative(root, abs)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return false
+  return rel
+    .split(/[\\/]+/)
+    .some((part) => PRIVATE_DIRS.has(part.toLowerCase()))
+}
+
 function isSecretFile(name: string): boolean {
-  const lower = name.toLowerCase()
-  if (lower === '.env') return true
-  if (lower.startsWith('.env.') && !/\.(example|sample|template)$/.test(lower)) return true
-  if (/^id_(rsa|dsa|ecdsa|ed25519)(\.|$)/.test(lower)) return true
-  if (/\.(pem|key|pfx|p12)$/.test(lower)) return true
-  if (/^credentials(\..+)?$/.test(lower)) return true
-  return false
+  return isSecretName(name)
 }
 
 function extname(name: string): string {

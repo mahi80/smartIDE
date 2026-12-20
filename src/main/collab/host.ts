@@ -1,15 +1,13 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
-import { readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { lstat, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { WebSocketServer, WebSocket } from 'ws'
 import { IPC } from '../../shared/ipc'
 import type {
-  ChatApprovalRequest,
   ChatContext,
   ChatToolEvent,
-  ChatUndoResult,
   CollabGuest,
   CollabState,
   CollabUpdate,
@@ -32,7 +30,7 @@ import {
   sanitizeMeetSignal,
   sanitizeMeetState
 } from '../../shared/meetingCore'
-import { isSecretName, scanProject, SKIP_DIRS } from '../project'
+import { isSecretName, PRIVATE_DIRS, scanProject, SKIP_DIRS } from '../project'
 import {
   AUTH_TIMEOUT_MS,
   INVITE_TTL_MS,
@@ -59,9 +57,6 @@ interface GuestConnection {
 export interface GuestChatBridge {
   send(text: string, context: ChatContext, sink: (channel: string, ...args: unknown[]) => void): void
   cancel(): void
-  reset(): void
-  undo(): Promise<ChatUndoResult>
-  approve(approvalId: string, allow: boolean): void
 }
 
 export class CollabHost {
@@ -84,6 +79,7 @@ export class CollabHost {
   private controller: { id: string; name: string } | null = null
   private inputWindowStart = 0
   private inputCount = 0
+  private zipBusy = false
 
   constructor(
     private readonly notify: (update: CollabUpdate) => void,
@@ -398,41 +394,60 @@ export class CollabHost {
         return
       }
       if (message.type === 'chat.reset') {
-        this.chatBridge.reset()
+        this.send(connection, {
+          type: 'chat.error',
+          message: 'Only the host can reset the shared conversation.'
+        })
         return
       }
       if (message.type === 'chat.undo') {
         this.send(connection, {
           type: 'chat.undoResult',
           id,
-          result: await this.chatBridge.undo()
+          result: { ok: false, error: 'Only the host can undo file edits.' }
         })
         return
       }
       if (message.type === 'chat.approve') {
-        this.chatBridge.approve(String(message.approvalId ?? ''), message.allow === true)
+        this.send(connection, {
+          type: 'chat.error',
+          message: 'Only the host can approve commands and edits.'
+        })
         return
       }
       if (message.type === 'project.zip') {
-        const archive = await buildProjectZip(this.roots)
-        await this.sendAndWait(connection, {
-          type: 'project.zip.begin',
-          id,
-          name: archive.name,
-          total: archive.data.length
-        })
-        for (let offset = 0; offset < archive.data.length; offset += MAX_ZIP_CHUNK) {
-          await this.sendAndWait(connection, {
-            type: 'project.zip.chunk',
+        if (!this.zipBusy) {
+          this.zipBusy = true
+          try {
+            const archive = await buildProjectZip(this.roots)
+            await this.sendAndWait(connection, {
+              type: 'project.zip.begin',
+              id,
+              name: archive.name,
+              total: archive.data.length
+            })
+            for (let offset = 0; offset < archive.data.length; offset += MAX_ZIP_CHUNK) {
+              await this.sendAndWait(connection, {
+                type: 'project.zip.chunk',
+                id,
+                data: archive.data.subarray(offset, offset + MAX_ZIP_CHUNK).toString('base64')
+              })
+            }
+            this.send(connection, { type: 'project.zip.done', id, name: archive.name })
+            this.notify({
+              state: this.state,
+              notice: `${connection.info?.name ?? 'A guest'} downloaded the project archive (${formatBytes(archive.data.length)}).`
+            })
+          } finally {
+            this.zipBusy = false
+          }
+        } else {
+          this.send(connection, {
+            type: 'error',
             id,
-            data: archive.data.subarray(offset, offset + MAX_ZIP_CHUNK).toString('base64')
+            message: 'Another project archive is already being prepared. Try again shortly.'
           })
         }
-        this.send(connection, { type: 'project.zip.done', id, name: archive.name })
-        this.notify({
-          state: this.state,
-          notice: `${connection.info?.name ?? 'A guest'} downloaded the project archive (${formatBytes(archive.data.length)}).`
-        })
         return
       }
       this.send(connection, { type: 'error', id, message: 'Unknown request.' })
@@ -707,10 +722,11 @@ export class CollabHost {
 
   broadcastDraft(rawPath: string, content: string): void {
     if (!this.active || !rawPath || content.length > MAX_DRAFT_CHARS) return
-    const absolute = resolve(rawPath)
-    if (isSecretName(basename(absolute))) return
-    if (!this.roots.some((root) => isInside(absolute, root))) return
-    this.broadcast({ type: 'file.draft', path: absolute, content })
+    void this.assertShared(rawPath)
+      .then((absolute) => {
+        if (this.active) this.broadcast({ type: 'file.draft', path: absolute, content })
+      })
+      .catch(() => undefined)
   }
 
   private forwardChat(connection: GuestConnection, channel: string, args: unknown[]): void {
@@ -718,8 +734,6 @@ export class CollabHost {
       this.send(connection, { type: 'chat.delta', text: String(args[0] ?? '') })
     } else if (channel === IPC.chatTool) {
       this.send(connection, { type: 'chat.tool', event: args[0] as ChatToolEvent })
-    } else if (channel === IPC.chatApproval) {
-      this.send(connection, { type: 'chat.approval', request: args[0] as ChatApprovalRequest })
     } else if (channel === IPC.chatDone) {
       const info = (args[0] ?? {}) as { aborted?: boolean }
       this.send(connection, { type: 'chat.done', aborted: info.aborted === true })
@@ -844,22 +858,38 @@ export class CollabHost {
   }
 
   private async assertShared(rawPath: string): Promise<string> {
-    if (!rawPath.trim()) throw new Error('Missing file path.')
-    const absolute = resolve(rawPath)
-    if (isSecretName(basename(absolute))) {
-      throw new Error('Secret-bearing files are not part of the shared workspace.')
+    if (typeof rawPath !== 'string' || !rawPath.trim()) throw new Error('Missing file path.')
+    if (/[\u0000-\u001f\u007f]/.test(rawPath)) throw new Error('That file name is not allowed.')
+    const trimmed = rawPath.trim()
+    if (process.platform === 'win32') {
+      if (/^[a-zA-Z]:(?![\\/])/.test(trimmed)) {
+        throw new Error('That file is outside the shared folders.')
+      }
+      if (/^\\\\[?.]\\/.test(trimmed)) throw new Error('That file name is not allowed.')
     }
+    const absolute = resolve(trimmed)
     const root = this.roots.find((candidate) => isInside(absolute, candidate))
     if (!root) throw new Error('That file is outside the shared folders.')
+    assertSafeSharedPath(absolute, root)
 
     const realRoot = await realpath(root).catch(() => root)
-    const real = await realpath(absolute).catch(async () => {
+    const direct = await lstat(absolute).catch(() => null)
+    if (direct?.isDirectory()) throw new Error('Only files can be shared.')
+    let real: string
+    if (direct) {
+      real = await realpath(absolute).catch(() => {
+        throw new Error('That file resolves outside the shared folders.')
+      })
+    } else {
       const parent = await realpath(dirname(absolute)).catch(() => dirname(absolute))
-      return join(parent, basename(absolute))
-    })
+      real = join(parent, basename(absolute))
+    }
     if (!isInside(real, realRoot)) {
       throw new Error('That file resolves outside the shared folders.')
     }
+    assertSafeSharedPath(real, realRoot)
+    const resolvedInfo = await stat(real).catch(() => null)
+    if (resolvedInfo?.isDirectory()) throw new Error('Only files can be shared.')
     return absolute
   }
 
@@ -880,7 +910,18 @@ export class CollabHost {
 
   private onFsEvent(root: string, filename: string): void {
     const relativePath = filename.split(sep).join('/')
-    if (SKIP_DIRS.has(relativePath.split('/')[0])) return
+    const segments = relativePath.split('/').filter(Boolean)
+    if (!segments.length) return
+    if (
+      segments.some(
+        (segment) =>
+          SKIP_DIRS.has(segment) ||
+          SKIP_DIRS.has(segment.toLowerCase()) ||
+          PRIVATE_DIRS.has(segment.toLowerCase())
+      )
+    ) {
+      return
+    }
     const full = resolve(root, filename)
     if (!isInside(full, root) || isSecretName(basename(full))) return
 
@@ -903,17 +944,45 @@ export class CollabHost {
 
   private async pushFileChange(full: string): Promise<void> {
     try {
-      const content = await this.readText(full)
-      if (this.lastSent.get(full) === content) return
-      this.lastSent.set(full, content)
+      const path = await this.assertShared(full)
+      const content = await this.readText(path)
+      if (this.lastSent.get(path) === content) return
+      this.lastSent.set(path, content)
       if (this.lastSent.size > 500) {
         const first = this.lastSent.keys().next().value
         if (first) this.lastSent.delete(first)
       }
-      this.broadcast({ type: 'file.changed', path: full, content })
+      this.broadcast({ type: 'file.changed', path, content })
     } catch {
-      /* deleted, binary or too large */
+      /* deleted, binary, secret, skipped or too large */
     }
+  }
+}
+
+function assertSafeSharedPath(absolute: string, root: string): void {
+  const rel = relative(root, absolute)
+  if (rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error('That file is outside the shared folders.')
+  }
+  const segments = rel.split(/[\\/]+/).filter(Boolean)
+  if (!segments.length) throw new Error('Select a file inside a shared folder.')
+  for (const segment of segments) {
+    if (/[\u0000-\u001f\u007f]/.test(segment)) throw new Error('That file name is not allowed.')
+    const lower = segment.toLowerCase()
+    if (lower === '.' || lower === '..') throw new Error('That file is outside the shared folders.')
+    if (SKIP_DIRS.has(segment) || SKIP_DIRS.has(lower) || PRIVATE_DIRS.has(lower)) {
+      throw new Error('That folder is not part of the shared workspace.')
+    }
+    if (process.platform === 'win32') {
+      if (segment.includes(':')) throw new Error('That file name is not allowed.')
+      if (/[. ]$/.test(segment)) throw new Error('That file name is not allowed.')
+      if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(segment)) {
+        throw new Error('That file name is not allowed.')
+      }
+    }
+  }
+  if (isSecretName(segments[segments.length - 1])) {
+    throw new Error('Secret-bearing files are not part of the shared workspace.')
   }
 }
 

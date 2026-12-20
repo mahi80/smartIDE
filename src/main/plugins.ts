@@ -8,7 +8,7 @@ import {
   type PluginCatalogResult,
   type PluginManifest
 } from '../shared/pluginCore'
-import { checkExternalUrl } from '../shared/urlPolicy'
+import { checkExternalUrl, isLocalHost } from '../shared/urlPolicy'
 import { logError, logLine } from './log'
 import { BUNDLED_CATALOG } from './pluginCatalog'
 import { resolveUrlAllowlist } from './settings'
@@ -37,17 +37,35 @@ function cachePath(): string {
   return join(pluginsRoot(), 'catalog-cache.json')
 }
 
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{1,47}$/
+
+function isValidPluginId(id: unknown): id is string {
+  return typeof id === 'string' && PLUGIN_ID_RE.test(id)
+}
+
 function pluginDir(id: string): string {
+  if (!isValidPluginId(id)) throw new Error('Unknown plugin.')
   return join(pluginsRoot(), id)
 }
 
 function readRegistry(): RegistryState {
   try {
     const parsed = JSON.parse(readFileSync(registryPath(), 'utf8')) as Partial<RegistryState>
-    return {
-      enabled: parsed.enabled && typeof parsed.enabled === 'object' ? { ...parsed.enabled } : {},
-      installedAt: parsed.installedAt && typeof parsed.installedAt === 'object' ? { ...parsed.installedAt } : {}
+    const enabled: Record<string, boolean> = {}
+    const installedAt: Record<string, number> = {}
+    if (parsed.enabled && typeof parsed.enabled === 'object') {
+      for (const [id, value] of Object.entries(parsed.enabled)) {
+        if (isValidPluginId(id)) enabled[id] = value !== false
+      }
     }
+    if (parsed.installedAt && typeof parsed.installedAt === 'object') {
+      for (const [id, value] of Object.entries(parsed.installedAt)) {
+        if (isValidPluginId(id) && typeof value === 'number' && Number.isFinite(value)) {
+          installedAt[id] = value
+        }
+      }
+    }
+    return { enabled, installedAt }
   } catch {
     return { enabled: {}, installedAt: {} }
   }
@@ -124,7 +142,9 @@ function readManifest(id: string): PluginManifest | null {
 
 function listInstalledIds(): string[] {
   const registry = readRegistry()
-  return Object.keys(registry.installedAt).filter((id) => existsSync(join(pluginDir(id), 'plugin.json')))
+  return Object.keys(registry.installedAt).filter(
+    (id) => isValidPluginId(id) && existsSync(join(pluginDir(id), 'plugin.json'))
+  )
 }
 
 export function listInstalledPlugins(): PluginCatalogResult['installed'] {
@@ -221,7 +241,9 @@ export function uninstallPlugin(id: unknown): PluginCatalogResult['installed'] {
 
 export function setPluginEnabled(id: unknown, enabled: unknown): PluginCatalogResult['installed'] {
   const clean = String(id ?? '').trim().toLowerCase()
-  if (!clean || !existsSync(join(pluginDir(clean), 'plugin.json'))) throw new Error('Plugin is not installed.')
+  if (!isValidPluginId(clean) || !existsSync(join(pluginDir(clean), 'plugin.json'))) {
+    throw new Error('Plugin is not installed.')
+  }
   const registry = readRegistry()
   registry.enabled[clean] = enabled !== false
   writeRegistry(registry)
@@ -253,6 +275,28 @@ export function listMarketplace(installedOnly = false): PluginCatalogResult {
   return { plugins: BUNDLED_CATALOG, installed, source: 'bundled', fetchedAt: null, skipped: 0 }
 }
 
+function isPrivateCatalogHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host || isLocalHost(host) || host.endsWith('.localhost')) return true
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+    const parts = host.split('.').map(Number)
+    if (parts.some((part) => part < 0 || part > 255)) return true
+    return (
+      parts[0] === 0 ||
+      parts[0] === 10 ||
+      parts[0] === 127 ||
+      (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) ||
+      (parts[0] === 169 && parts[1] === 254) ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+      (parts[0] === 192 && parts[1] === 168)
+    )
+  }
+  if (host.includes(':')) {
+    return host === '::' || host === '::1' || /^f[cd]/.test(host) || /^fe[89ab]/.test(host)
+  }
+  return false
+}
+
 export async function refreshMarketplace(url: unknown): Promise<PluginCatalogResult> {
   const value = String(url ?? '').trim()
   if (!value) {
@@ -263,17 +307,40 @@ export async function refreshMarketplace(url: unknown): Promise<PluginCatalogRes
     }
     return { ...listMarketplace(), source: 'bundled' }
   }
-  const decision = checkExternalUrl(value, resolveUrlAllowlist())
+  let catalogUrl: URL
+  try {
+    catalogUrl = new URL(value)
+  } catch {
+    throw new Error('Enter a valid https:// catalog URL.')
+  }
+  if (catalogUrl.protocol !== 'https:') {
+    throw new Error('Plugin catalog URLs must use https://.')
+  }
+  if (catalogUrl.username || catalogUrl.password) {
+    throw new Error('Plugin catalog URLs must not contain credentials.')
+  }
+  if (isPrivateCatalogHost(catalogUrl.hostname)) {
+    throw new Error('Plugin catalog URLs must not point at local or private network hosts.')
+  }
+  const decision = checkExternalUrl(catalogUrl.toString(), resolveUrlAllowlist())
   if (!decision.allowed) throw new Error(decision.reason ?? 'That catalog URL is blocked by policy.')
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 12_000)
   try {
-    const response = await net.fetch(value, { signal: controller.signal, headers: { Accept: 'application/json' } })
+    const response = await net.fetch(catalogUrl.toString(), {
+      signal: controller.signal,
+      redirect: 'error',
+      headers: { Accept: 'application/json' }
+    })
     if (!response.ok) throw new Error(`Catalog request failed (HTTP ${response.status}).`)
     const body = (await response.json()) as unknown
     const parsed = parseCatalog(body)
     if (!parsed.plugins.length) throw new Error('The catalog has no valid plugins.')
-    const state: CachedCatalog = { fetchedAt: Date.now(), url: value, plugins: parsed.plugins }
+    const state: CachedCatalog = {
+      fetchedAt: Date.now(),
+      url: catalogUrl.toString(),
+      plugins: parsed.plugins
+    }
     mkdirSync(pluginsRoot(), { recursive: true })
     writeFileAtomic(cachePath(), JSON.stringify(state, null, 2))
     logLine('plugins', `catalog refreshed plugins=${parsed.plugins.length} skipped=${parsed.skipped}`)

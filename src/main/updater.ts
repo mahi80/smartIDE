@@ -25,6 +25,19 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function safeReleaseUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return undefined
+    if (url.hostname.toLowerCase() !== 'github.com') return undefined
+    if (!url.pathname.startsWith(`/${FEED.owner}/${FEED.repo}/releases/`)) return undefined
+    return url.toString()
+  } catch {
+    return undefined
+  }
+}
+
 function startWindowsUpdater(): void {
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
@@ -62,7 +75,7 @@ async function checkFallback(): Promise<UpdateStatus> {
       set({
         state: 'available',
         latestVersion: latest,
-        releaseUrl: release.html_url,
+        releaseUrl: safeReleaseUrl(release.html_url),
         canAutoInstall: false
       })
     } else {
@@ -106,7 +119,8 @@ export function installUpdate(): UpdateStatus {
     autoUpdater.quitAndInstall(false, true)
     return status
   }
-  if (status.releaseUrl) void shell.openExternal(status.releaseUrl)
+  const releaseUrl = safeReleaseUrl(status.releaseUrl)
+  if (releaseUrl) void shell.openExternal(releaseUrl)
   return status
 }
 

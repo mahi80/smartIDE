@@ -113,6 +113,7 @@ async function cloudFetch(path: string, options: CloudFetchOptions = {}): Promis
     return await fetch(`${endpoint}${path}`, {
       method: options.method ?? 'GET',
       headers,
+      redirect: 'error',
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       signal: AbortSignal.timeout(API_TIMEOUT_MS)
     })

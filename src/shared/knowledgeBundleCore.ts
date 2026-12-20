@@ -90,8 +90,10 @@ function sanitizeText(value: string, roots: string[]): string {
     text = text.replace(new RegExp(pattern, 'gi'), '[project]')
   }
   text = text
-    .replace(/\b[A-Za-z]:\\(?:[^\s<>"'`|]+)/g, '[local-path]')
-    .replace(/(^|[\s(`'"=[])\/(?:Users|home|tmp|private|var\/folders|var\/tmp|opt|root)\/[^\s<>"'`)\]]+/g, '$1[local-path]')
+    .replace(/\b[A-Za-z]:[\\/](?:[^\s<>"'`|]+)/g, '[local-path]')
+    .replace(/\b(?:file:\/\/\/|file:\/\/)[^\s<>"'`)\]]+/gi, '[local-path]')
+    .replace(/\\\\[^\s\\<>"'`|]+\\[^\s\\<>"'`|]+(?:\\[^\s<>"'`|]*)?/g, '[local-path]')
+    .replace(/(^|[\s(`'"=[])\/(?:Users|home|tmp|private|Volumes|var\/folders|var\/tmp|mnt\/[A-Za-z]|opt|root|srv)\/[^\s<>"'`)\]]+/g, '$1[local-path]')
   return text
 }
 
@@ -143,14 +145,15 @@ function roundTrip(path: string): string {
 }
 
 function normalizeRoot(value: string): string {
-  return roundTrip(value).replace(/\/+$/, '').toLowerCase()
+  const cleaned = roundTrip(value).replace(/\/+$/, '')
+  if (/^[A-Za-z]:\//.test(cleaned) || cleaned.startsWith('//')) return cleaned.toLowerCase()
+  return cleaned
 }
 
 function sameProjectRoot(a: string, b: string): boolean {
   const na = normalizeRoot(a)
   const nb = normalizeRoot(b)
-  if (!na || !nb) return true
-  return na === nb
+  return Boolean(na && nb) && na === nb
 }
 
 function projectRelativePath(value: string, root: string): string | null {
@@ -275,8 +278,11 @@ function titleFromText(value: string, roots: string[], limit = 90): string {
   return plainText(value, roots, limit) || 'Untitled'
 }
 
-function describeRequirement(req: BundleRequirement): string {
-  return `${req.kind} requirement · ${req.status}${req.matchedBy ? ` · matched by ${req.matchedBy}` : ''}`
+function describeRequirement(req: BundleRequirement, roots: string[]): string {
+  const kind = plainText(req.kind, roots, 60) || 'other'
+  const status = plainText(req.status, roots, 60) || 'uncovered'
+  const matchedBy = req.matchedBy ? plainText(req.matchedBy, roots, 60) : ''
+  return `${kind} requirement · ${status}${matchedBy ? ` · matched by ${matchedBy}` : ''}`
 }
 
 function buildRequirements(
@@ -348,27 +354,35 @@ function renderRequirementConcept(
   generatedAt: string
 ): string {
   const text = blockText(req.text, roots, MAX_REQUIREMENT_TEXT) || 'No description captured.'
+  const reqId = plainText(req.id, roots, 80) || 'Requirement'
+  const reqKind = plainText(req.kind, roots, 60) || 'other'
+  const reqStatus = plainText(req.status, roots, 40) || 'uncovered'
+  const matchedBy = req.matchedBy ? plainText(req.matchedBy, roots, 60) : undefined
   const files = req.files
   const sortedFiles = [...new Set(files)].sort(compareText)
-  const sortedSteps = [...new Set(req.steps)].sort(compareText)
+  const sortedSteps = [...new Set(req.steps)]
+    .map((step) => plainText(step, roots, 120))
+    .filter(Boolean)
+    .sort(compareText)
+    .slice(0, 80)
   const frontmatter = renderFrontmatter([
     ['type', 'Requirement'],
-    ['title', `${plainText(req.id, roots, 80)}: ${plainText(req.text, roots, 80)}`.trim()],
-    ['description', describeRequirement(req)],
-    ['tags', ['requirement', req.kind, req.status]],
-    ['requirement_id', req.id],
-    ['requirement_kind', req.kind],
-    ['acceptance_status', req.status],
-    ['matched_by', req.matchedBy ?? undefined],
+    ['title', `${reqId}: ${plainText(req.text, roots, 80)}`.trim()],
+    ['description', describeRequirement(req, roots)],
+    ['tags', ['requirement', reqKind, reqStatus]],
+    ['requirement_id', reqId],
+    ['requirement_kind', reqKind],
+    ['acceptance_status', reqStatus],
+    ['matched_by', matchedBy],
     ['files', sortedFiles],
     ['steps', sortedSteps],
     ['generated', { by: generatedBy, at: generatedAt }]
   ])
-  const lines: string[] = [frontmatter, `# ${codeSpan(req.id, roots)}`, '', text, '']
+  const lines: string[] = [frontmatter, `# ${codeSpan(reqId, roots)}`, '', text, '']
   lines.push('## Coverage', '')
-  lines.push(`- Kind: ${inlineText(req.kind, roots, 60)}`)
-  lines.push(`- Acceptance status: ${inlineText(req.status, roots, 60)}`)
-  if (req.matchedBy) lines.push(`- Matched by: ${inlineText(req.matchedBy, roots, 60)}`)
+  lines.push(`- Kind: ${inlineText(reqKind, roots, 60)}`)
+  lines.push(`- Acceptance status: ${inlineText(reqStatus, roots, 60)}`)
+  if (matchedBy) lines.push(`- Matched by: ${inlineText(matchedBy, roots, 60)}`)
   if (sortedSteps.length) {
     lines.push(`- Plan steps: ${sortedSteps.map((step) => inlineText(step, roots, 120)).join(', ')}`)
   }
@@ -898,7 +912,7 @@ function renderIndex(
   if (requirements.length) {
     for (const req of requirements) {
       lines.push(
-        `* ${markdownLink(req.path, inlineText(`${req.id}: ${plainText(req.text, roots, 90)}`, roots, 140))} - ${describeRequirement(req)}`
+        `* ${markdownLink(req.path, inlineText(`${req.id}: ${plainText(req.text, roots, 90)}`, roots, 140))} - ${describeRequirement(req, roots)}`
       )
     }
   } else {
@@ -1032,7 +1046,7 @@ export function generateKnowledgeBundle(input: KnowledgeBundleInput): KnowledgeB
   }
 
   const allRuns = (input.qaRuns ?? []).filter((run) =>
-    graph.root ? sameProjectRoot(run.root, graph.root) : true
+    graph.root ? sameProjectRoot(run.root, graph.root) : false
   )
   const sortedRuns = allRuns
     .slice()

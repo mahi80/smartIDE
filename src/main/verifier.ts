@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { createServer, get as httpGet, type Server } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { app, BrowserWindow, session } from 'electron'
 import type { DemoRecipe, QaUiAuditMetrics, VerifyReport } from '../shared/types'
@@ -77,6 +78,76 @@ function shortUrl(url: string): string {
   } catch {
     return clip(url, 160)
   }
+}
+
+function localTargetOf(url: string): { host: string; port: number } | null {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:') return null
+    const host = parsed.hostname.replace(/^\[|\]$/g, '')
+    if (!['localhost', '127.0.0.1', '::1'].includes(host)) return null
+    const port = Number(parsed.port || '80')
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null
+    return { host: host === '::1' ? '::1' : '127.0.0.1', port }
+  } catch {
+    return null
+  }
+}
+
+function isPortFree(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createNetServer()
+    probe.once('error', () => resolve(false))
+    probe.listen({ host, port, exclusive: true }, () => {
+      probe.close(() => resolve(true))
+    })
+  })
+}
+
+function runPageScript<T>(
+  page: Electron.WebContents,
+  script: string,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (error: Error | null, value?: unknown): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      if (error) reject(error)
+      else resolve(value as T)
+    }
+    const onAbort = (): void => finish(new Error('Verification was cancelled.'))
+    const timer = setTimeout(() => finish(new Error('The page script timed out.')), timeoutMs)
+    timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    page.executeJavaScript(script).then(
+      (value) => finish(null, value),
+      (error) => finish(error instanceof Error ? error : new Error(String(error)))
+    )
+  })
+}
+
+function loadPage(page: Electron.WebContents, url: string, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (error?: Error): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error) reject(error)
+      else resolve()
+    }
+    const timer = setTimeout(() => finish(new Error(`The page did not finish loading in ${Math.round(timeoutMs / 1000)}s.`)), timeoutMs)
+    timer.unref?.()
+    page.loadURL(url).then(
+      () => finish(),
+      (error) => finish(error instanceof Error ? error : new Error(String(error)))
+    )
+  })
 }
 
 function spawnApp(dir: string, command: string, extraEnv: Record<string, string> = {}): ChildProcess {
@@ -383,6 +454,12 @@ export class AppVerifier {
       }
 
       if (recipe) {
+        const expectedTarget = localTargetOf(activeUrl)
+        if (expectedTarget && !(await isPortFree(expectedTarget.host, expectedTarget.port))) {
+          throw new Error(
+            `Port ${expectedTarget.port} is already in use. SmartIDE will not attach verification to an unrelated local service.`
+          )
+        }
         logLine('verify', `start id=${id} kind=${recipe.kind} port=${jobPort ?? recipe.port ?? '-'}`)
         child = spawnApp(dir, recipe.command, jobPort ? { PORT: String(jobPort) } : {})
         slot.child = child
@@ -462,6 +539,9 @@ export class AppVerifier {
           `${details.method} ${shortUrl(details.url)} — HTTP ${details.statusCode}`
         )
       })
+      ses.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
+      ses.setPermissionCheckHandler(() => false)
+      ses.setDisplayMediaRequestHandler((_request, callback) => callback({}))
 
       win = new BrowserWindow({
         show: false,
@@ -477,6 +557,27 @@ export class AppVerifier {
       })
       slot.win = win
       const page = win.webContents
+      const targetOrigin = (() => {
+        try {
+          return new URL(activeUrl).origin
+        } catch {
+          return null
+        }
+      })()
+      const guardNavigation = (event: { preventDefault: () => void }, url: string): void => {
+        let origin = ''
+        try {
+          origin = new URL(url).origin
+        } catch {
+          /* invalid URL */
+        }
+        if (!targetOrigin || origin !== targetOrigin) event.preventDefault()
+      }
+      page.setWindowOpenHandler(() => ({ action: 'deny' }))
+      page.on('will-navigate', guardNavigation)
+      page.on('will-redirect', guardNavigation)
+      page.on('will-frame-navigate', (event) => guardNavigation(event, event.url))
+      page.on('will-attach-webview', (event) => event.preventDefault())
       page.on('console-message', (details) => {
         const raw = details as unknown as { level?: string | number; message?: string }
         const isError = raw.level === 'error' || raw.level === 3 || String(raw.level) === '3'
@@ -497,13 +598,7 @@ export class AppVerifier {
       })
 
       try {
-        await Promise.race([
-          page.loadURL(activeUrl),
-          new Promise<void>((_, reject) => {
-            const timer = setTimeout(() => reject(new Error('The page did not finish loading in 30s.')), 30_000)
-            timer.unref?.()
-          })
-        ])
+        await loadPage(page, activeUrl, 30_000)
       } catch (error) {
         loadError = loadError || (error instanceof Error ? error.message : String(error))
       }
@@ -515,17 +610,18 @@ export class AppVerifier {
 
       let initial = { title: '', textLength: 0, elementCount: 0 }
       if (!loadError) {
-        initial = await page
-          .executeJavaScript(
-            `(() => ({ title: document.title || '', textLength: (document.body && document.body.innerText ? document.body.innerText.trim().length : 0), elementCount: document.querySelectorAll('*').length }))()`
-          )
-          .catch(() => initial)
+        initial = await runPageScript<{ title: string; textLength: number; elementCount: number }>(
+          page,
+          `(() => ({ title: document.title || '', textLength: (document.body && document.body.innerText ? document.body.innerText.trim().length : 0), elementCount: document.querySelectorAll('*').length }))()`,
+          8_000,
+          signal
+        ).catch(() => initial)
       }
 
       if (collectAudit && !loadError) {
         const initialSize = win.getContentSize()
         try {
-          const rawDesktop = (await page.executeJavaScript(UI_AUDIT_SCRIPT)) as RawUiAudit | null
+          const rawDesktop = await runPageScript<RawUiAudit | null>(page, UI_AUDIT_SCRIPT, 10_000, signal)
           if (signal?.aborted) throw new Error('Verification was cancelled.')
           if (rawDesktop && !rawDesktop.error) {
             const desktop = normalizeAudit(rawDesktop)
@@ -537,7 +633,7 @@ export class AppVerifier {
             win.setContentSize(390, 844)
             await wait(700, signal)
             await capture('03-mobile.png')
-            const rawMobile = (await page.executeJavaScript(UI_AUDIT_SCRIPT)) as RawUiAudit | null
+            const rawMobile = await runPageScript<RawUiAudit | null>(page, UI_AUDIT_SCRIPT, 10_000, signal)
             audit =
               rawMobile && !rawMobile.error
                 ? {
@@ -565,10 +661,10 @@ export class AppVerifier {
       let interactionError: string | null = null
       if (!loadError) {
         try {
-          const clicked = (await page.executeJavaScript(INTERACTION_SCRIPT)) as {
+          const clicked = await runPageScript<{
             clicked?: string | null
             error?: string | null
-          }
+          }>(page, INTERACTION_SCRIPT, 8_000, signal)
           if (clicked?.error) interactionError = clicked.error
           interaction = clicked?.clicked ? clip(clicked.clicked, MAX_INTERACTION_SCRIPT) : null
         } catch (error) {

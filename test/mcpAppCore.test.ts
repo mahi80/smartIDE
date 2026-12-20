@@ -55,6 +55,8 @@ test('mcp tool ui meta parses nested and deprecated fields with safe defaults', 
 
   assert.deepEqual(parseMcpToolUi({ ui: { visibility: ['model'], resourceUri: 'https://not-ui' } }).visibility, ['model'])
   assert.equal(parseMcpToolUi({ ui: { resourceUri: 'https://not-ui' } }).resourceUri, undefined)
+  assert.deepEqual(parseMcpToolUi({ 'ui/visibility': ['app'] }).visibility, ['app'])
+  assert.deepEqual(parseMcpToolUi({ ui: {}, 'ui/visibility': ['app'] }).visibility, ['app'])
 })
 
 test('mcp app CSP is restrictive by default and allows declared domains', () => {
@@ -89,6 +91,9 @@ test('injectMcpAppCsp inserts a meta tag after head or html opening', () => {
   assert.ok(fragment.startsWith('<meta http-equiv="Content-Security-Policy"'))
   const escaped = injectMcpAppCsp('<head></head>', `default-src 'none'; x="y"`)
   assert.match(escaped, /x=&quot;y&quot;/)
+  const commented = injectMcpAppCsp('<!--<head>--><html><head><title>x</title></head></html>', csp)
+  assert.match(commented, /<html><head><meta http-equiv="Content-Security-Policy"/)
+  assert.doesNotMatch(commented, /<!--<head><meta/)
 })
 
 test('mcp app helpers validate permissions, links, messages and display mode', () => {

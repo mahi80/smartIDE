@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface, type Interface } from 'node:readline'
 import type { McpServerConfig } from '../shared/types'
 import { cleanChildEnv } from './childEnv.ts'
+import { killProcessTree } from './processTree.ts'
 import {
   MCP_APP_EXTENSION_ID,
   MCP_APP_MIME,
@@ -667,12 +668,14 @@ export abstract class McpProtocolClient {
         if (!this.pending.delete(id)) return
         clearTimeout(pending.timer)
         pending.cleanup?.()
+        this.cancelRequest(id)
         void this.notify('notifications/cancelled', { requestId: id, reason: 'Client cancelled the request.' })
         reject(new Error(`MCP request ${method} was cancelled.`))
       }
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return
         pending.cleanup?.()
+        this.cancelRequest(id)
         void this.notify('notifications/cancelled', { requestId: id, reason: 'Request timed out.' })
         reject(new Error(`MCP server "${this.name}" did not answer ${method} in time.`))
       }, timeoutMs)
@@ -689,6 +692,7 @@ export abstract class McpProtocolClient {
             if (!this.pending.delete(id)) return
             clearTimeout(pending.timer)
             pending.cleanup?.()
+            this.cancelRequest(id)
             pending.reject(error instanceof Error ? error : new Error(String(error)))
           })
         }
@@ -700,6 +704,8 @@ export abstract class McpProtocolClient {
       }
     })
   }
+
+  protected cancelRequest(_id: number): void {}
 
   protected async notify(method: string, params: unknown): Promise<void> {
     try {
@@ -727,9 +733,16 @@ function isBatchCommand(command: string): boolean {
   return ['npx', 'npm', 'pnpm', 'yarn', 'bun', 'bunx', 'uvx', 'uv', 'deno'].includes(bare)
 }
 
+// The batch path goes through cmd.exe with verbatim arguments, so any cmd
+// metacharacter would be interpreted by the shell rather than passed through.
+const WIN_BATCH_UNSAFE = /[\u0000-\u001f\u007f"&|<>^%!()]/
+
 function quoteWinArg(arg: string): string {
-  if (!/[\s"&|<>^()%!]/.test(arg)) return arg
-  return `"${arg.replace(/"/g, '\\"')}"`
+  if (WIN_BATCH_UNSAFE.test(arg)) {
+    throw new Error('MCP server arguments contain characters that are unsafe for Windows batch commands.')
+  }
+  if (!/\s/.test(arg)) return arg
+  return `"${arg}"`
 }
 
 function spawnServer(
@@ -738,6 +751,9 @@ function spawnServer(
 ): ChildProcessWithoutNullStreams {
   const env = cleanChildEnv(process.env, server.env ?? {})
   if (isBatchCommand(server.command)) {
+    if (WIN_BATCH_UNSAFE.test(server.command)) {
+      throw new Error('MCP server command contains characters that are unsafe for Windows batch commands.')
+    }
     const line = [server.command, ...server.args].map(quoteWinArg).join(' ')
     return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
       cwd,
@@ -799,19 +815,25 @@ export class McpStdioClient extends McpProtocolClient {
     if (!child) return
     try {
       child.stdin.end()
-      child.kill()
     } catch {
       // ignore
     }
+    killProcessTree(child)
   }
 
   protected send(message: Record<string, unknown>): void {
     const child = this.child
     if (!child) return
     try {
-      child.stdin.write(`${JSON.stringify(message)}\n`)
-    } catch {
-      // exit handler reports the failure
+      child.stdin.write(`${JSON.stringify(message)}\n`, (error) => {
+        if (error) this.failAll(new Error(`MCP server "${this.name}" input failed: ${error.message}`))
+      })
+    } catch (error) {
+      this.failAll(
+        new Error(
+          `MCP server "${this.name}" input failed: ${error instanceof Error ? error.message : String(error)}`
+        )
+      )
     }
   }
 
@@ -828,17 +850,42 @@ export class McpStdioClient extends McpProtocolClient {
   }
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.localhost')
+}
+
 export class McpHttpClient extends McpProtocolClient {
   private sessionId: string | null = null
   private getAbort: AbortController | null = null
   private allAbort = new Set<AbortController>()
+  private requestAborts = new Map<number, AbortController>()
 
   private endpoint(): string {
     const url = typeof this.server.url === 'string' ? this.server.url.trim() : ''
-    if (!/^https?:\/\//i.test(url)) {
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new Error(`MCP HTTP server "${this.name}" needs a valid https URL.`)
+    }
+    if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+      throw new Error(
+        `MCP HTTP server "${this.name}" must use https:// (plain http:// is only allowed for localhost).`
+      )
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throw new Error(`MCP HTTP server "${this.name}" needs an http(s) URL.`)
     }
+    if (parsed.username || parsed.password) {
+      throw new Error(`MCP HTTP server "${this.name}" must not put credentials in its URL; use headers.`)
+    }
     return url
+  }
+
+  protected cancelRequest(id: number): void {
+    this.requestAborts.get(id)?.abort()
+    this.requestAborts.delete(id)
   }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -862,6 +909,8 @@ export class McpHttpClient extends McpProtocolClient {
     this.getAbort = null
     for (const controller of this.allAbort) controller.abort()
     this.allAbort.clear()
+    for (const controller of this.requestAborts.values()) controller.abort()
+    this.requestAborts.clear()
   }
 
   protected afterInitialized(): void {
@@ -883,6 +932,7 @@ export class McpHttpClient extends McpProtocolClient {
         const response = await fetch(url, {
           method: 'GET',
           headers: this.headers(),
+          redirect: 'error',
           signal: controller.signal
         })
         if (!response.ok || !response.body) return
@@ -902,11 +952,14 @@ export class McpHttpClient extends McpProtocolClient {
     const isRequest = message.id !== undefined && message.id !== null && typeof message.method === 'string'
     const controller = new AbortController()
     this.allAbort.add(controller)
+    const requestId = isRequest && typeof message.id === 'number' ? message.id : null
+    if (requestId !== null) this.requestAborts.set(requestId, controller)
     try {
       const response = await fetch(url, {
         method: 'POST',
         headers: this.headers({ 'content-type': 'application/json' }),
         body: JSON.stringify(message),
+        redirect: 'error',
         signal: controller.signal
       })
       const session = response.headers.get('mcp-session-id')
@@ -946,6 +999,9 @@ export class McpHttpClient extends McpProtocolClient {
       }
     } finally {
       this.allAbort.delete(controller)
+      if (requestId !== null && this.requestAborts.get(requestId) === controller) {
+        this.requestAborts.delete(requestId)
+      }
     }
   }
 

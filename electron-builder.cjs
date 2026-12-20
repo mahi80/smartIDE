@@ -59,7 +59,8 @@ module.exports = {
   asarUnpack: [
     'node_modules/onnxruntime-node/**',
     'node_modules/node-pty/**',
-    'node_modules/@llamaindex/**'
+    'node_modules/@llamaindex/**',
+    'node_modules/@img/**'
   ],
   win: windowsCert
     ? {

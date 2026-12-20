@@ -97,12 +97,20 @@ export function cloudJobBranch(id: string): string {
   return `smartide-cloud/${id}`
 }
 
+function isLoopbackEndpointHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1'
+}
+
 export function normalizeCloudEndpoint(raw: unknown): string {
   let text = typeof raw === 'string' ? raw.trim() : ''
   if (!text) throw new Error('Enter the cloud agent endpoint URL.')
   if (text.length > 300) throw new Error('That endpoint URL is too long.')
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
-    text = `http://${text}`
+    const host = text.startsWith('[')
+      ? text.slice(1, text.indexOf(']') >= 0 ? text.indexOf(']') : undefined)
+      : (text.split(/[/:?#]/)[0] ?? '')
+    text = `${isLoopbackEndpointHost(host) ? 'http' : 'https'}://${text}`
   }
   let url: URL
   try {
@@ -119,6 +127,11 @@ export function normalizeCloudEndpoint(raw: unknown): string {
   if (!url.hostname) throw new Error('Enter a valid http:// or https:// endpoint URL.')
   if (url.search || url.hash) {
     throw new Error('The cloud agent endpoint must not include a query string or fragment.')
+  }
+  if (url.protocol === 'http:' && !isLoopbackEndpointHost(url.hostname)) {
+    throw new Error(
+      'The cloud agent endpoint must use https:// (plain http:// is only allowed for localhost).'
+    )
   }
   let pathname = url.pathname.replace(/\/+$/, '')
   if (/\/v1$/i.test(pathname)) pathname = pathname.slice(0, -3)

@@ -672,12 +672,14 @@ export function IdeApp(): ReactElement {
               Graph
             </button>
           )}
-          <button
-            onClick={() => setArtifactsOpen(true)}
-            title="Artifacts — design doc, implementation plans, walkthroughs and HTML/markdown files with search"
-          >
-            Artifacts
-          </button>
+          {!isGuest && (
+            <button
+              onClick={() => setArtifactsOpen(true)}
+              title="Artifacts — design doc, implementation plans, walkthroughs and HTML/markdown files with search"
+            >
+              Artifacts
+            </button>
+          )}
           {!isGuest && (
             <button
               className={qaOpen ? 'on' : undefined}
@@ -704,13 +706,15 @@ export function IdeApp(): ReactElement {
               Memory
             </button>
           )}
-          <button
-            className={hubOpen ? 'on' : undefined}
-            onClick={() => setHubOpen(true)}
-            title="Hub — subagents, workflows, scheduled automations, plugin marketplace and remote SSH hosts"
-          >
-            Hub
-          </button>
+          {!isGuest && (
+            <button
+              className={hubOpen ? 'on' : undefined}
+              onClick={() => setHubOpen(true)}
+              title="Hub — subagents, workflows, scheduled automations, plugin marketplace and remote SSH hosts"
+            >
+              Hub
+            </button>
+          )}
           {!isGuest && (
             <button
               className={browserOpen ? 'on' : undefined}
@@ -743,9 +747,11 @@ export function IdeApp(): ReactElement {
               {activeRuns > 0 ? `Runs ${activeRuns}` : 'Runs'}
             </button>
           )}
-          <button onClick={() => void window.smartide.restartPython()} title="Restart the Python kernel">
-            Restart Kernel
-          </button>
+          {!isGuest && (
+            <button onClick={() => void window.smartide.restartPython()} title="Restart the Python kernel">
+              Restart Kernel
+            </button>
+          )}
           {update && ['available', 'downloading', 'ready'].includes(update.state) && (
             <button
               className={`ide-update ${update.state}`}
@@ -1037,26 +1043,26 @@ export function IdeApp(): ReactElement {
         </span>
       </footer>
 
-      {cloneOpen && (
+      {cloneOpen && !isGuest && (
         <CloneDialog
           onClose={() => setCloneOpen(false)}
           onCloned={(path, name) => void handleCloned(path, name)}
         />
       )}
-      {gitOpen && (
+      {gitOpen && !isGuest && (
         <GitPanel
           projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
           initialRoot={gitOpen}
           onClose={() => setGitOpen(null)}
         />
       )}
-      {hubOpen && (
+      {hubOpen && !isGuest && (
         <HubDialog
           projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
           onClose={() => setHubOpen(false)}
         />
       )}
-      {artifactsOpen && (
+      {artifactsOpen && !isGuest && (
         <ArtifactsDialog
           projects={projects}
           onClose={() => setArtifactsOpen(false)}
@@ -1109,7 +1115,7 @@ export function IdeApp(): ReactElement {
           onClose={() => setMemoryOpen(false)}
         />
       )}
-      {graphOpen && (
+      {graphOpen && !isGuest && (
         <CodeGraphDialog
           projects={projects.map((tree) => ({ root: tree.root, name: tree.name }))}
           initialRoot={graphOpen}

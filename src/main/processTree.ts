@@ -13,11 +13,24 @@ export function killProcessTree(child: ChildProcess): void {
         }
       })
     } else {
-      try {
-        process.kill(-pid, 'SIGTERM')
-      } catch {
-        child.kill('SIGTERM')
+      const signal = (sig: NodeJS.Signals): void => {
+        try {
+          process.kill(-pid, sig)
+        } catch {
+          try {
+            child.kill(sig)
+          } catch {
+            /* already gone */
+          }
+        }
       }
+      signal('SIGTERM')
+      const timer = setTimeout(() => {
+        if (child.exitCode !== null || child.signalCode !== null) return
+        signal('SIGKILL')
+      }, 1500)
+      timer.unref?.()
+      child.once('exit', () => clearTimeout(timer))
     }
   } catch {
     /* best effort: the process may already be gone */

@@ -169,7 +169,13 @@ export function detectDemoRecipe(files: DemoFile[], designDoc = ''): DemoRecipe 
               ? 'app:app'
               : 'server:app'
     const requirements = findFile(files, /^requirements.*\.txt$/i)
-    const prefix = requirements ? 'python -m pip install -r requirements.txt && ' : ''
+    const requirementsName = requirements?.name.replace(/\\/g, '/') ?? ''
+    const safeRequirements = /^[A-Za-z0-9._-]+$/.test(requirementsName)
+      ? requirementsName
+      : requirementsName
+        ? `"${requirementsName.replace(/["\r\n]/g, '')}"`
+        : ''
+    const prefix = safeRequirements ? `python -m pip install -r ${safeRequirements} && ` : ''
     const port = commandPort(designDoc, portFromText(requirements?.content ?? '') ?? DEFAULT_PYTHON_PORT)
     const command = `${prefix}python -m uvicorn ${module} --host 127.0.0.1 --port ${port}`
     return {

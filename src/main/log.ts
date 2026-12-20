@@ -7,11 +7,26 @@ const MAX_LINE = 8000
 
 let dirReady = false
 
-const SECRETS =
-  /\b(sk-ant-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,})\b/g
+const REDACTIONS: Array<[RegExp, string]> = [
+  [/(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----)/g, '$1 [redacted] $2'],
+  [/(https?:\/\/)([^\s/:@]+):([^\s/@]+)@/gi, '$1[redacted]@'],
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]'],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[redacted]'],
+  [/\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,})\b/g, '[redacted]'],
+  [/\b(?:sk_live_|sk_test_|rk_live_|rk_test_)[A-Za-z0-9]{8,}\b/g, '[redacted]'],
+  [/\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,})\b/g, '[redacted]'],
+  [/\bgsk_[A-Za-z0-9_-]{8,}\b/g, '[redacted]'],
+  [/\bxox[baprs]-[A-Za-z0-9-]{8,}\b/g, '[redacted]'],
+  [/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[redacted]'],
+  [/\b(?:npm_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{8,})\b/g, '[redacted]']
+]
 
 function redact(text: string): string {
-  return text.replace(SECRETS, '[redacted]')
+  let output = text
+  for (const [pattern, replacement] of REDACTIONS) {
+    output = output.replace(pattern, replacement)
+  }
+  return output
 }
 
 export function logsDir(): string {

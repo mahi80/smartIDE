@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -12,9 +12,10 @@ import type {
   DemoTarget
 } from '../shared/types'
 import { cleanChildEnv } from './childEnv'
-import { buildProjectZip } from './collab/zip'
+import { buildProjectZip, safeArchiveName } from './collab/zip'
 import { detectDemoRecipe, extractDemoUrl, type DemoFile } from './demoCore'
 import { logError, logLine } from './log'
+import { killProcessTree } from './processTree'
 import { readDesignDoc } from './prep'
 import { resolveWslDistro } from './settings'
 import { getWslStatus, wslShellArgs, WSL_EXE } from './wsl'
@@ -255,15 +256,16 @@ export class DemoRunner {
       throw new Error('The project folder does not exist.')
     }
     const zip = await buildProjectZip([dir])
+    const safeName = safeArchiveName(zip.name)
     const override = process.env.SMARTIDE_DEMO_DIR?.trim()
     let target: string
     if (override) {
       await mkdir(override, { recursive: true })
-      target = join(override, zip.name)
+      target = join(override, safeName)
     } else {
       const picked = await dialog.showSaveDialog({
         title: 'Save demo bundle',
-        defaultPath: join(app.getPath('downloads'), zip.name),
+        defaultPath: join(app.getPath('downloads'), safeName),
         filters: [{ name: 'Zip archive', extensions: ['zip'] }]
       })
       if (picked.canceled || !picked.filePath) return null
@@ -298,25 +300,7 @@ export class DemoRunner {
     const child = this.child
     this.child = null
     if (!child || !child.pid) return
-    try {
-      if (process.platform === 'win32') {
-        execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
-          try {
-            child.kill()
-          } catch {
-            /* already gone */
-          }
-        })
-      } else {
-        try {
-          process.kill(-child.pid, 'SIGTERM')
-        } catch {
-          child.kill('SIGTERM')
-        }
-      }
-    } catch (error) {
-      logError('demo', error)
-    }
+    killProcessTree(child)
   }
 
   private emitStatus(): void {
@@ -336,6 +320,12 @@ export async function readDemoFiles(root: string): Promise<DemoFile[]> {
     if (!topNames.has(name)) continue
     const content = await readFile(join(root, name), 'utf8').catch(() => '')
     files.push({ name, content: content.slice(0, 64_000) })
+  }
+  for (const entry of top) {
+    if (!entry.isFile()) continue
+    if (!/^requirements.*\.txt$/i.test(entry.name) || KEY_FILES.includes(entry.name)) continue
+    const content = await readFile(join(root, entry.name), 'utf8').catch(() => '')
+    files.push({ name: entry.name, content: content.slice(0, 64_000) })
   }
   for (const entry of PYTHON_ENTRIES) {
     if (existsSync(join(root, entry))) files.push({ name: entry })

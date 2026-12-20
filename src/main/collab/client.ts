@@ -6,12 +6,19 @@ import type {
   CollabGuest,
   CollabState,
   CollabUpdate,
+  MeetChatMessage,
+  MeetControlReason,
+  MeetControlState,
+  MeetParticipant,
+  MeetServerEvent,
+  ProjectEntry,
   ProjectTree
 } from '../../shared/types'
 import type { CollabServerMessage } from './protocol.ts'
-import { MAX_DRAFT_CHARS } from './protocol.ts'
+import { MAX_DRAFT_CHARS, MAX_FILE_BYTES } from './protocol.ts'
 import { MAX_ZIP_BYTES } from './zip.ts'
 import {
+  cleanMeetName,
   sanitizeMeetChat,
   sanitizeMeetInput,
   sanitizeMeetSignal,
@@ -310,10 +317,12 @@ export class CollabClient {
   }
 
   private isSharedPath(filePath: string): boolean {
+    if (typeof filePath !== 'string' || typeof this.projects?.some !== 'function') return false
     const target = filePath.replace(/\\/g, '/').toLowerCase()
     return this.projects.some((tree) => {
+      if (!tree || typeof tree.root !== 'string') return false
       const root = tree.root.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
-      return target === root || target.startsWith(`${root}/`)
+      return Boolean(root) && (target === root || target.startsWith(`${root}/`))
     })
   }
 
@@ -331,7 +340,8 @@ export class CollabClient {
     if (!message || typeof message !== 'object') return
 
     if (typeof message.type === 'string' && message.type.startsWith('meet.')) {
-      this.sendMeet(IPC.meetEvent, message)
+      const event = sanitizeMeetServerEvent(message)
+      if (event) this.sendMeet(IPC.meetEvent, event)
       return
     }
 
@@ -340,17 +350,28 @@ export class CollabClient {
       return
     }
     if (message.type === 'welcome') {
-      this.projects = message.projects
-      this.clearWelcome(null, message.projects)
+      const projects = sanitizeProjectTrees(message.projects)
+      if (!projects) {
+        this.clearWelcome(new Error('The host sent an invalid workspace listing.'))
+        return
+      }
+      this.projects = projects
+      this.clearWelcome(null, projects)
       return
     }
     if (message.type === 'guests') {
-      this.guests = message.guests
+      const guests = sanitizeGuests(message.guests)
+      if (!guests) return
+      this.guests = guests
       if (this.active) this.notify({ state: this.state })
       return
     }
     if (message.type === 'bye') {
-      this.endSession(message.reason || 'The host ended the session.')
+      this.endSession(
+        typeof message.reason === 'string' && message.reason
+          ? message.reason.slice(0, 500)
+          : 'The host ended the session.'
+      )
       try {
         this.socket?.close(1000)
       } catch {
@@ -359,11 +380,13 @@ export class CollabClient {
       return
     }
     if (message.type === 'file.changed') {
-      this.sendIde(IPC.editorFileChanged, { path: message.path, content: message.content })
+      const payload = sanitizeFileUpdate(message.path, message.content, MAX_FILE_BYTES)
+      if (payload) this.sendIde(IPC.editorFileChanged, payload)
       return
     }
     if (message.type === 'file.draft') {
-      this.sendIde(IPC.editorFileChanged, { path: message.path, content: message.content, live: true })
+      const payload = sanitizeFileUpdate(message.path, message.content, MAX_DRAFT_CHARS)
+      if (payload) this.sendIde(IPC.editorFileChanged, { ...payload, live: true })
       return
     }
     if (message.type === 'tree.changed') {
@@ -371,35 +394,51 @@ export class CollabClient {
       return
     }
     if (message.type === 'chat.delta') {
-      this.sendIde(IPC.chatDelta, message.text)
+      if (typeof message.text === 'string') this.sendIde(IPC.chatDelta, message.text.slice(0, 400_000))
       return
     }
     if (message.type === 'chat.tool') {
-      this.sendIde(IPC.chatTool, message.event)
+      if (message.event && typeof message.event === 'object') this.sendIde(IPC.chatTool, message.event)
       return
     }
     if (message.type === 'chat.approval') {
-      this.sendIde(IPC.chatApproval, message.request)
       return
     }
     if (message.type === 'chat.done') {
-      this.sendIde(IPC.chatDone, { aborted: message.aborted })
+      this.sendIde(IPC.chatDone, { aborted: message.aborted === true })
       return
     }
     if (message.type === 'chat.error') {
-      this.sendIde(IPC.chatError, message.message)
+      if (typeof message.message === 'string') {
+        this.sendIde(IPC.chatError, message.message.slice(0, 2_000))
+      }
       return
     }
     if (message.type === 'project.zip.begin') {
-      const pending = this.pending.get(message.id)
-      if (!pending) return
-      this.zipTransfers.set(message.id, { chunks: [], received: 0, total: message.total })
-      this.zipProgress?.(0, message.total)
+      if (typeof message.id !== 'string' || !this.pending.has(message.id)) return
+      const total = message.total
+      if (
+        typeof total !== 'number' ||
+        !Number.isInteger(total) ||
+        total < 0 ||
+        total > MAX_ZIP_BYTES + 8 * 1024 * 1024
+      ) {
+        this.failPending(new Error('The host sent an invalid project archive.'), message.id)
+        return
+      }
+      this.zipTransfers.set(message.id, { chunks: [], received: 0, total })
+      this.zipProgress?.(0, total)
       return
     }
     if (message.type === 'project.zip.chunk') {
+      if (typeof message.id !== 'string' || typeof message.data !== 'string') return
       const transfer = this.zipTransfers.get(message.id)
       if (!transfer) return
+      if (message.data.length > 2_000_000 || !/^[A-Za-z0-9+/=\r\n]*$/.test(message.data)) {
+        this.zipTransfers.delete(message.id)
+        this.failPending(new Error('The host sent an invalid project archive.'), message.id)
+        return
+      }
       const piece = Buffer.from(message.data, 'base64')
       transfer.received += piece.length
       if (transfer.received > MAX_ZIP_BYTES + 8 * 1024 * 1024) {
@@ -412,17 +451,29 @@ export class CollabClient {
       return
     }
     if (message.type === 'project.zip.done') {
+      if (typeof message.id !== 'string') return
       const transfer = this.zipTransfers.get(message.id)
       const pending = this.pending.get(message.id)
       this.zipTransfers.delete(message.id)
       if (!transfer || !pending) return
       clearTimeout(pending.timer)
       this.pending.delete(message.id)
-      pending.resolve({ data: Buffer.concat(transfer.chunks), name: message.name })
+      if (transfer.received !== transfer.total) {
+        pending.reject(new Error('The project archive was incomplete.'))
+        return
+      }
+      pending.resolve({
+        data: Buffer.concat(transfer.chunks),
+        name: safeZipName(typeof message.name === 'string' ? message.name : '')
+      })
       return
     }
     if (message.type === 'error') {
-      const failure = new Error(message.message || 'The host rejected the request.')
+      const failure = new Error(
+        typeof message.message === 'string' && message.message
+          ? message.message.slice(0, 2_000)
+          : 'The host rejected the request.'
+      )
       if (message.fatal) {
         this.intentional = true
         this.endNotice = failure.message
@@ -447,17 +498,47 @@ export class CollabClient {
       message.type === 'ok' ||
       message.type === 'chat.undoResult'
     ) {
+      if (typeof message.id !== 'string') return
       const pending = this.pending.get(message.id)
       if (!pending) return
+      if (message.type === 'tree') {
+        const projects = sanitizeProjectTrees(message.projects)
+        if (!projects) {
+          clearTimeout(pending.timer)
+          this.pending.delete(message.id)
+          pending.reject(new Error('The host sent an invalid workspace listing.'))
+          return
+        }
+        clearTimeout(pending.timer)
+        this.pending.delete(message.id)
+        pending.resolve(projects)
+        return
+      }
+      if (message.type === 'chat.undoResult') {
+        const result = message.result
+        clearTimeout(pending.timer)
+        this.pending.delete(message.id)
+        pending.resolve({
+          ok: result?.ok === true,
+          ...(typeof result?.path === 'string' ? { path: result.path } : {}),
+          ...(typeof result?.error === 'string' ? { error: result.error } : {})
+        })
+        return
+      }
+      if (message.type === 'file') {
+        if (typeof message.path !== 'string' || typeof message.content !== 'string') return
+        clearTimeout(pending.timer)
+        this.pending.delete(message.id)
+        pending.resolve({
+          path: message.path,
+          name: typeof message.name === 'string' ? message.name : '',
+          content: message.content
+        })
+        return
+      }
       clearTimeout(pending.timer)
       this.pending.delete(message.id)
-      pending.resolve(
-        message.type === 'chat.undoResult'
-          ? message.result
-          : message.type === 'tree'
-            ? message.projects
-            : message
-      )
+      pending.resolve(message)
     }
   }
 
@@ -716,6 +797,17 @@ export class CollabClient {
   }
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '[::1]' ||
+    host === '::1' ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  )
+}
+
 function parseInvite(raw: string): ParsedInvite {
   const text = raw.trim()
   if (!text) throw new Error('Paste the invite link first.')
@@ -728,12 +820,24 @@ function parseInvite(raw: string): ParsedInvite {
   if (!['https:', 'http:', 'wss:', 'ws:'].includes(url.protocol)) {
     throw new Error('Invite links start with https://.')
   }
+  if (url.username || url.password) {
+    throw new Error('Invite links must not include a username or password.')
+  }
+  const secure = url.protocol === 'https:' || url.protocol === 'wss:'
+  if (!secure && !isLoopbackHost(url.hostname)) {
+    throw new Error('Invite links must use https://.')
+  }
+  if (text.length > 2_000) throw new Error('That invite link is too long.')
   const hash = url.hash.replace(/^#/, '')
   const dot = hash.lastIndexOf('.')
   if (dot <= 0 || dot >= hash.length - 1) {
     throw new Error('The invite link is incomplete. Copy the whole link, including the part after #.')
   }
-  const secure = url.protocol === 'https:' || url.protocol === 'wss:'
+  for (const part of [hash.slice(0, dot), hash.slice(dot + 1)]) {
+    if (!/^[A-Za-z0-9_-]{1,256}$/.test(part)) {
+      throw new Error('That invite link is not valid.')
+    }
+  }
   const displayUrl = `${secure ? 'https:' : 'http:'}//${url.host}`
   return {
     wsUrl: `${secure ? 'wss:' : 'ws:'}//${url.host}/ws`,
@@ -741,6 +845,202 @@ function parseInvite(raw: string): ParsedInvite {
     session: hash.slice(0, dot),
     token: hash.slice(dot + 1)
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function cleanShortText(value: unknown, max = 200): string {
+  if (typeof value !== 'string') return ''
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max)
+}
+
+function sanitizeFileUpdate(
+  path: unknown,
+  content: unknown,
+  maxChars: number
+): { path: string; content: string } | null {
+  if (typeof path !== 'string' || typeof content !== 'string') return null
+  if (!path.trim() || path.length > 4096 || /[\u0000-\u001f\u007f]/.test(path)) return null
+  if (content.length > maxChars + 16) return null
+  return { path, content }
+}
+
+function safeZipName(raw: string): string {
+  const base = raw.split(/[\\/]/).pop() ?? ''
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '')
+    .replace(/[. ]+$/g, '')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 120)
+  if (!cleaned) return 'workspace.zip'
+  return cleaned.toLowerCase().endsWith('.zip') ? cleaned : `${cleaned}.zip`
+}
+
+function sanitizeProjectEntry(raw: unknown, depth: number): ProjectEntry | null {
+  if (depth > 10 || !isRecord(raw)) return null
+  const name = cleanShortText(raw.name, 512)
+  const path = cleanShortText(raw.path, 4096)
+  const relative = cleanShortText(raw.relative, 4096)
+  if (!name || !path) return null
+  return {
+    name,
+    path,
+    relative: relative || name,
+    isDir: raw.isDir === true,
+    depth: typeof raw.depth === 'number' && Number.isFinite(raw.depth) ? Math.max(0, Math.trunc(raw.depth)) : 0
+  }
+}
+
+function sanitizeProjectTrees(raw: unknown): ProjectTree[] | null {
+  if (!Array.isArray(raw)) return null
+  const trees: ProjectTree[] = []
+  for (const item of raw.slice(0, 8)) {
+    if (!isRecord(item)) return null
+    const root = cleanShortText(item.root, 4096)
+    if (!root) return null
+    if (!Array.isArray(item.entries)) return null
+    const entries: ProjectEntry[] = []
+    for (const entry of item.entries.slice(0, 5000)) {
+      const clean = sanitizeProjectEntry(entry, 0)
+      if (clean) entries.push(clean)
+    }
+    trees.push({
+      root,
+      name: cleanShortText(item.name, 512) || root.split(/[\\/]/).pop() || root,
+      entries
+    })
+  }
+  return trees
+}
+
+function sanitizeGuests(raw: unknown): CollabGuest[] | null {
+  if (!Array.isArray(raw)) return null
+  const guests: CollabGuest[] = []
+  for (const item of raw.slice(0, 32)) {
+    if (!isRecord(item)) continue
+    const id = cleanShortText(item.id, 128)
+    if (!id) continue
+    guests.push({
+      id,
+      name: cleanMeetName(item.name, 'Guest'),
+      connectedAt:
+        typeof item.connectedAt === 'number' && Number.isFinite(item.connectedAt)
+          ? item.connectedAt
+          : 0
+    })
+  }
+  return guests
+}
+
+function sanitizeParticipant(raw: unknown): MeetParticipant | null {
+  if (!isRecord(raw)) return null
+  const id = cleanShortText(raw.id, 128)
+  if (!id) return null
+  return {
+    id,
+    name: cleanMeetName(raw.name, 'Guest'),
+    audio: raw.audio === true,
+    muted: raw.muted === true,
+    sharing: raw.sharing === true,
+    speaker: raw.speaker === true
+  }
+}
+
+function sanitizeChatMessage(raw: unknown): MeetChatMessage | null {
+  if (!isRecord(raw)) return null
+  const id = cleanShortText(raw.id, 128)
+  const from = cleanShortText(raw.from, 128)
+  const text = sanitizeMeetChat(raw.text)
+  if (!id || !from || !text) return null
+  return {
+    id,
+    from,
+    name: cleanMeetName(raw.name, 'Guest'),
+    text,
+    at: typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : Date.now()
+  }
+}
+
+function sanitizeControlState(raw: unknown): MeetControlState {
+  if (!isRecord(raw)) return { controllerId: null, controllerName: null }
+  const id = cleanShortText(raw.controllerId, 128)
+  const name = cleanShortText(raw.controllerName, 64)
+  return {
+    controllerId: id || null,
+    controllerName: name || null
+  }
+}
+
+function sanitizeControlReason(raw: unknown): MeetControlReason | undefined {
+  return raw === 'denied' || raw === 'released' || raw === 'revoked' || raw === 'ended'
+    ? raw
+    : undefined
+}
+
+function sanitizeMeetServerEvent(raw: unknown): MeetServerEvent | null {
+  if (!isRecord(raw) || typeof raw.type !== 'string') return null
+  if (raw.type === 'meet.joined') {
+    const self = sanitizeParticipant(raw.self)
+    if (!self) return null
+    const peers = Array.isArray(raw.peers)
+      ? raw.peers
+          .slice(0, 24)
+          .map(sanitizeParticipant)
+          .filter((peer): peer is MeetParticipant => peer !== null)
+      : []
+    const history = Array.isArray(raw.history)
+      ? raw.history
+          .slice(-100)
+          .map(sanitizeChatMessage)
+          .filter((message): message is MeetChatMessage => message !== null)
+      : []
+    return {
+      type: 'meet.joined',
+      self,
+      peers,
+      history,
+      control: sanitizeControlState(raw.control)
+    }
+  }
+  if (raw.type === 'meet.peerJoined') {
+    const peer = sanitizeParticipant(raw.peer)
+    return peer ? { type: 'meet.peerJoined', peer } : null
+  }
+  if (raw.type === 'meet.peerLeft') {
+    const id = cleanShortText(raw.id, 128)
+    return id ? { type: 'meet.peerLeft', id } : null
+  }
+  if (raw.type === 'meet.peerState') {
+    const id = cleanShortText(raw.id, 128)
+    return id ? { type: 'meet.peerState', id, state: sanitizeMeetState(raw.state) } : null
+  }
+  if (raw.type === 'meet.signal') {
+    const from = cleanShortText(raw.from, 128)
+    const data = sanitizeMeetSignal(raw.data)
+    return from && data ? { type: 'meet.signal', from, data } : null
+  }
+  if (raw.type === 'meet.chat') {
+    const message = sanitizeChatMessage(raw.message)
+    return message ? { type: 'meet.chat', message } : null
+  }
+  if (raw.type === 'meet.control') {
+    const reason = sanitizeControlReason(raw.reason)
+    const state = sanitizeControlState(raw.state)
+    return reason ? { type: 'meet.control', state, reason } : { type: 'meet.control', state }
+  }
+  if (raw.type === 'meet.controlRequest') {
+    const from = cleanShortText(raw.from, 128)
+    const name = cleanShortText(raw.name, 64)
+    return from && name ? { type: 'meet.controlRequest', from, name } : null
+  }
+  if (raw.type === 'meet.error') {
+    return { type: 'meet.error', message: cleanShortText(raw.message, 500) || 'Meeting error.' }
+  }
+  if (raw.type === 'meet.reset') return { type: 'meet.reset' }
+  return null
 }
 
 function cleanName(raw: string): string {

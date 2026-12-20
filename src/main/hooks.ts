@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { HookDef, HooksSaveResult } from '../shared/types'
 import { cleanChildEnv } from './childEnv'
+import { killProcessTree } from './processTree'
 import {
   decidePostHook,
   decidePreHook,
@@ -71,11 +72,7 @@ export function runHookCommand(hook: HookDef, payload: unknown, cwd: string): Pr
     }
     const timer = setTimeout(() => {
       timedOut = true
-      try {
-        child?.kill()
-      } catch {
-        /* ignore */
-      }
+      if (child) killProcessTree(child)
       finish(null)
     }, hook.timeoutMs)
     timer.unref?.()
@@ -108,6 +105,7 @@ export function runHookCommand(hook: HookDef, payload: unknown, cwd: string): Pr
       finish(null)
     })
     child.on('close', (code) => finish(typeof code === 'number' ? code : null))
+    child.stdin?.on('error', () => undefined)
     try {
       child.stdin?.end(JSON.stringify(payload ?? {}))
     } catch {

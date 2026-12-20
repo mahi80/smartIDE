@@ -38,6 +38,12 @@ jobs:
       - name: Package AppImage and deb
         run: npx electron-builder --linux AppImage deb --x64 --publish never
 
+      - name: Verify sharp native libraries are unpacked
+        run: |
+          set -euo pipefail
+          find release/linux-unpacked/resources/app.asar.unpacked/node_modules/@img \
+            -name 'libvips-cpp.so*' -print -quit | grep -q .
+
       - name: Smoke test the packaged app
         run: |
           set -euo pipefail

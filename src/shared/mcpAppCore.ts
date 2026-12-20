@@ -166,7 +166,7 @@ export function parseMcpToolUi(meta: unknown): McpToolUiMeta {
   const nested = isRecord(record.ui) ? record.ui : null
   const resourceUri =
     cleanResourceUri(nested?.resourceUri) ?? cleanResourceUri(record['ui/resourceUri'])
-  const visibility = sanitizeVisibility(nested ? nested.visibility : undefined)
+  const visibility = sanitizeVisibility(nested?.visibility ?? record['ui/visibility'])
   const csp = sanitizeCsp(nested?.csp)
   const permissions = sanitizePermissions(nested?.permissions)
   const domain =
@@ -221,15 +221,26 @@ function escapeAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+function maskMarkupRegions(source: string): string {
+  const blank = (match: string, keep = ''): string => keep + ' '.repeat(Math.max(0, match.length - keep.length))
+  return source
+    .replace(/<!--[\s\S]*?-->/g, (match) => blank(match))
+    .replace(
+      /(<(script|style|textarea|title)\b[^>]*>)[\s\S]*?<\/\2\s*>/gi,
+      (match, open: string) => blank(match, open)
+    )
+}
+
 export function injectMcpAppCsp(html: string, csp: string): string {
   const source = String(html ?? '')
   const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeAttr(csp)}">`
-  const head = source.match(/<head\b[^>]*>/i)
+  const visible = maskMarkupRegions(source)
+  const head = visible.match(/<head\b[^>]*>/i)
   if (head && head.index !== undefined) {
     const at = head.index + head[0].length
     return `${source.slice(0, at)}${meta}${source.slice(at)}`
   }
-  const htmlTag = source.match(/<html\b[^>]*>/i)
+  const htmlTag = visible.match(/<html\b[^>]*>/i)
   if (htmlTag && htmlTag.index !== undefined) {
     const at = htmlTag.index + htmlTag[0].length
     return `${source.slice(0, at)}<head>${meta}</head>${source.slice(at)}`

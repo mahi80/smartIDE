@@ -19,6 +19,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { unwatchFile, watchFile } from 'node:fs'
 import { basename, join, relative, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { IPC } from '../shared/ipc'
 import { MAX_MEET_SOURCES } from '../shared/meetingCore'
 import type {
@@ -67,6 +68,7 @@ import { cloneCloudRepo, createCloudRepo, listCloudRepos } from './cloud'
 import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
 import { RemoteInput } from './collab/remoteInput'
+import { safeArchiveName } from './collab/zip'
 import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from './designChat'
 import {
   askMaya,
@@ -710,13 +712,31 @@ function loadRenderer(
   }
 }
 
+function isTrustedRendererUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    const devUrl = process.env['ELECTRON_RENDERER_URL']
+    if (devUrl) {
+      const dev = new URL(devUrl)
+      return url.origin === dev.origin && url.pathname.startsWith(dev.pathname)
+    }
+    if (url.protocol !== 'file:') return false
+    const index = pathToFileURL(join(__dirname, '../renderer/index.html'))
+    return url.pathname.toLowerCase() === index.pathname.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
 function lockNavigation(target: BrowserWindow, label: string): void {
   target.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  target.webContents.on('will-navigate', (event, url) => {
-    const devUrl = process.env['ELECTRON_RENDERER_URL']
-    const allowed = devUrl ? url.startsWith(devUrl) : url.startsWith('file://')
-    if (!allowed) event.preventDefault()
-  })
+  const guard = (event: { preventDefault: () => void }, url: string): void => {
+    if (!isTrustedRendererUrl(url)) event.preventDefault()
+  }
+  target.webContents.on('will-navigate', guard)
+  target.webContents.on('will-redirect', guard)
+  target.webContents.on('will-frame-navigate', (event) => guard(event, event.url))
+  target.webContents.on('will-attach-webview', (event) => event.preventDefault())
   target.webContents.on('did-fail-load', (_event, code, description) => {
     logError(label, new Error(`failed to load (${code}): ${description}`))
   })
@@ -1193,9 +1213,20 @@ function loopbackSupported(): boolean {
   return major > 14 || (major === 14 && minor >= 2)
 }
 
+function isTrustedMainFrame(frame: Electron.WebFrameMain | null | undefined): boolean {
+  if (!frame) return false
+  return BrowserWindow.getAllWindows().some(
+    (win) => !win.isDestroyed() && win.webContents.mainFrame === frame
+  )
+}
+
 function registerDisplayMedia(): void {
   const ses = session.defaultSession
-  ses.setDisplayMediaRequestHandler(async (_request, callback) => {
+  ses.setDisplayMediaRequestHandler(async (request, callback) => {
+    if (!isTrustedMainFrame(request.frame)) {
+      callback({})
+      return
+    }
     const primary = screen.getPrimaryDisplay()
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
@@ -1208,8 +1239,20 @@ function registerDisplayMedia(): void {
     }
     callback(loopbackSupported() ? { video: source, audio: 'loopback' } : { video: source })
   })
-  ses.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(permission === 'media' || permission === 'display-capture')
+  const permitted = (permission: string): boolean => permission === 'media' || permission === 'display-capture'
+  ses.setPermissionCheckHandler((webContents, permission, _origin, details) => {
+    if (!permitted(permission)) return false
+    if (details?.isMainFrame === false) return false
+    if (!webContents) return false
+    return Boolean(BrowserWindow.fromWebContents(webContents))
+  })
+  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const trusted =
+      permitted(permission) &&
+      details?.isMainFrame !== false &&
+      Boolean(webContents) &&
+      Boolean(BrowserWindow.fromWebContents(webContents))
+    callback(trusted)
   })
 }
 
@@ -1243,6 +1286,7 @@ function registerIpc(): void {
       : null
 
   ipcMain.handle(IPC.agentCapture, (_event, requestedMode: Mode) => {
+    if (collabGuest?.isActive) throw new Error('The overlay assistant is host-only in a shared session.')
     const blocked = blockedMessage()
     if (blocked) {
       sendOverlay(IPC.agentError, blocked)
@@ -1252,6 +1296,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.agentPrompt, (_event, text: string, requestedMode: Mode) => {
+    if (collabGuest?.isActive) throw new Error('The overlay assistant is host-only in a shared session.')
     const blocked = blockedMessage()
     if (blocked) {
       sendOverlay(IPC.agentError, blocked)
@@ -1261,6 +1306,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.agentCall, (_event, text: string, requestedMode: Mode) => {
+    if (collabGuest?.isActive) throw new Error('The overlay assistant is host-only in a shared session.')
     const blocked = blockedMessage()
     if (blocked) {
       sendOverlay(IPC.agentError, blocked)
@@ -1270,6 +1316,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.agentCancel, () => {
+    if (collabGuest?.isActive) return
     runner?.cancel()
   })
 
@@ -1419,6 +1466,7 @@ function registerIpc(): void {
 
 
   const browser = (): BrowserController => {
+    if (collabGuest?.isActive) throw new Error('The browser side panel is host-only in a shared session.')
     if (!browserController) throw new Error('The browser side panel is not available right now.')
     return browserController
   }
@@ -1479,23 +1527,17 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.chatReset, () => {
-    if (collabGuest?.isActive) {
-      collabGuest.sendChatReset()
-      return
-    }
+    if (collabGuest?.isActive) throw new Error('Only the host can reset the shared conversation.')
     chat?.reset()
   })
 
   ipcMain.handle(IPC.chatUndo, () => {
-    if (collabGuest?.isActive) return collabGuest.sendChatUndo()
+    if (collabGuest?.isActive) return { ok: false, error: 'Only the host can undo file edits.' }
     return chat?.undo() ?? { ok: false, error: 'The chat agent is not ready.' }
   })
 
   ipcMain.handle(IPC.chatApprove, (_event, id: unknown, allow: unknown) => {
-    if (collabGuest?.isActive) {
-      collabGuest.sendChatApprove(String(id ?? ''), Boolean(allow))
-      return
-    }
+    if (collabGuest?.isActive) throw new Error('Only the host can approve commands and edits.')
     chat?.approve(String(id ?? ''), Boolean(allow))
   })
 
@@ -1513,9 +1555,13 @@ function registerIpc(): void {
     })
   })
 
-  ipcMain.handle(IPC.runsList, () => runManager?.list() ?? [])
+  ipcMain.handle(IPC.runsList, () => {
+    if (collabGuest?.isActive) return []
+    return runManager?.list() ?? []
+  })
 
   ipcMain.handle(IPC.runsCancel, (_event, id: unknown) => {
+    if (collabGuest?.isActive) return
     runManager?.cancel(String(id ?? ''))
   })
 
@@ -1541,6 +1587,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.runsDiff, (_event, id: unknown) => {
+    if (collabGuest?.isActive) return { files: [], diff: '', truncated: false, error: 'Background runs are host-only.' }
     if (!runManager) {
       return { files: [], diff: '', truncated: false, error: 'Runs are not ready.' }
     }
@@ -1574,7 +1621,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.runsVerifyImage, (_event, id: unknown, name: unknown) => {
-    if (!runManager) return null
+    if (!runManager || collabGuest?.isActive) return null
     return runManager.verifyImage(String(id ?? ''), String(name ?? ''))
   })
 
@@ -1610,14 +1657,21 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.plansStatus, () => {
+    if (collabGuest?.isActive) {
+      return { kind: 'file', postgresConfigured: false, error: 'Planning is host-only in a shared session.' }
+    }
     if (!planManager) {
       return { kind: 'file', postgresConfigured: false, error: 'Plans are not ready.' }
     }
     return planManager.status()
   })
 
-  ipcMain.handle(IPC.plansList, () => planManager?.list() ?? [])
+  ipcMain.handle(IPC.plansList, () => {
+    if (collabGuest?.isActive) return []
+    return planManager?.list() ?? []
+  })
   ipcMain.handle(IPC.artifactsList, async (_event, roots: unknown) => {
+    if (collabGuest?.isActive) return []
     const safeRoots = Array.isArray(roots)
       ? roots.filter((root): root is string => typeof root === 'string' && root.length > 0).slice(0, 20)
       : []
@@ -1638,6 +1692,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.artifactsImage, async (_event, path: unknown) => {
+    if (collabGuest?.isActive) return null
     const raw = typeof path === 'string' ? path.trim() : ''
     if (!raw) return null
     const resolved = resolve(raw)
@@ -1764,6 +1819,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.plansValidate, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Planning is host-only in a shared session.')
     if (!planManager) throw new Error('Plans are not ready.')
     return planManager.validate(String(id ?? ''))
   })
@@ -1790,7 +1846,10 @@ function registerIpc(): void {
     })
   })
 
-  ipcMain.handle(IPC.subagentsList, () => listSubagents())
+  ipcMain.handle(IPC.subagentsList, () => {
+    if (collabGuest?.isActive) return []
+    return listSubagents()
+  })
 
   ipcMain.handle(IPC.subagentsSave, (_event, input: unknown) => {
     if (collabGuest?.isActive) throw new Error('Subagents are host-only.')
@@ -1802,7 +1861,10 @@ function registerIpc(): void {
     return removeSubagent(String(id ?? ''))
   })
 
-  ipcMain.handle(IPC.workflowsList, () => workflowManager?.snapshot() ?? { workflows: [], runs: [] })
+  ipcMain.handle(IPC.workflowsList, () => {
+    if (collabGuest?.isActive) return { workflows: [], runs: [] }
+    return workflowManager?.snapshot() ?? { workflows: [], runs: [] }
+  })
 
   ipcMain.handle(IPC.workflowsSave, (_event, input: unknown) => {
     if (collabGuest?.isActive) throw new Error('Workflows are host-only.')
@@ -1824,11 +1886,15 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.workflowsCancelRun, (_event, id: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Workflows are host-only in a shared session.')
     if (!workflowManager) throw new Error('Workflows are not ready.')
     return workflowManager.cancelRun(id)
   })
 
-  ipcMain.handle(IPC.automationsList, () => automationManager?.list() ?? [])
+  ipcMain.handle(IPC.automationsList, () => {
+    if (collabGuest?.isActive) return []
+    return automationManager?.list() ?? []
+  })
 
   ipcMain.handle(IPC.automationsSave, (_event, input: unknown) => {
     if (collabGuest?.isActive) throw new Error('Automations are host-only.')
@@ -1854,9 +1920,15 @@ function registerIpc(): void {
     return automationManager.runNow(id)
   })
 
-  ipcMain.handle(IPC.pluginsCatalog, () => listMarketplace())
+  ipcMain.handle(IPC.pluginsCatalog, () => {
+    if (collabGuest?.isActive) throw new Error('Plugins are host-only in a shared session.')
+    return listMarketplace()
+  })
 
-  ipcMain.handle(IPC.pluginsRefresh, (_event, url: unknown) => refreshMarketplace(url))
+  ipcMain.handle(IPC.pluginsRefresh, (_event, url: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Plugins are host-only in a shared session.')
+    return refreshMarketplace(url)
+  })
 
   ipcMain.handle(IPC.pluginsInstall, (_event, manifest: unknown) => {
     if (collabGuest?.isActive) throw new Error('Plugins are host-only.')
@@ -1873,7 +1945,10 @@ function registerIpc(): void {
     return setPluginEnabled(id, enabled)
   })
 
-  ipcMain.handle(IPC.remoteList, () => listRemoteHosts())
+  ipcMain.handle(IPC.remoteList, () => {
+    if (collabGuest?.isActive) return []
+    return listRemoteHosts()
+  })
 
   ipcMain.handle(IPC.remoteSave, (_event, input: unknown) => {
     if (collabGuest?.isActive) throw new Error('Remote hosts are host-only.')
@@ -1900,7 +1975,10 @@ function registerIpc(): void {
     return runRemoteHostCommand(id, command)
   })
 
-  ipcMain.handle(IPC.cloudAgentsStatus, () => getCloudAgentConnection())
+  ipcMain.handle(IPC.cloudAgentsStatus, () => {
+    if (collabGuest?.isActive) throw new Error('Cloud agents are host-only in a shared session.')
+    return getCloudAgentConnection()
+  })
 
   ipcMain.handle(IPC.cloudAgentsSave, (_event, input: unknown) => {
     if (collabGuest?.isActive) throw new Error('Cloud agents are host-only.')
@@ -1912,7 +1990,10 @@ function registerIpc(): void {
     return testCloudAgentConnection((input ?? {}) as CloudAgentConnectionInput)
   })
 
-  ipcMain.handle(IPC.cloudAgentsSnapshot, () => getCloudAgentSnapshot())
+  ipcMain.handle(IPC.cloudAgentsSnapshot, () => {
+    if (collabGuest?.isActive) throw new Error('Cloud agents are host-only in a shared session.')
+    return getCloudAgentSnapshot()
+  })
 
   ipcMain.handle(IPC.cloudAgentsCreate, (_event, input: unknown) => {
     if (collabGuest?.isActive) throw new Error('Cloud agents are host-only.')
@@ -1930,11 +2011,13 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.demoDetect, async (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The demo runner is host-only in a shared session.')
     if (!demoManager) return null
     return demoManager.detect(String(root ?? ''))
   })
 
   ipcMain.handle(IPC.demoStatus, () => {
+    if (collabGuest?.isActive) throw new Error('The demo runner is host-only in a shared session.')
     return (
       demoManager?.status() ?? {
         state: 'idle',
@@ -1972,6 +2055,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.demoStop, () => {
+    if (collabGuest?.isActive) return
     return demoManager?.stop() ?? null
   })
 
@@ -1982,6 +2066,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.demoOpen, async (_event, url: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The demo runner is host-only in a shared session.')
     const value = String(url ?? '')
     if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(value)) {
       throw new Error('Only local demo links can be opened.')
@@ -1990,6 +2075,9 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.phoneStatus, () => {
+    if (collabGuest?.isActive) {
+      return { enabled: false, running: false, port: null, addresses: [], paired: 0, clients: 0, qrActive: false }
+    }
     return (
       phone?.status() ?? {
         enabled: false,
@@ -2004,6 +2092,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.phonePairing, () => {
+    if (collabGuest?.isActive) return { ok: false, error: 'The phone bridge is host-only in a shared session.' }
     return phone?.pairing() ?? { ok: false, error: 'Phone bridge is off.' }
   })
 
@@ -2012,6 +2101,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.collabProjects, () => (collabGuest?.isActive ? collabGuest.projectTrees : []))
 
   ipcMain.on(IPC.collabRoots, (_event, roots: unknown) => {
+    if (collabGuest?.isActive) return
     const list = Array.isArray(roots)
       ? roots.filter((root): root is string => typeof root === 'string' && root.trim().length > 0)
       : []
@@ -2020,7 +2110,7 @@ function registerIpc(): void {
     void collabHost.updateRoots(list)
   })
 
-  ipcMain.handle(IPC.collabKnownRoots, () => collabRootsCache)
+  ipcMain.handle(IPC.collabKnownRoots, () => (collabGuest?.isActive ? [] : collabRootsCache))
 
   ipcMain.handle(
     IPC.collabStart,
@@ -2046,10 +2136,7 @@ function registerIpc(): void {
                 { allowPlan: false }
               )
             },
-            cancel: () => chat?.cancel(),
-            reset: () => chat?.reset(),
-            undo: async () => chat?.undo() ?? { ok: false, error: 'The chat agent is not ready.' },
-            approve: (id, allow) => chat?.approve(id, allow)
+            cancel: () => chat?.cancel()
           },
           meetHostSink,
           (event) => getRemoteInput().send(event)
@@ -2243,17 +2330,18 @@ function registerIpc(): void {
     const zip = await collabGuest.downloadProject((received, total) =>
       sendOverlay(IPC.collabZipProgress, { received, total })
     )
+    const safeName = safeArchiveName(zip.name)
     const override = process.env.SMARTIDE_ZIP_DIR?.trim()
     let target: string
     if (override) {
       await mkdir(override, { recursive: true })
-      target = join(override, zip.name)
+      target = join(override, safeName)
     } else {
       const parent = dialogParent()
       if (!parent) return null
       const picked = await dialog.showSaveDialog(parent, {
         title: 'Save project archive',
-        defaultPath: join(app.getPath('downloads'), zip.name),
+        defaultPath: join(app.getPath('downloads'), safeName),
         filters: [{ name: 'Zip archive', extensions: ['zip'] }]
       })
       if (picked.canceled || !picked.filePath) return null
@@ -2332,6 +2420,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.updateInstall, () => installUpdate())
 
   ipcMain.handle(IPC.ideOpen, (_event, code: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The overlay assistant is host-only in a shared session.')
     const text = String(code ?? '')
     if (!text.trim()) return
     injectNonce += 1
@@ -2342,6 +2431,7 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.ideQuery,
     async (_event, code: unknown, requestedMode: Mode, selected: unknown) => {
+      if (collabGuest?.isActive) throw new Error('The overlay assistant is host-only in a shared session.')
       const blocked = blockedMessage()
       if (blocked) {
         sendOverlay(IPC.agentError, blocked)
@@ -2389,6 +2479,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.editorGet, () => editorSnapshot)
 
   ipcMain.handle(IPC.ideReplace, (_event, code: unknown) => {
+    if (collabGuest?.isActive) return { ok: false, reason: 'The overlay assistant is host-only in a shared session.' }
     const text = String(code ?? '').trim()
     if (!text) return { ok: false, reason: 'Nothing to replace.' }
     const selection = editorSnapshot?.selection
@@ -2425,6 +2516,9 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveRuntime,
     (_event, requestedRuntime: unknown, distro: unknown): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       if (requestedRuntime !== 'host' && requestedRuntime !== 'wsl') {
         return { ok: false, status: getSettingsStatus(), error: 'Unknown runtime.' }
       }
@@ -2443,6 +2537,9 @@ function registerIpc(): void {
   )
 
   ipcMain.handle(IPC.settingsSaveTeamLead, (_event, enabled: unknown): SaveResult => {
+    if (collabGuest?.isActive) {
+      return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+    }
     try {
       return { ok: true, status: saveTeamLeadReview(enabled === true) }
     } catch (error) {
@@ -2456,6 +2553,9 @@ function registerIpc(): void {
 
 
   ipcMain.handle(IPC.settingsSavePrivacyShield, (_event, enabled: unknown): SaveResult => {
+    if (collabGuest?.isActive) {
+      return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+    }
     try {
       const status = savePrivacyShield(enabled === true)
       for (const win of [mainWindow, runsWindow]) {
@@ -2473,6 +2573,9 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.settingsSaveUrlAllowlist, (_event, entries: unknown): SaveResult => {
+    if (collabGuest?.isActive) {
+      return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+    }
     try {
       const list = Array.isArray(entries)
         ? entries.map((entry) => String(entry ?? ''))
@@ -2484,6 +2587,9 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.settingsSaveOtelEndpoint, (_event, endpoint: unknown): SaveResult => {
+    if (collabGuest?.isActive) {
+      return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+    }
     try {
       return { ok: true, status: saveOtelEndpoint(String(endpoint ?? '')) }
     } catch (error) {
@@ -2503,12 +2609,14 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.diagnosticsExport, async (_event, includeLogs: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Diagnostics are host-only in a shared session.')
     const bundle = await exportDiagnosticsBundle(includeLogs !== false, dialogParent())
     if (bundle.path) logLine('diagnostics', `exported diagnostics bundle (${bundle.bytes} bytes)`)
     return bundle
   })
 
   ipcMain.handle(IPC.logsOpen, async () => {
+    if (collabGuest?.isActive) throw new Error('Logs are host-only in a shared session.')
     logLine('app', 'opening logs folder')
     return shell.openPath(logsDir())
   })
@@ -2540,6 +2648,9 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.pythonRun, async (_event, code: string): Promise<PythonResult> => {
+    if (collabGuest?.isActive) {
+      return { ok: false, stdout: '', stderr: 'Python is host-only in a shared session.', images: [] }
+    }
     try {
       const result = await pythonKernel.execute(String(code ?? ''))
       lastRun = {
@@ -2562,14 +2673,16 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.pythonRestart, () => {
+    if (collabGuest?.isActive) return
     pythonKernel.restart()
   })
 
   ipcMain.handle(IPC.pythonComplete, (_event, expr: unknown) =>
-    pythonKernel.complete(String(expr ?? ''))
+    collabGuest?.isActive ? [] : pythonKernel.complete(String(expr ?? ''))
   )
 
   ipcMain.handle(IPC.aiComplete, async (_event, prefix: unknown): Promise<string> => {
+    if (collabGuest?.isActive) return ''
     const provider = resolveProvider()
     const code = String(prefix ?? '').slice(-6000)
     if (!code.trim()) return ''
@@ -2618,9 +2731,12 @@ function registerIpc(): void {
   const scopeArg = (value: unknown): string | undefined =>
     typeof value === 'string' && value.trim() ? value.trim() : undefined
 
-  ipcMain.handle(IPC.designRead, (_event, root: unknown) => readDesignDoc(scopeArg(root)))
+  ipcMain.handle(IPC.designRead, (_event, root: unknown) =>
+    collabGuest?.isActive ? { path: '', text: '' } : readDesignDoc(scopeArg(root))
+  )
 
   ipcMain.handle(IPC.designSave, async (_event, text: unknown, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
     const saved = await saveDesignDoc(String(text ?? ''), scopeArg(root))
     sendIde(IPC.designChanged, { chars: saved.text.length, at: Date.now() })
     return saved
@@ -2632,6 +2748,7 @@ function registerIpc(): void {
   }
 
   ipcMain.handle(IPC.designRevise, (_event, request: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
     const input = (request ?? {}) as { instruction?: unknown; doc?: unknown }
     return reviseDesignDocument(
       { instruction: String(input.instruction ?? ''), doc: String(input.doc ?? '') },
@@ -2640,6 +2757,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.designPlan, async (_event, prompt: unknown, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
     const scope = scopeArg(root)
     const result = await generateDesignFromPlan(
       String(prompt ?? ''),
@@ -2651,22 +2769,26 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.designSourcesList, (_event, root: unknown) =>
-    listDesignSources(scopeArg(root))
+    collabGuest?.isActive ? [] : listDesignSources(scopeArg(root))
   )
 
-  ipcMain.handle(IPC.designSourcesAttach, (_event, root: unknown) =>
-    attachDesignSources(dialogParent(), scopeArg(root))
-  )
+  ipcMain.handle(IPC.designSourcesAttach, (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
+    return attachDesignSources(dialogParent(), scopeArg(root))
+  })
 
-  ipcMain.handle(IPC.designSourcesRemove, (_event, id: unknown, root: unknown) =>
-    removeDesignSource(String(id ?? ''), scopeArg(root))
-  )
+  ipcMain.handle(IPC.designSourcesRemove, (_event, id: unknown, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
+    return removeDesignSource(String(id ?? ''), scopeArg(root))
+  })
 
-  ipcMain.handle(IPC.designSourcesClear, (_event, root: unknown) =>
-    clearDesignSources(scopeArg(root))
-  )
+  ipcMain.handle(IPC.designSourcesClear, (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
+    return clearDesignSources(scopeArg(root))
+  })
 
   ipcMain.handle(IPC.designReviseCancel, () => {
+    if (collabGuest?.isActive) return
     cancelDesignRevise()
   })
 
@@ -2713,13 +2835,14 @@ function registerIpc(): void {
     }
   }
 
-  ipcMain.handle(IPC.sessionMemoryGet, () => sessionMemoryEnabled)
+  ipcMain.handle(IPC.sessionMemoryGet, () => (collabGuest?.isActive ? false : sessionMemoryEnabled))
 
   ipcMain.handle(IPC.sessionMemorySet, (_event, enabled: unknown) =>
-    applySessionMemory(enabled === true)
+    collabGuest?.isActive ? false : applySessionMemory(enabled === true)
   )
 
   ipcMain.handle(IPC.mayaAsk, async (event, request: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
     const input = (request ?? {}) as MayaAskRequest
     const [context, screens] = await Promise.all([
       withBrowserObservation(input.context),
@@ -2728,13 +2851,18 @@ function registerIpc(): void {
     return askMaya({ ...input, context }, deltaTo(event.sender), screens)
   })
 
-  ipcMain.handle(IPC.mayaCheckGaps, (event, request: unknown) =>
-    checkMayaGaps((request ?? {}) as MayaGapRequest, deltaTo(event.sender))
-  )
+  ipcMain.handle(IPC.mayaCheckGaps, (event, request: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
+    return checkMayaGaps((request ?? {}) as MayaGapRequest, deltaTo(event.sender))
+  })
 
-  ipcMain.handle(IPC.mayaCancel, () => cancelMaya())
+  ipcMain.handle(IPC.mayaCancel, () => {
+    if (collabGuest?.isActive) return
+    cancelMaya()
+  })
 
   ipcMain.handle(IPC.mayaGuide, async (event, request: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
     const input = (request ?? {}) as MayaGuideRequest
     const [context, screens] = await Promise.all([
       withBrowserObservation(input.context),
@@ -2743,7 +2871,10 @@ function registerIpc(): void {
     return guideMayaConversation({ ...input, context }, deltaTo(event.sender), editorExcerpt(), screens)
   })
 
-  ipcMain.handle(IPC.mayaGuideCancel, () => cancelMayaGuide())
+  ipcMain.handle(IPC.mayaGuideCancel, () => {
+    if (collabGuest?.isActive) return
+    cancelMayaGuide()
+  })
 
   const scopedPlansAndRuns = async (root?: string) => {
     const plans = planManager ? await planManager.list() : []
@@ -2763,9 +2894,13 @@ function registerIpc(): void {
     return buildAcceptanceMatrix(doc.text, plans, runs, Date.now(), walkthroughs)
   }
 
-  ipcMain.handle(IPC.acceptanceMatrix, (_event, root: unknown) => acceptanceMatrix(scopeArg(root)))
+  ipcMain.handle(IPC.acceptanceMatrix, (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Acceptance tracking is host-only in a shared session.')
+    return acceptanceMatrix(scopeArg(root))
+  })
 
   ipcMain.handle(IPC.codeGraphBuild, async (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The code graph is host-only in a shared session.')
     const projectRoot = typeof root === 'string' && root.trim() ? root.trim() : undefined
     const doc = await readDesignDoc(projectRoot).catch(() => ({ path: '', text: '' }))
     const { plans, runs } = await scopedPlansAndRuns(projectRoot)
@@ -2813,17 +2948,23 @@ function registerIpc(): void {
     )
   })
 
-  ipcMain.handle(IPC.audioLinuxStart, (event) => linuxAudio.start(event.sender))
+  ipcMain.handle(IPC.audioLinuxStart, (event) => {
+    if (collabGuest?.isActive) throw new Error('System audio capture is host-only in a shared session.')
+    linuxAudio.start(event.sender)
+  })
   ipcMain.handle(IPC.audioLinuxStop, () => {
+    if (collabGuest?.isActive) return
     linuxAudio.stop()
   })
   ipcMain.handle(IPC.acceptanceExportPdf, async (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Acceptance export is host-only in a shared session.')
     const matrix = await acceptanceMatrix(scopeArg(root))
     return exportAcceptancePdf(matrix, dialogParent())
   })
 
   let evalActive = false
   ipcMain.handle(IPC.evalInterviewRun, async (_event, maxQuestions: unknown, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Interview evaluation is host-only in a shared session.')
     if (!runner) throw new Error('The assistant is not ready yet.')
     if (evalActive) throw new Error('An interview evaluation is already running.')
     const scope = scopeArg(root)
@@ -2876,12 +3017,16 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle(IPC.evalInterviewCancel, () => {
+    if (collabGuest?.isActive) return
     runner?.cancelInterviewEval()
   })
 
-  ipcMain.handle(IPC.transcriptLoad, () => loadTranscript())
+  ipcMain.handle(IPC.transcriptLoad, () =>
+    collabGuest?.isActive ? { entries: [], path: '' } : loadTranscript()
+  )
 
   ipcMain.handle(IPC.transcriptAppend, async (_event, input: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The transcript is host-only in a shared session.')
     if (!input || typeof input !== 'object') throw new Error('Invalid transcript entry.')
     const { text, question } = input as { text?: unknown; question?: unknown }
     const entry = await appendTranscript({ text: String(text ?? ''), question: Boolean(question) })
@@ -2890,6 +3035,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.transcriptMarkAnswered, async (_event, id: unknown) => {
+    if (collabGuest?.isActive) return null
     const numeric = Number(id)
     if (!Number.isFinite(numeric)) return null
     const entry = await markTranscriptAnswered(numeric)
@@ -2898,17 +3044,23 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(IPC.transcriptOpen, async () => {
+    if (collabGuest?.isActive) throw new Error('The transcript is host-only in a shared session.')
     const state = await loadTranscript()
     return shell.openPath(state.path)
   })
 
-  ipcMain.handle(IPC.sttTranscribe, (_event, samples: Float32Array) => {    if (!stt) {
+  ipcMain.handle(IPC.sttTranscribe, (_event, samples: Float32Array) => {
+    if (collabGuest?.isActive) {
+      return { ok: false, text: '', provider: 'none', error: 'Speech-to-text is host-only in a shared session.' }
+    }
+    if (!stt) {
       return { ok: false, text: '', provider: 'none', error: 'Speech engine is not ready.' }
     }
     return stt.transcribe(samples)
   })
 
   ipcMain.handle(IPC.sttStatus, () => {
+    if (collabGuest?.isActive) return { localModel: '', localReady: false, groqConfigured: false }
     return stt?.status() ?? { localModel: '', localReady: false, groqConfigured: false }
   })
 
@@ -2951,6 +3103,7 @@ function registerIpc(): void {
       _event,
       filePath: unknown
     ): Promise<{ path: string; name: string; base64: string; size: number } | null> => {
+      if (collabGuest?.isActive) throw new Error('Raw file reads are host-only in a shared session.')
       if (typeof filePath !== 'string' || !filePath) return null
       const buffer = await readFile(filePath)
       if (buffer.length > 40 * 1024 * 1024) throw new Error('File is larger than 40 MB.')
@@ -3038,6 +3191,7 @@ function registerIpc(): void {
   )
 
   ipcMain.handle(IPC.dockerStatus, async (): Promise<DockerStatus> => {
+    if (collabGuest?.isActive) return { installed: false, running: false, version: '' }
     const probe = (binary: string, args: string[]): Promise<string> =>
       new Promise((resolve, reject) => {
         execFile(
@@ -3106,6 +3260,9 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveKey,
     (_event, key: string): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       try {
         return { ok: true, status: saveApiKey(String(key ?? '')) }
       } catch (error) {
@@ -3122,6 +3279,9 @@ function registerIpc(): void {
     key: unknown,
     save: (value: string) => ReturnType<typeof getSettingsStatus>
   ): SaveResult => {
+    if (collabGuest?.isActive) {
+      return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+    }
     try {
       return { ok: true, status: save(String(key ?? '')) }
     } catch (error) {
@@ -3144,6 +3304,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.settingsSavePgUrl, (_event, url: unknown) => saveCloudToken(url, savePgUrl))
 
   ipcMain.handle(IPC.cloudRepos, (_event, provider: unknown, search: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Cloud repositories are host-only in a shared session.')
     if (provider !== 'github' && provider !== 'gitlab') {
       throw new Error('Unknown repository host.')
     }
@@ -3153,6 +3314,7 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.cloudClone,
     (_event, provider: unknown, repoUrl: unknown, parentDir: unknown): Promise<CloudCloneResult> => {
+      if (collabGuest?.isActive) throw new Error('Cloning repositories is host-only in a shared session.')
       if (provider !== 'github' && provider !== 'gitlab') {
         throw new Error('Unknown repository host.')
       }
@@ -3163,6 +3325,7 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.cloudCreateRepo,
     (_event, provider: unknown, name: unknown, isPrivate: unknown) => {
+      if (collabGuest?.isActive) throw new Error('Creating repositories is host-only in a shared session.')
       if (provider !== 'github' && provider !== 'gitlab') {
         throw new Error('Unknown repository host.')
       }
@@ -3179,6 +3342,7 @@ function registerIpc(): void {
       name: unknown,
       isPrivate: unknown
     ): Promise<CloudPublishResult> => {
+      if (collabGuest?.isActive) throw new Error('Publishing repositories is host-only in a shared session.')
       if (provider !== 'github' && provider !== 'gitlab') {
         throw new Error('Unknown repository host.')
       }
@@ -3192,6 +3356,7 @@ function registerIpc(): void {
   )
 
   ipcMain.handle(IPC.cloudPickDir, async (): Promise<string | null> => {
+    if (collabGuest?.isActive) return null
     const parent = dialogParent()
     if (!parent) return null
     const picked = await dialog.showOpenDialog(parent, {
@@ -3202,9 +3367,10 @@ function registerIpc(): void {
     return picked.filePaths[0] ?? null
   })
 
-  ipcMain.handle(IPC.cloudDefaultDir, () => app.getPath('documents'))
+  ipcMain.handle(IPC.cloudDefaultDir, () => (collabGuest?.isActive ? '' : app.getPath('documents')))
 
   ipcMain.handle(IPC.cloudOpenUrl, async (_event, url: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Opening repository links is host-only in a shared session.')
     const value = String(url ?? '')
     if (!/^https:\/\//i.test(value)) throw new Error('Only https links can be opened.')
     const decision = checkExternalUrl(value, resolveUrlAllowlist())
@@ -3212,43 +3378,60 @@ function registerIpc(): void {
     await shell.openExternal(value)
   })
 
-  ipcMain.handle(IPC.gitStatus, (_event, root: unknown): Promise<GitStatusInfo> =>
-    gitStatus(String(root ?? ''))
-  )
+  ipcMain.handle(IPC.gitStatus, (_event, root: unknown): Promise<GitStatusInfo> => {
+    if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
+    return gitStatus(String(root ?? ''))
+  })
 
-  ipcMain.handle(IPC.gitCommit, (_event, root: unknown, message: unknown) =>
-    gitCommit(String(root ?? ''), String(message ?? ''))
-  )
+  ipcMain.handle(IPC.gitCommit, (_event, root: unknown, message: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
+    return gitCommit(String(root ?? ''), String(message ?? ''))
+  })
 
-  ipcMain.handle(IPC.gitPush, (_event, root: unknown) => gitPush(String(root ?? '')))
+  ipcMain.handle(IPC.gitPush, (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
+    return gitPush(String(root ?? ''))
+  })
 
-  ipcMain.handle(IPC.gitPull, (_event, root: unknown) => gitPull(String(root ?? '')))
+  ipcMain.handle(IPC.gitPull, (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
+    return gitPull(String(root ?? ''))
+  })
 
-  ipcMain.handle(IPC.gitCreateBranch, (_event, root: unknown, name: unknown) =>
-    gitCreateBranch(String(root ?? ''), String(name ?? ''))
-  )
+  ipcMain.handle(IPC.gitCreateBranch, (_event, root: unknown, name: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
+    return gitCreateBranch(String(root ?? ''), String(name ?? ''))
+  })
 
-  ipcMain.handle(IPC.gitCheckout, (_event, root: unknown, name: unknown) =>
-    gitCheckout(String(root ?? ''), String(name ?? ''))
-  )
+  ipcMain.handle(IPC.gitCheckout, (_event, root: unknown, name: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
+    return gitCheckout(String(root ?? ''), String(name ?? ''))
+  })
 
-  ipcMain.handle(IPC.gitMerge, (_event, root: unknown, branch: unknown) =>
-    gitMerge(String(root ?? ''), String(branch ?? ''))
-  )
+  ipcMain.handle(IPC.gitMerge, (_event, root: unknown, branch: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
+    return gitMerge(String(root ?? ''), String(branch ?? ''))
+  })
 
-  ipcMain.handle(IPC.gitRebase, (_event, root: unknown, branch: unknown) =>
-    gitRebase(String(root ?? ''), String(branch ?? ''))
-  )
+  ipcMain.handle(IPC.gitRebase, (_event, root: unknown, branch: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
+    return gitRebase(String(root ?? ''), String(branch ?? ''))
+  })
 
   ipcMain.handle(
     IPC.gitCreatePr,
-    (_event, root: unknown, title: unknown, base: unknown): Promise<PullRequestResult> =>
-      gitCreatePullRequest(String(root ?? ''), String(title ?? ''), String(base ?? ''))
+    (_event, root: unknown, title: unknown, base: unknown): Promise<PullRequestResult> => {
+      if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
+      return gitCreatePullRequest(String(root ?? ''), String(title ?? ''), String(base ?? ''))
+    }
   )
 
   ipcMain.handle(
     IPC.settingsSaveProvider,
     (_event, requestedProvider: unknown): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       if (!isProvider(requestedProvider)) {
         return { ok: false, status: getSettingsStatus(), error: 'Unknown provider.' }
       }
@@ -3267,6 +3450,9 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveModel,
     (_event, modelName: string, requestedProvider: unknown): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       const provider: Provider = isProvider(requestedProvider) ? requestedProvider : 'anthropic'
       try {
         return { ok: true, status: saveModel(String(modelName ?? ''), provider) }
@@ -3284,6 +3470,14 @@ function registerIpc(): void {
     IPC.settingsListModels,
     async (_event, requestedProvider: unknown, refresh: unknown): Promise<ModelListResult> => {
       const provider: Provider = isProvider(requestedProvider) ? requestedProvider : 'anthropic'
+      if (collabGuest?.isActive) {
+        return {
+          ok: false,
+          provider,
+          models: [],
+          error: 'Model settings are host-only in a shared session.'
+        }
+      }
       const status = getSettingsStatus()
       const current =
         provider === 'qoder'
@@ -3340,6 +3534,9 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveOpenRouterKey,
     (_event, key: string): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       try {
         return { ok: true, status: saveOpenRouterKey(String(key ?? '')) }
       } catch (error) {
@@ -3355,6 +3552,9 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveOpenCodeKey,
     (_event, key: string): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       try {
         return { ok: true, status: saveOpenCodeKey(String(key ?? '')) }
       } catch (error) {
@@ -3370,6 +3570,9 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveGeminiKey,
     (_event, key: string): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       try {
         return { ok: true, status: saveGeminiKey(String(key ?? '')) }
       } catch (error) {
@@ -3382,7 +3585,10 @@ function registerIpc(): void {
     }
   )
 
-  ipcMain.handle(IPC.settingsMcpList, () => listMcpServers())
+  ipcMain.handle(IPC.settingsMcpList, () => {
+    if (collabGuest?.isActive) return []
+    return listMcpServers()
+  })
 
   ipcMain.handle(
     IPC.mcpAppRequest,
@@ -3409,6 +3615,9 @@ function registerIpc(): void {
   )
 
   ipcMain.handle(IPC.settingsMcpSave, (_event, rawServers: unknown) => {
+    if (collabGuest?.isActive) {
+      return { ok: false, servers: listMcpServers(), error: 'MCP servers are host-only in a shared session.' }
+    }
     try {
       const servers = Array.isArray(rawServers) ? (rawServers as McpServerConfig[]) : []
       return { ok: true, servers: saveMcpServers(servers) }
@@ -3424,6 +3633,9 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveGroqKey,
     (_event, key: string): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       try {
         return { ok: true, status: saveGroqKey(String(key ?? '')) }
       } catch (error) {
@@ -3439,6 +3651,9 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveOpenAiKey,
     (_event, key: unknown): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       try {
         return { ok: true, status: saveOpenAiKey(String(key ?? '')) }
       } catch (error) {
@@ -3454,6 +3669,9 @@ function registerIpc(): void {
   ipcMain.handle(
     IPC.settingsSaveVertexCreds,
     (_event, json: unknown, project: unknown, location: unknown): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       try {
         return {
           ok: true,
@@ -3478,6 +3696,9 @@ function registerIpc(): void {
       sessionToken: unknown,
       region: unknown
     ): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
       try {
         return {
           ok: true,
@@ -3498,13 +3719,19 @@ function registerIpc(): void {
     }
   )
 
-  ipcMain.handle(IPC.hooksLoad, () => loadHooks())
+  ipcMain.handle(IPC.hooksLoad, () => (collabGuest?.isActive ? [] : loadHooks()))
 
-  ipcMain.handle(IPC.hooksSave, (_event, raw: unknown) => saveHooksJson(String(raw ?? '')))
+  ipcMain.handle(IPC.hooksSave, (_event, raw: unknown) => {
+    if (collabGuest?.isActive) {
+      return { ok: false, hooks: [], error: 'Hooks are host-only in a shared session.' }
+    }
+    return saveHooksJson(String(raw ?? ''))
+  })
 
-  ipcMain.handle(IPC.harnessRun, (_event, options: unknown) =>
-    runHarnessEval((options ?? {}) as Parameters<typeof runHarnessEval>[0])
-  )
+  ipcMain.handle(IPC.harnessRun, (_event, options: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Harness evaluation is host-only in a shared session.')
+    return runHarnessEval((options ?? {}) as Parameters<typeof runHarnessEval>[0])
+  })
 }
 
 function dialogParent(): BrowserWindow | null {

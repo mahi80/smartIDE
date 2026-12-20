@@ -260,16 +260,19 @@ function detectPythonCommands(files: QaFile[]): { commands: QaCommand[]; stacks:
     /(^|\/)(test_[^/]+\.py|[^/]+_test\.py)$/i.test(normalizeName(file.name))
   )
   const hasTestsDir = files.some((file) => /(^|\/)(tests|test)\/$/i.test(normalizeName(file.name)))
-  const pytestConfigured =
+  const hasPytestConfig =
     hasFile(files, /(^|\/)(pytest\.ini|conftest\.py)$/i) ||
-    /\[tool\.pytest|(^|\n)\s*pytest\b/i.test(configText)
-  const testsPresent = hasPyTestFiles || hasTestsDir || pytestConfigured
+    /\[tool\.pytest|(^|\n)\s*\[pytest\]/i.test(configText)
+  const pytestDependency =
+    /(^|\n)\s*pytest(?:[<>=~!\[ ]|$)/i.test(configText) || /["']pytest["']/i.test(configText)
+  const testsPresent = hasPyTestFiles || hasTestsDir || hasPytestConfig
+  const usePytest = hasPytestConfig || (pytestDependency && (hasPyTestFiles || hasTestsDir))
   if (testsPresent) {
     commands.push({
       id: 'python:test',
       kind: 'test',
       title: 'Python tests',
-      command: pytestConfigured ? 'python -m pytest -q' : 'python -m unittest discover -v'
+      command: usePytest ? 'python -m pytest -q' : 'python -m unittest discover -v'
     })
   }
 
@@ -393,11 +396,17 @@ export function stripAnsiText(text: string): string {
 export function redactQaText(text: string): string {
   return String(text ?? '')
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[redacted-secret]')
+    .replace(/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}\b/g, '[redacted-secret]')
+    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[redacted-secret]')
     .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, '[redacted-secret]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[redacted-secret]')
+    .replace(/\bglpat-[A-Za-z0-9_-]{20,}\b/g, '[redacted-secret]')
+    .replace(/\bnpm_[A-Za-z0-9]{20,}\b/g, '[redacted-secret]')
+    .replace(/\bya29\.[A-Za-z0-9_-]{20,}\b/g, '[redacted-secret]')
     .replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g, '[redacted-secret]')
     .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '[redacted-secret]')
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*/gi, '$1[redacted-secret]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, '$1[redacted-secret]@')
     .replace(/(-----BEGIN [A-Z ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----)/g, '$1[redacted-secret]$2')
 }
 

@@ -1,7 +1,7 @@
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
-import { isSecretName, SKIP_DIRS } from '../project.ts'
+import { isSecretName, PRIVATE_DIRS, SKIP_DIRS } from '../project.ts'
 
 export const MAX_ZIP_BYTES = 100 * 1024 * 1024
 export const MAX_ZIP_CHUNK = 512 * 1024
@@ -11,12 +11,35 @@ interface FileSpec {
   entry: string
   path: string
   mtime: Date
+  size?: number
+}
+
+function safeZipEntry(entry: string): string | null {
+  if (!entry || /[\u0000-\u001f\u007f]/.test(entry)) return null
+  if (entry.includes('\\')) return null
+  if (entry.startsWith('/') || /^[a-zA-Z]:/.test(entry)) return null
+  const segments = entry.split('/')
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null
+  if (segments.some((segment) => segment.includes(':'))) return null
+  if (segments.some((segment) => isSecretName(segment))) return null
+  return entry
 }
 
 export interface ProjectZip {
   data: Buffer
   name: string
   files: number
+}
+
+export function safeArchiveName(raw: string): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[<>:"/\\|?*]/g, '_')
+    .trim()
+    .replace(/[. ]+$/g, '')
+  const stem = cleaned.replace(/\.zip$/i, '').replace(/[. ]+$/g, '') || 'project'
+  const safeStem = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem) ? `_${stem}` : stem
+  return `${safeStem.slice(0, 100)}.zip`
 }
 
 export async function buildProjectZip(roots: string[]): Promise<ProjectZip> {
@@ -27,6 +50,8 @@ export async function buildProjectZip(roots: string[]): Promise<ProjectZip> {
   for (let index = 0; index < roots.length; index += 1) {
     const root = roots[index]
     await walk(root, folders[index], '', async (spec) => {
+      const entry = safeZipEntry(spec.entry)
+      if (!entry) return
       total += spec.size
       if (total > MAX_ZIP_BYTES) {
         throw new Error('The shared project is larger than 100 MB. Narrow the shared folders and retry.')
@@ -34,7 +59,7 @@ export async function buildProjectZip(roots: string[]): Promise<ProjectZip> {
       if (specs.length >= MAX_FILES) {
         throw new Error('The shared project has too many files to download as one archive.')
       }
-      specs.push({ entry: spec.entry, path: spec.path, mtime: spec.mtime })
+      specs.push({ entry, path: spec.path, mtime: spec.mtime, size: spec.size })
     })
   }
 
@@ -42,7 +67,7 @@ export async function buildProjectZip(roots: string[]): Promise<ProjectZip> {
   const data = await writeZip(specs)
   return {
     data,
-    name: roots.length === 1 ? `${folders[0]}.zip` : 'workspace.zip',
+    name: roots.length === 1 ? safeArchiveName(folders[0]) : 'workspace.zip',
     files: specs.length
   }
 }
@@ -72,7 +97,14 @@ async function walk(
   }
   dirents.sort((a, b) => a.name.localeCompare(b.name))
   for (const dirent of dirents) {
-    if (SKIP_DIRS.has(dirent.name)) continue
+    if (
+      SKIP_DIRS.has(dirent.name) ||
+      SKIP_DIRS.has(dirent.name.toLowerCase()) ||
+      PRIVATE_DIRS.has(dirent.name.toLowerCase())
+    ) {
+      continue
+    }
+    if (/[\\/\u0000-\u001f\u007f]/.test(dirent.name) || dirent.name.includes(':')) continue
     const full = join(dir, dirent.name)
     const rel = relative ? `${relative}/${dirent.name}` : dirent.name
     const info = await lstat(full).catch(() => null)
@@ -91,10 +123,21 @@ async function writeZip(specs: FileSpec[]): Promise<Buffer> {
   const parts: Buffer[] = []
   const central: Buffer[] = []
   let offset = 0
+  let written = 0
 
   for (const spec of specs) {
+    const before = await lstat(spec.path).catch(() => null)
+    if (!before || !before.isFile() || before.isSymbolicLink()) continue
+    if (typeof spec.size === 'number' && before.size !== spec.size) continue
+    if (before.size > MAX_ZIP_BYTES || written + before.size > MAX_ZIP_BYTES) {
+      throw new Error('The shared project is larger than 100 MB. Narrow the shared folders and retry.')
+    }
     const raw = await readFile(spec.path).catch(() => null)
-    if (!raw) continue
+    if (!raw || raw.length !== before.size) continue
+    if (raw.length > MAX_ZIP_BYTES || written + raw.length > MAX_ZIP_BYTES) {
+      throw new Error('The shared project is larger than 100 MB. Narrow the shared folders and retry.')
+    }
+    written += raw.length
     const crc = crc32(raw)
     let method = 8
     let body = deflateRawSync(raw)

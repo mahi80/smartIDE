@@ -39,7 +39,7 @@ export async function scanProject(root: string, skipSecrets = false): Promise<Pr
 
     for (const dirent of dirents) {
       if (count >= MAX_PROJECT_ENTRIES) return
-      if (SKIP_DIRS.has(dirent.name)) continue
+      if (SKIP_DIRS.has(dirent.name) || PRIVATE_DIRS.has(dirent.name.toLowerCase())) continue
       if (skipSecrets && !dirent.isDirectory() && isSecretName(dirent.name)) continue
       const full = join(dir, dirent.name)
       const rel = relative ? `${relative}/${dirent.name}` : dirent.name
@@ -55,11 +55,37 @@ export async function scanProject(root: string, skipSecrets = false): Promise<Pr
 }
 
 export function isSecretName(name: string): boolean {
-  const lower = name.toLowerCase()
-  if (lower === '.env') return true
-  if (lower.startsWith('.env.') && !/\.(example|sample|template)$/.test(lower)) return true
+  const lower = name.toLowerCase().replace(/[. ]+$/, '')
+  if (lower === '.env' || lower === '.envrc') return true
+  if (
+    (lower.startsWith('.env.') || lower.endsWith('.env')) &&
+    !/\.(example|sample|template)$/.test(lower)
+  ) {
+    return true
+  }
   if (/^id_(rsa|dsa|ecdsa|ed25519)(\.|$)/.test(lower)) return true
-  if (/\.(pem|key|pfx|p12)$/.test(lower)) return true
+  if (/\.(pem|key|pfx|p12|ppk|kdbx|jks|keystore|ovpn|tfvars)$/.test(lower)) return true
+  if (/\.tfvars\.json$/.test(lower)) return true
   if (/^credentials(\..+)?$/.test(lower)) return true
+  if (/^auth\.json$/.test(lower)) return true
+  if (/^(service[-_]?account|gcp[-_]?credentials|firebase[-_]?adminsdk)[^/]*\.json$/i.test(lower)) {
+    return true
+  }
+  if (/^secrets?\.(json|ya?ml|toml|env|txt|ini)$/i.test(lower)) return true
+  if (SECRET_FILES.has(lower)) return true
   return false
 }
+
+const SECRET_FILES = new Set([
+  '.npmrc',
+  '.netrc',
+  '_netrc',
+  '.git-credentials',
+  '.pypirc',
+  '.pgpass',
+  '.my.cnf',
+  '.dockerconfigjson',
+  '.htpasswd'
+])
+
+export const PRIVATE_DIRS = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.azure'])

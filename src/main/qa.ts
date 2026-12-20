@@ -44,6 +44,7 @@ import {
 } from './git.ts'
 import { logError, logLine } from './log.ts'
 import { killProcessTree } from './processTree.ts'
+import { PRIVATE_DIRS, isSecretName } from './project.ts'
 import type { RunManager } from './runs.ts'
 import { verifyArtifactsDir } from './verifier.ts'
 
@@ -119,7 +120,10 @@ const ROOT_CONTENT_FILES = new Set([
   'next.config.ts',
   'tailwind.config.js',
   'tailwind.config.ts',
-  'conftest.py'
+  'conftest.py',
+  'main.py',
+  'app.py',
+  'server.py'
 ])
 
 const ROOT_MARKER_FILES = new Set([
@@ -312,8 +316,14 @@ export async function collectQaFiles(root: string): Promise<QaFile[]> {
         continue
       }
       if (!entry.isFile()) continue
-      if (lower === 'package.json') add(rel)
-      else if (lower === 'pytest.ini' || lower === 'conftest.py') add(rel)
+      const normalizedRel = rel.toLowerCase()
+      if (
+        lower === 'package.json' ||
+        normalizedRel === 'app/main.py' ||
+        normalizedRel === 'src/main.py'
+      ) {
+        add(rel)
+      } else if (lower === 'pytest.ini' || lower === 'conftest.py') add(rel)
       else if (testFileName(entry.name)) add(rel)
     }
   }
@@ -388,14 +398,13 @@ async function copyProjectSnapshot(
     const from = join(source, entry.name)
     const to = join(destination, entry.name)
     if (entry.isDirectory()) {
-      if (COPY_SKIP_DIRS.has(entry.name.toLowerCase())) continue
+      const lower = entry.name.toLowerCase()
+      if (COPY_SKIP_DIRS.has(lower) || PRIVATE_DIRS.has(lower)) continue
       await copyProjectSnapshot(from, to, signal, budget)
       continue
     }
     if (!entry.isFile()) continue
-    if (/^\.env(\..+)?$/i.test(entry.name) && !/^\.env\.(example|sample|template)$/i.test(entry.name)) {
-      continue
-    }
+    if (isSecretName(entry.name)) continue
     const info = await stat(from).catch(() => null)
     if (!info || !info.isFile()) continue
     budget.files += 1

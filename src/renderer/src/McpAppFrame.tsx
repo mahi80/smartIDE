@@ -10,6 +10,9 @@ import {
   type McpAppPayload
 } from '../../shared/mcpAppCore'
 
+const MAX_APP_MESSAGE_CHARS = 8000
+const MAX_MODEL_CONTEXT_CHARS = 16000
+
 interface McpAppFrameProps {
   app: McpAppPayload
   onMessage?: (text: string) => void
@@ -161,6 +164,10 @@ export function McpAppFrame({
           fail(-32602, 'The app message was empty.')
           return
         }
+        if (text.length > MAX_APP_MESSAGE_CHARS) {
+          fail(-32602, 'The app message is too long.')
+          return
+        }
         try {
           onMessageRef.current?.(text)
           respond({})
@@ -171,13 +178,23 @@ export function McpAppFrame({
       }
       if (method === 'ui/update-model-context') {
         const text = appMessageText(params.content)
-        const structured =
-          params.structuredContent === undefined
-            ? ''
-            : typeof params.structuredContent === 'string'
-              ? params.structuredContent
-              : JSON.stringify(params.structuredContent)
+        let structured = ''
+        try {
+          structured =
+            params.structuredContent === undefined
+              ? ''
+              : typeof params.structuredContent === 'string'
+                ? params.structuredContent
+                : JSON.stringify(params.structuredContent)
+        } catch {
+          fail(-32602, 'The app context could not be serialized.')
+          return
+        }
         const combined = [text, structured].filter(Boolean).join('\n').trim()
+        if (combined.length > MAX_MODEL_CONTEXT_CHARS) {
+          fail(-32602, 'The app context is too long.')
+          return
+        }
         onModelContextRef.current?.(appRef.current.appId, combined)
         respond({})
         return

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import {
@@ -201,12 +202,36 @@ async function writeJson(path: string, value: unknown): Promise<void> {
   }
 }
 
+const reservedDownloadPaths = new Set<string>()
+
+function safeDownloadName(filename: string): string {
+  let name = basename(String(filename || 'download').replace(/\\/g, '/'))
+    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_')
+    .trim()
+    .replace(/[. ]+$/g, '')
+  if (!name || name === '.' || name === '..') name = 'download'
+  const rawExt = extname(name)
+  const ext = /^\.[A-Za-z0-9]{1,12}$/.test(rawExt) ? rawExt : ''
+  let stem = ext ? name.slice(0, -ext.length) : name
+  stem = stem.replace(/[. ]+$/g, '') || 'download'
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem)) stem = `_${stem}`
+  return `${stem.slice(0, 120)}${ext}`
+}
+
 function uniqueDownloadPath(filename: string): string {
   const dir = app.getPath('downloads')
-  const safe = basename(filename || 'download').replace(/[<>:"|?*]/g, '_') || 'download'
+  const safe = safeDownloadName(filename)
   const ext = extname(safe)
   const stem = ext ? safe.slice(0, -ext.length) : safe
-  return join(dir, `${stem}${ext || ''}`)
+  for (let index = 0; index < 10_000; index += 1) {
+    const candidate = join(dir, `${stem}${index ? ` (${index})` : ''}${ext}`)
+    if (existsSync(candidate) || reservedDownloadPaths.has(candidate)) continue
+    reservedDownloadPaths.add(candidate)
+    return candidate
+  }
+  const fallback = join(dir, `${stem}-${Date.now()}${ext}`)
+  reservedDownloadPaths.add(fallback)
+  return fallback
 }
 
 export class BrowserController {
