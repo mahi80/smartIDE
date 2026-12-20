@@ -1,6 +1,4 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { expect, makeProject, openProject, test, userDataDir, type SmartIde } from './support/app'
 
@@ -192,58 +190,26 @@ test.describe('Hub — plugins marketplace', () => {
     expect(readJsonFile<any>(smart, join('plugins', 'registry.json')).installedAt).toEqual({})
   })
 
-  test('refreshes from a registry URL, reports skipped entries and installs a registry plugin', async ({ smart }) => {
-    const catalog = {
-      plugins: [
-        {
-          id: 'release-notes-helper',
-          name: 'Release Notes Helper',
-          version: '1.2.0',
-          description: 'Formats release notes from merged change titles.',
-          author: 'E2E Registry',
-          homepage: 'https://example.com/release-notes',
-          keywords: ['release', 'notes'],
-          skills: [
-            {
-              name: 'release-notes',
-              description: 'Format release notes for a version',
-              body: 'When asked to format release notes, group entries under Added, Changed, Fixed and Removed and list migration steps.'
-            }
-          ]
-        },
-        { id: 'NOT VALID', name: '', version: 'x', skills: [] }
-      ]
-    }
-    const server = createServer((_request, response) => {
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify(catalog))
-    })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const port = (server.address() as AddressInfo).port
-    try {
-      const hub = await openHubTab(smart, 'Plugins')
-      const url = `http://127.0.0.1:${port}/catalog.json`
-      await hub.getByPlaceholder('https://example.com/smartide-plugins.json').fill(url)
-      await hub.getByRole('button', { name: 'Refresh catalog' }).click()
-      await expect(hub.locator('.hub-tab-body > .hint').filter({ hasText: 'Source:' })).toContainText('Source: registry')
-      await expect(hub.locator('.hub-tab-body > .hint').filter({ hasText: 'Source:' })).toContainText('1 invalid entries skipped')
-      await expect(hub.locator('.hub-card')).toHaveCount(1)
-      const card = hub.locator('.hub-card').filter({ hasText: 'Release Notes Helper' })
-      await expect(card).toContainText('E2E Registry')
-      await expect(card).toContainText('1.2.0')
-      await card.getByRole('button', { name: 'Install' }).click()
-      await expect(card.locator('.hub-pill')).toHaveText('installed')
-      expect(existsSync(join(userDataDir(smart.home), 'plugins', 'release-notes-helper', 'skills', 'release-notes', 'SKILL.md'))).toBe(true)
-      expect(existsSync(join(userDataDir(smart.home), 'plugins', 'catalog-cache.json'))).toBe(true)
+  test('rejects insecure or private registry URLs and keeps the bundled catalog', async ({ smart }) => {
+    const hub = await openHubTab(smart, 'Plugins')
+    const registry = hub.getByPlaceholder('https://example.com/smartide-plugins.json')
+    const warning = hub.locator('.hub-tab-body > .hint.warn')
+    const cards = hub.locator('.hub-card')
 
-      // Clearing the URL falls back to the bundled catalog.
-      await hub.getByPlaceholder('https://example.com/smartide-plugins.json').fill('')
-      await hub.getByRole('button', { name: 'Refresh catalog' }).click()
-      await expect(hub.locator('.hub-tab-body > .hint').filter({ hasText: 'Source:' })).toContainText('Source: built-in catalog')
-      await expect(hub.locator('.hub-card')).toHaveCount(3)
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()))
-    }
+    await registry.fill('http://127.0.0.1:9/catalog.json')
+    await hub.getByRole('button', { name: 'Refresh catalog' }).click()
+    await expect(warning).toContainText('Plugin catalog URLs must use https://.')
+    await expect(cards).toHaveCount(3)
+
+    await registry.fill('https://127.0.0.1/catalog.json')
+    await hub.getByRole('button', { name: 'Refresh catalog' }).click()
+    await expect(warning).toContainText('Plugin catalog URLs must not point at local or private network hosts.')
+    await expect(cards).toHaveCount(3)
+
+    await registry.fill('https://user:secret@example.com/catalog.json')
+    await hub.getByRole('button', { name: 'Refresh catalog' }).click()
+    await expect(warning).toContainText('Plugin catalog URLs must not contain credentials.')
+    await expect(cards).toHaveCount(3)
   })
 
   test('replaces an installed plugin cleanly and rolls back when the registry cannot be written', async ({ smart }) => {
@@ -298,7 +264,7 @@ test.describe('Hub — plugins marketplace', () => {
     const hub = await openHubTab(smart, 'Plugins')
     await hub.getByPlaceholder('https://example.com/smartide-plugins.json').fill('file:///etc/passwd')
     await hub.getByRole('button', { name: 'Refresh catalog' }).click()
-    await expect(hub.locator('.hub-tab-body > .hint.warn')).toContainText('Only https links can be opened.')
+    await expect(hub.locator('.hub-tab-body > .hint.warn')).toContainText('Plugin catalog URLs must use https://.')
     await expect(hub.locator('.hub-card')).toHaveCount(3)
   })
 })

@@ -846,6 +846,7 @@ function isCodeFilePath(input: Record<string, unknown>): boolean {
 interface Backup {
   path: string
   previous: string | null
+  root: string
 }
 
 interface ResolvedTarget {
@@ -994,7 +995,10 @@ export class IdeChatAgent {
     if (!backup) return { ok: false, error: 'No file edit to undo.' }
     let safeTarget = false
     try {
-      const target = this.resolveTarget(backup.path)
+      const abs = resolve(backup.path)
+      const root = resolve(backup.root)
+      if (!isInside(abs, root)) throw new Error('That edit can no longer be undone safely.')
+      const target: ResolvedTarget = { abs, rel: toRel(root, abs), root }
       await this.assertRealInside(target)
       if (
         isGitMetadataPath(target.root, target.abs) ||
@@ -2585,7 +2589,7 @@ export class IdeChatAgent {
       ? previous.split(oldString).join(newString)
       : previous.replace(oldString, newString)
 
-    this.pushBackup(target.abs, previous)
+    this.pushBackup(target.abs, previous, target.root)
     await writeFile(target.abs, next, 'utf8')
     this.send(IPC.editorFileChanged, { path: target.abs, content: next })
     return {
@@ -2611,7 +2615,7 @@ export class IdeChatAgent {
 
     const previous = await readFile(target.abs, 'utf8').catch(() => null)
     await mkdir(dirname(target.abs), { recursive: true })
-    this.pushBackup(target.abs, previous)
+    this.pushBackup(target.abs, previous, target.root)
     await writeFile(target.abs, content, 'utf8')
     this.send(IPC.editorFileChanged, { path: target.abs, content })
     return {
@@ -2828,7 +2832,7 @@ export class IdeChatAgent {
     const file = await designDocPath(root)
     const previous = await readFile(file, 'utf8').catch(() => null)
     await mkdir(dirname(file), { recursive: true })
-    this.pushBackup(file, previous)
+    this.pushBackup(file, previous, dirname(file))
     await writeFile(file, content, 'utf8')
     this.send(IPC.designChanged, { chars: content.length, at: Date.now() })
     return {
@@ -3038,7 +3042,7 @@ export class IdeChatAgent {
     const file = await designDocPath(root)
     const previous = await readFile(file, 'utf8').catch(() => null)
     await mkdir(dirname(file), { recursive: true })
-    this.pushBackup(file, previous)
+    this.pushBackup(file, previous, dirname(file))
     await backupDesignDoc(root)
     const saved = await saveDesignDoc(doc, root)
     this.send(IPC.designChanged, { chars: saved.text.length, at: Date.now() })
@@ -3062,8 +3066,8 @@ export class IdeChatAgent {
     })
   }
 
-  private pushBackup(path: string, previous: string | null): void {
-    this.backups.push({ path, previous })
+  private pushBackup(path: string, previous: string | null, root: string): void {
+    this.backups.push({ path, previous, root })
     while (this.backups.length > BACKUP_LIMIT) this.backups.shift()
   }
 
