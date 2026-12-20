@@ -1,6 +1,6 @@
 # SmartIDE
 
-SmartIDE is a compact desktop coding workspace: a small IDE with a project tree, editor, terminal, browser and git panel; a floating assistant overlay summoned with one shortcut; a Design workspace that turns a prompt into a numbered design, a plan, an acceptance matrix and graded interview answers; repository chat that reads your code and asks for approval before every edit; parallel plan runs in isolated worktrees with a team lead review; a Hub for plugins, workflows, scheduled automations, custom subagents and SSH hosts; hands-free voice mode; and a live session another machine can join from one link. API keys stay encrypted on the machine that saved them, and you choose the model provider.
+SmartIDE is a compact desktop coding workspace: a small IDE with a project tree, editor, terminal, browser and git panel; a floating assistant overlay summoned with one shortcut; a Design workspace that turns a prompt into a numbered design, a plan, an acceptance matrix and evaluated answers; a pure QA mode with isolated test runs, browser smoke and UI/UX audit; repository chat that reads your code and asks for approval before every edit; parallel plan runs in isolated worktrees with a team lead review; a Hub for plugins, workflows, scheduled automations, custom subagents and SSH hosts; hands-free voice mode; a Google OKF knowledge bundle export; and a live session another machine can join from one link. API keys stay encrypted on the machine that saved them, and you choose the model provider.
 
 ## Demo
 
@@ -8,25 +8,27 @@ https://github.com/user-attachments/assets/0a0a1d85-05fd-458e-b6af-f6ebecdbf8cd
 
 86-second feature tour — overlay assistant, embedded terminal, review-first edits, skills, and parallel agents. The same cut is in the [downloads README](https://github.com/mahi80/smartide-downloads#demo) and the [latest release](https://github.com/mahi80/smartide-downloads/releases/latest/download/smartide-demo.mp4).
 
-## What's new in 0.1.43
+## What's new in 0.1.65
 
-- **Design workspace in the Assistant panel.** The overlay Design sheet is now shared with a **Design** tab beside **Chat** in the IDE Assistant panel: edit the design document, generate it from a plan prompt, review the Acceptance matrix, run the Eval interview and revise with AI. Streaming progress appears in both windows.
+- **Pure QA mode.** Click **QA** in the IDE header to run end-to-end QA on any project in an isolated Git worktree or snapshot copy. SmartIDE profiles the stack and available test, typecheck, lint and build scripts, runs project checks plus a headless browser smoke flow with accessibility and responsive UI/UX checks, maps requirements to evidence, and saves Markdown and self-contained HTML reports with screenshots. Failures can be handed off as approval-gated fix runs, and your working files stay untouched. QA is host-only and hidden from guests.
+- **OKF knowledge bundle export.** Open **Graph** and click **Export knowledge bundle** to save a Google Open Knowledge Format 0.2 ZIP with deterministic Markdown/YAML concepts for the code graph, requirements, QA evidence and project memory (`index.md`, `log.md`, `project.md`, `code-graph.md`, `code/`, `requirements/`, `qa/`, `memory/`). Local paths and secrets are redacted, content is scoped to the current project, and export is host-only.
+- **Updated QA guide.** The illustrated end-to-end guide covers QA mode, evidence reports, fix handoff and knowledge bundle export: [SmartIDE QA End-to-End Guide v0.1.65](docs/SmartIDE-QA-End-to-End-Guide-v0.1.65.pdf).
+- **Design workspace in the Assistant panel.** The overlay Design sheet is shared with a **Design** tab beside **Chat** in the IDE Assistant panel: edit the design document, generate it from a plan prompt, review the Acceptance matrix, run the Eval answer evaluation and revise with AI. Streaming progress appears in both windows.
 - **Hub.** Five tabs in one dialog: **Agents** (custom subagents), **Workflows** (multi-step runs with per-step model and subagent overrides), **Automations** (scheduled background runs), **Plugins** (marketplace and registry installs of skill bundles) and **Remote** (SSH hosts to test, browse and run commands on).
 - **Voice mode.** Speak to send chat messages and have replies read aloud, with a live listening/speaking indicator.
 - **Terminal sandbox and permission presets.** **Read-only**, **Workspace** and **Unrestricted** presets decide up front what chat, plan and run agents may edit or execute.
-- **More built-in surfaces.** A built-in browser panel, an artifacts viewer, and notebook (`.ipynb`) and PDF viewers, alongside the existing CSV table and Markdown preview.
-- **Chat upgrades.** Persistent conversation history with search, fork, `/btw` side questions, a token-usage meter, and image/diagram/PDF attachments.
-- **More providers and tooling.** OpenCode and Gemini backends, MCP tool servers, diagnostics and OpenTelemetry, a CLI (`cli/smartide.mjs`), an SDK (`sdk/`) and a VS Code companion extension (`extensions/vscode`).
+- **Built-in surfaces and chat upgrades.** A browser panel, artifacts viewer, notebook (`.ipynb`) and PDF viewers, persistent conversation history with search and fork, `/btw` side questions, a token-usage meter, and image/diagram/PDF attachments.
+- **More providers and tooling.** OpenAI, GitHub Copilot, Amazon Bedrock, Vertex AI, OpenCode and Gemini backends, MCP tool servers, diagnostics and OpenTelemetry, a CLI (`cli/smartide.mjs`), an SDK (`sdk/`) and a VS Code companion extension (`extensions/vscode`).
 
 ## How SmartIDE differs
 
 |  | **SmartIDE** | **Agent-first platform** (e.g. Google Antigravity) | **Editor + AI plugin** (e.g. VS Code + Copilot) |
 | --- | --- | --- | --- |
 | Everyday shape | Floating screen-aware overlay on one shortcut, plus a compact IDE, CLI, SDK and VS Code companion | Standalone agent app, IDE, CLI, IDE extensions, SDK and web app; built around long autonomous sessions and background agents | Your existing editor with a chat sidebar |
-| Provider and model | Your choice: Anthropic, OpenRouter fallback, Claude Code CLI on a subscription seat, Qoder CLI, OpenCode, Gemini; per-step model overrides in workflows and plans | Gemini 4 family (Hydrogen free; Neon, Carbon and Orchestrator on paid plans) plus Claude Opus/Sonnet 5.5 on Google AI Pro/Ultra and business plans; bring-your-own Gemini API key; Google account and plan for included quota | Vendor-selected models, plan-dependent |
+| Provider and model | Your choice: Anthropic, OpenRouter fallback, Claude Code CLI on a subscription seat, Qoder CLI, OpenCode, Gemini, OpenAI, GitHub Copilot, Amazon Bedrock and Vertex AI; per-step model overrides in workflows and plans | Gemini 4 family (Hydrogen free; Neon, Carbon and Orchestrator on paid plans) plus Claude Opus/Sonnet 5.5 on Google AI Pro/Ultra and business plans; bring-your-own Gemini API key; Google account and plan for included quota | Vendor-selected models, plan-dependent |
 | Who checks the work | You, as it happens: commands wait for approval, edits are undoable, every diff is one keystroke away, permission presets bound what agents may touch | Agent runs to completion and produces artifacts (plans, walkthroughs, browser recordings) for review; browser use verifies work | You accept suggestions one at a time |
 | Parallel agents | Up to ten runs at once in isolated git worktrees, with per-run diff, merge or discard, pause/resume/steer, and an automatic team lead review before a plan merges | Parallel background agents, dynamic subagents, async task management and scheduled tasks | No built-in worktree isolation |
-| Spec to proof | Prompt → numbered design (`FR-1`, `NFR-1`, `SEC-1`, `EVAL-1`) → plan steps that declare requirements → Acceptance matrix with files, tests, screenshots and citations → PDF export; Eval tab grades interview answers against the same evidence | Plans, task lists, artifacts and browser recordings; MCP Apps and a plugin ecosystem; not a requirement-to-evidence matrix | Depends on extensions |
+| Spec to proof | Prompt → numbered design (`FR-1`, `NFR-1`, `SEC-1`, `EVAL-1`) → plan steps that declare requirements → Acceptance matrix with files, tests, screenshots and citations → PDF export; Eval tab grades answers against the same evidence | Plans, task lists, artifacts and browser recordings; MCP Apps and a plugin ecosystem; not a requirement-to-evidence matrix | Depends on extensions |
 | Beyond chat | Hub (plugins, workflows, scheduled automations, subagents, SSH hosts), voice mode, permission presets, browser, artifacts, notebook/PDF viewers, CLI, SDK and VS Code companion | Antigravity App, IDE, CLI, SDK, IDE extensions, web app, scheduled tasks, live voice transcription, hooks, plugins/extension marketplace | Extension-dependent |
 | Second pair of eyes | One link: a guest joins in a browser, edits land on your disk and the host's assistant serves them | Account-based; Remote Control and cloud-deployed agents rolling out on paid plans | Extension-dependent |
 | Credentials | Keys encrypted on-device (DPAPI/Keychain); no account required; offline machine licence | Google account, or a Gemini API key for pay-as-you-go | Vendor account |
@@ -44,7 +46,7 @@ SmartIDE wins when you want to stay in control of the loop and the stack:
 - **Your keys, your machine.** API keys and tokens are encrypted per user on-device; no account or cloud round-trip is needed to work, and the app keeps working offline once licensed. Antigravity requires a Google account or API key and its quota lives in Google's plans.
 - **One build, every surface, with local worktree isolation.** A screen-aware overlay answers beside any window, the IDE holds design, chat, plans and runs, the Hub schedules automations and runs SSH hosts, and a one-link live session brings in a second pair of eyes — with background runs isolated in local git worktrees rather than a cloud workspace.
 - **Review-first autonomy.** Every command asks for approval, every edit has Undo, background runs are isolated in git worktrees with per-run diff/merge/discard, and a team lead review runs before a plan merges. Antigravity optimises for delegating long tasks and reviewing artifacts afterwards; SmartIDE optimises for staying in the loop while you delegate.
-- **Built for engineering proof, not just generation.** Numbered design requirements flow into plan steps, the Acceptance tab maps each requirement to files, tests and demo screenshots with citations and PDF export, and the Eval tab grades interviewer answers against the same evidence. Antigravity's artifacts are richer for browser demos, but there is no requirement-to-evidence matrix.
+- **Built for engineering proof, not just generation.** Numbered design requirements flow into plan steps, the Acceptance tab maps each requirement to files, tests and demo screenshots with citations and PDF export, and the Eval tab grades generated answers against the same evidence. Antigravity's artifacts are richer for browser demos, but there is no requirement-to-evidence matrix.
 - **No subscription or quota.** A 3-month trial, then $20 once per machine for that machine, with offline verification — no weekly quota, no per-seat plan, no model tier gates.
 
 Use Antigravity for a free, frontier Gemini experience on long unattended missions you want a vendor's agent manager to own and when enterprise Google Cloud terms matter; use SmartIDE when you want provider and key ownership, a flat perpetual licence, review-first worktree runs, and design-to-proof traceability around the code you ship.
@@ -78,7 +80,7 @@ macOS notes:
 - The terminal uses your login shell (`$SHELL`, zsh by default) and inherits the PATH from your shell profile, so Homebrew, nvm and the Qoder CLI resolve as they do in Terminal.
 - Keys and tokens are stored in the macOS Keychain. Signed builds keep Keychain access across updates; ad-hoc builds may ask again after an update.
 - Local Whisper speech-to-text is bundled for Apple Silicon. On Intel Macs, add a Groq key in Settings for transcription.
-- Logs are in `~/Library/Application Support/smartide/logs`, and the cached interview answers are in `~/Library/Application Support/smartide/prep.md`.
+- Logs are in `~/Library/Application Support/smartide/logs`, and the cached reference answers are in `~/Library/Application Support/smartide/prep.md`.
 
 ## Install on Ubuntu (AppImage or deb)
 
@@ -160,7 +162,7 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 - Open **Settings** in the overlay, paste an Anthropic API key (stored encrypted for your Windows user). An optional Groq key speeds up speech-to-text.
 - If a Claude answer fails (rejected key, rate limit, or outage), an OpenRouter key saved in Settings retries the same request through OpenRouter, default model `openrouter/auto`; override it with `SMARTIDE_OPENROUTER_MODEL`. OpenRouter can also answer on its own when no Anthropic key is set.
 - Highlight code in the editor or the overlay's mirror pane: with the composer empty, `Enter` explains that selection. Typed requests carry the editor buffer and selection as context.
-- Edit the cached interview answers in your app-data folder (`%APPDATA%\smartide\prep.md` on Windows, `~/Library/Application Support/smartide/prep.md` on macOS); it is seeded from `resources/prep.md` on first run.
+- Edit the cached reference answers in your app-data folder (`%APPDATA%\smartide\prep.md` on Windows, `~/Library/Application Support/smartide/prep.md` on macOS); it is seeded from `resources/prep.md` on first run.
 - Install Python packages from a console cell with `!pip install <pkg>`; they land in the interpreter the kernel runs. The editor autocompletes imports and module members, and shows AI suggestions you accept with `Tab`.
 - **Terminal** (the Terminal button, or `Ctrl`/`Cmd` plus the backtick key) opens a real shell — `cmd.exe` on Windows, your login shell on macOS — in the output panel, started in the current project folder. Run `claude` there and it edits the same workspace you have open; the session keeps running when you switch tabs or hide the panel. **Restart** starts a fresh shell in the current folder. When a tool in the terminal changes the open file on disk, the editor reloads it automatically; if you have unsaved edits, you get a warning instead so your save cannot silently overwrite the change.
 - The overlay starts listening on launch; the mic button pauses/resumes. Every transcript line has **×** to hide it and **R** restores hidden lines.
@@ -191,7 +193,7 @@ The **Design** tab in the Assistant panel and the overlay's **Design** sheet sha
 - **Design** edits the document and has a **Change with AI** box that rewrites it from a change request; **Save** (Ctrl/Cmd+S) and **Discard** manage edits.
 - **Plan** turns a 3–4 line project description into a full design document using the bundled template (RAG, LangGraph routing, security guardrails, MCP policy, evaluation, observability, cloud hosting, CI/CD, performance, requirements, decisions and milestones).
 - **Acceptance** shows the requirement-to-proof matrix and exports it as a PDF.
-- **Eval** runs the golden-question interview evaluation and reports grounding, fact recall, citation validity and latency.
+- **Eval** runs the golden-question answer evaluation and reports grounding, fact recall, citation validity and latency.
 
 ## Plans and parallel runs
 
@@ -204,7 +206,14 @@ For a larger change, ask the chat to plan it. The planner returns 2–6 steps wi
 - Every agent, in chat and in runs, also follows a default engineering baseline on Windows and Ubuntu/WSL: the project's ADRs and tool configs come first; then Sonar-style defaults (no duplicated or dead code, bounded complexity, no swallowed exceptions or hardcoded secrets), clean under ruff/pylint for Python and eslint/tsc for TypeScript/JavaScript, new logic with tests and coverage on touched files, and no dependency with a known CVE (checked with pip-audit, osv-scanner or npm audit). Commands are written to run on both platforms, and if a check cannot run the agent says so instead of implying it passed.
 - Plan progress is checkpointed to PostgreSQL when `SMARTIDE_PG_URL` or the encrypted setting is set (a file fallback otherwise), so an interrupted plan survives a restart and can resume its interrupted steps.
 - **Spec-to-proof acceptance matrix**: the design sheet numbers requirements from the saved design (`FR-n`, `NFR-n`, `SEC-n`, `EVAL-n`, plus bullets or table rows under requirement/security/evaluation headings). When drafting a plan, every step declares which requirement IDs it satisfies. Open the design sheet's **Acceptance** tab to see each requirement mapped to its plan step, files, gate tests, demo-verification screenshots and a citation such as `Design §11 FR-1, implemented in step #2, test passing, demo verified`. **Export PDF** saves that matrix as a shareable report, and overlay E answers cite the same entries instead of paraphrasing.
-- **Interview answer quality, measured**: the design sheet's **Eval** tab builds golden interviewer questions from your prep notes and saved design (numbered design sections, ready one-liners, and live build/acceptance state), answers each through the same E-mode pipeline, and grades the answers for grounding, expected-fact recall, `Design §X` citation validity and latency. **Run eval** uses your configured model and saves each report to the app-data folder as `evals/interview-eval-*.json` and `.md`, showing first-token p50/p90, the share of answers grounded in design/build state, and any invented citations. When a new interviewer question arrives while an answer is still streaming, the stale answer is interrupted and the new question is answered next.
+- **Answer quality, measured**: the design sheet's **Eval** tab builds golden questions from your preparation notes and saved design (numbered design sections, ready one-liners, and live build/acceptance state), answers each through the same live-answer pipeline, and grades the answers for grounding, expected-fact recall, `Design §X` citation validity and latency. **Run eval** uses your configured model and saves each report to the app-data folder under `evals/` as JSON and Markdown, showing first-token p50/p90, the share of answers grounded in design/build state, and any invented citations. When a new question arrives while an answer is still streaming, the stale answer is interrupted and the new question is answered next.
+
+## QA mode and knowledge bundle
+
+- **QA mode** starts from **QA** in the IDE header. Pick a project and click **Run QA**: SmartIDE uses an isolated Git worktree when available or a snapshot copy for non-Git folders, so your working files are untouched.
+- It profiles the project, runs detected test, typecheck, lint and build scripts, runs a headless browser smoke flow with accessibility and responsive UI/UX checks, maps requirements to evidence, and saves Markdown and self-contained HTML reports with screenshots. Failed runs can be handed off as approval-gated fix runs; host-only controls keep QA hidden from guests.
+- **Export knowledge bundle** in the **Graph** dialog saves a Google Open Knowledge Format 0.2 ZIP (`index.md`, `log.md`, `project.md`, `code-graph.md`, and slugged concept files under `code/`, `requirements/`, `qa/` and `memory/`). It is deterministic, scoped to the current project, redacts secrets and local paths, and is hidden for guests.
+- The illustrated walkthrough is in [docs/SmartIDE-QA-End-to-End-Guide-v0.1.65.pdf](docs/SmartIDE-QA-End-to-End-Guide-v0.1.65.pdf).
 
 ## Hub, voice and extra panels
 
@@ -212,7 +221,7 @@ For a larger change, ask the chat to plan it. The planner returns 2–6 steps wi
 - **Built-in browser**: the **Browser** button opens an embedded browser panel beside the editor so a page under development can be viewed without leaving SmartIDE.
 - **Artifacts**: the **Artifacts** button lists generated design docs, plans, walkthroughs and HTML/Markdown artifacts under `.smartide/artifacts`.
 - **Notebooks and PDFs**: `.ipynb` files open as a notebook viewer and `.pdf` files open in the built-in PDF viewer.
-- **Providers**: Settings lets you switch between Anthropic (direct with OpenRouter fallback), Claude Code CLI on a subscription seat, Qoder CLI, OpenCode and Gemini; MCP tool servers can be configured for the assistant, and diagnostics/OpenTelemetry export are available for enterprise setups.
+- **Providers**: Settings lets you switch between Anthropic (direct with OpenRouter fallback), Claude Code CLI on a subscription seat, Qoder CLI, OpenCode, Gemini, OpenAI, GitHub Copilot, Amazon Bedrock and Vertex AI; MCP tool servers can be configured for the assistant, and diagnostics/OpenTelemetry export are available for enterprise setups.
 
 ## CLI, SDK and VS Code extension
 
@@ -303,7 +312,7 @@ The installed app checks for a new release at launch and every six hours.
 ```bash
 npm install
 npm run dev        # development app
-npm test           # pairing, plan, run, WSL, updater and pause-gate unit tests
+npm test           # core unit tests including QA and knowledge bundle logic
 npm run build      # bundle main/preload/renderer into out/
 npm run dist:win   # NSIS one-click installer in release/ (Windows)
 npm run dist:mac   # DMG in release/ (run on a Mac)
@@ -360,6 +369,8 @@ How the suite stays offline:
 | `collab.spec.ts` | Share dialog checks, invite validation, host and guest session end to end |
 | `runs.spec.ts` | Worktree runs, diff, merge, discard, stop, command approval, plans as a dependency graph, acceptance matrix and PDF export |
 | `hub.spec.ts` | Hub subagents, plugin marketplace (installed, registry and rejected URLs), workflows with per-step overrides, scheduled automations, SSH hosts, permission presets, per-step plan models, voice mode and the Assistant **Design** tab |
+| `qa.spec.ts` | QA mode: isolated run, checks, evidence report, screenshots, guest hiding and fix handoff |
+| `knowledgeBundle.spec.ts` | Knowledge bundle export: OKF ZIP contents, redaction, project scoping and guest hiding |
 
 ## Platforms
 
