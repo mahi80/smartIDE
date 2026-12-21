@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import type { TranscriptEntry, TranscriptState } from '../shared/types'
 
-const LINE = /^-\s+(\d{1,2}:\d{2}:\d{2})\s*\|\s*([QA-])\s*\|\s?(.*)$/
+const LINE = /^-\s+(\d{1,2}:\d{2}:\d{2})\s*\|\s*([QAY-])\s*\|\s?(.*)$/
 
 let entries: TranscriptEntry[] = []
 let nextId = 1
@@ -21,11 +21,15 @@ function clock(date = new Date()): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
+function markerOf(entry: TranscriptEntry): string {
+  if (entry.speaker === 'you') return 'Y'
+  return entry.question ? (entry.answered ? 'A' : 'Q') : '-'
+}
+
 function serialize(date: string): string {
   const lines = [`# Interviewer transcript — ${date}`, '']
   for (const entry of entries) {
-    const marker = entry.question ? (entry.answered ? 'A' : 'Q') : '-'
-    lines.push(`- ${entry.at} | ${marker} | ${entry.text.replace(/\s+/g, ' ').trim()}`)
+    lines.push(`- ${entry.at} | ${markerOf(entry)} | ${entry.text.replace(/\s+/g, ' ').trim()}`)
   }
   return `${lines.join('\n')}\n`
 }
@@ -49,12 +53,14 @@ async function ensureLoaded(): Promise<void> {
           const match = LINE.exec(line)
           if (!match) continue
           const marker = match[2]
+          const you = marker === 'Y'
           entries.push({
             id: nextId++,
             at: match[1],
             text: match[3].trim(),
-            question: marker !== '-',
-            answered: marker === 'A'
+            question: marker === 'Q' || marker === 'A',
+            answered: marker === 'A',
+            speaker: you ? 'you' : 'interviewer'
           })
         }
       } catch (error) {
@@ -84,6 +90,7 @@ export async function loadTranscript(): Promise<TranscriptState> {
 export async function appendTranscript(input: {
   text: string
   question: boolean
+  speaker?: 'interviewer' | 'you'
 }): Promise<TranscriptEntry> {
   const text = String(input.text ?? '')
     .replace(/\s+/g, ' ')
@@ -91,16 +98,17 @@ export async function appendTranscript(input: {
   if (!text) throw new Error('Empty transcript line.')
   await ensureLoaded()
 
+  const speaker = input.speaker === 'you' ? 'you' : 'interviewer'
   const entry: TranscriptEntry = {
     id: nextId++,
     at: clock(),
     text,
-    question: Boolean(input.question),
-    answered: false
+    question: speaker === 'you' ? false : Boolean(input.question),
+    answered: false,
+    speaker
   }
   entries.push(entry)
-  const marker = entry.question ? 'Q' : '-'
-  await appendFile(filePath, `- ${entry.at} | ${marker} | ${entry.text}\n`, 'utf8')
+  await appendFile(filePath, `- ${entry.at} | ${markerOf(entry)} | ${entry.text}\n`, 'utf8')
   return { ...entry }
 }
 
@@ -129,6 +137,7 @@ export async function getTranscriptContext(
   let total = 0
   for (let index = list.length - 1; index >= 0; index -= 1) {
     const entry = list[index]
+    if (entry.speaker === 'you') continue
     const line = `- ${entry.question ? 'QUESTION' : 'STATEMENT'}: ${entry.text}`
     if (lines.length > 0 && total + line.length > maxChars) break
     lines.unshift(line)

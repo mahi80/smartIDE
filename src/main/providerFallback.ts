@@ -3,6 +3,45 @@ import type { Provider } from '../shared/types'
 export const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS = 6_000
 // CLI providers spend several seconds starting their agent process before the first token.
 export const CLI_FIRST_RESPONSE_TIMEOUT_MS = 30_000
+const DEFAULT_PROVIDER_COOLDOWN_MS = 120_000
+const MAX_PROVIDER_COOLDOWN_MS = 600_000
+
+interface ProviderHealth {
+  consecutiveTimeouts: number
+  skippedUntil: number
+  cooldownMs: number
+}
+
+// A provider that just timed out on its first response is skipped (when a later
+// provider exists) until its cooldown passes, so dead upstreams cost no wait.
+const providerHealth = new Map<string, ProviderHealth>()
+
+export function resetProviderHealth(): void {
+  providerHealth.clear()
+}
+
+function providerCooldownMs(): number {
+  const raw = process.env.SMARTIDE_FALLBACK_COOLDOWN_MS?.trim()
+  const parsed = raw ? Number(raw) : Number.NaN
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : DEFAULT_PROVIDER_COOLDOWN_MS
+}
+
+function isProviderSkipped(label: string, now: number): boolean {
+  const state = providerHealth.get(label)
+  return state != null && state.skippedUntil > now
+}
+
+function recordProviderTimeout(label: string, now: number): void {
+  const previous = providerHealth.get(label)
+  const cooldownMs = previous
+    ? Math.min(MAX_PROVIDER_COOLDOWN_MS, previous.cooldownMs * 2)
+    : providerCooldownMs()
+  providerHealth.set(label, {
+    consecutiveTimeouts: (previous?.consecutiveTimeouts ?? 0) + 1,
+    skippedUntil: now + cooldownMs,
+    cooldownMs
+  })
+}
 
 export type AnswerProviderSlot =
   | 'configured'
@@ -229,6 +268,14 @@ export async function runWithFallback<T>(
   for (let index = 0; index < attempts.length; index += 1) {
     const attempt = attempts[index]
     let produced = false
+    if (index < attempts.length - 1 && isProviderSkipped(attempt.label, Date.now())) {
+      options.onFallback?.(
+        attempt.label,
+        attempts[index + 1].label,
+        new Error('skipped after recent first-response timeouts.')
+      )
+      continue
+    }
     const recordFailure = (error: unknown): void => {
       failures.push({ label: attempt.label, error })
       if (index === attempts.length - 1) {
@@ -257,6 +304,9 @@ export async function runWithFallback<T>(
     } catch (error) {
       if (options.signal.aborted) throw error
       if (produced) throw error
+      if (error instanceof FirstResponseTimeoutError) {
+        recordProviderTimeout(attempt.label, Date.now())
+      }
       recordFailure(error)
       continue
     }
@@ -264,6 +314,7 @@ export async function runWithFallback<T>(
       recordFailure(new Error(`${attempt.label} returned an empty response.`))
       continue
     }
+    providerHealth.delete(attempt.label)
     return { value, label: attempt.label, fallback: index > 0 }
   }
   throw new ProviderFallbackError(failures)

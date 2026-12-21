@@ -147,6 +147,7 @@ contextBridge.exposeInMainWorld('smartide', {
   showRunsMonitor: () => ipcRenderer.invoke(IPC.windowShowRuns),
   showInterviewer: () => ipcRenderer.invoke(IPC.windowShowInterviewer),
   showMayaAnswers: () => ipcRenderer.invoke(IPC.windowShowMayaAnswers),
+  theme: (mode: 'dark' | 'light' | 'blue') => ipcRenderer.send(IPC.themeChanged, mode),
   guide: {
     onPointer: (callback: (pointer: GuidePointer) => void) =>
       subscribe(IPC.guidePointer, callback)

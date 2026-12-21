@@ -156,26 +156,36 @@ export function InterviewerPanel({
                   : 'P plans from your requirements only. Switch to E to transcribe, or S for code highlights and code + tests.'}
               </div>
             )}
-            {visible.map((item) => (
+            {visible.map((item) => {
+              const you = item.speaker === 'you'
+              return (
               <div
                 key={item.id}
-                className={`interview-line ${item.question ? 'question' : ''}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => onAnswer(item)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault()
-                    onAnswer(item)
-                  }
-                }}
-                title="Answer this"
+                className={`interview-line${item.question ? ' question' : ''}${you ? ' you' : ''}`}
+                role={you ? undefined : 'button'}
+                tabIndex={you ? undefined : 0}
+                onClick={you ? undefined : () => onAnswer(item)}
+                onKeyDown={
+                  you
+                    ? undefined
+                    : (event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          onAnswer(item)
+                        }
+                      }
+                }
+                title={you ? 'Your recorded answer' : 'Answer this'}
               >
                 <div className="interview-line-head">
                   <span>{item.at}</span>
                   <span className="interview-line-right">
-                    {item.question && (
-                      <span className="badge">{item.answered ? 'ANSWERED' : 'QUESTION'}</span>
+                    {you ? (
+                      <span className="badge you">YOU</span>
+                    ) : (
+                      item.question && (
+                        <span className="badge">{item.answered ? 'ANSWERED' : 'QUESTION'}</span>
+                      )
                     )}
                     <button
                       type="button"
@@ -192,7 +202,8 @@ export function InterviewerPanel({
                 </div>
                 <div className="interview-line-text">{item.text}</div>
               </div>
-            ))}
+              )
+            })}
           </div>
           {!popout && (
             <div

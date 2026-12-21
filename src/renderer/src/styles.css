@@ -1234,6 +1234,17 @@ body.resizing-y {
   background: rgba(255, 183, 77, 0.12);
 }
 
+.interview-line.you {
+  border-color: rgba(143, 164, 255, 0.34);
+  background: rgba(95, 124, 247, 0.10);
+  cursor: default;
+}
+
+.interview-line.you:hover {
+  border-color: rgba(143, 164, 255, 0.34);
+  background: rgba(95, 124, 247, 0.10);
+}
+
 .interview-line-head {
   display: flex;
   align-items: center;
@@ -1246,6 +1257,10 @@ body.resizing-y {
 
 .interview-line .badge {
   color: #ffd79a;
+}
+
+.interview-line .badge.you {
+  color: #a9bcff;
 }
 
 .interview-line-text {

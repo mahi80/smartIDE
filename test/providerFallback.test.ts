@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
@@ -6,10 +6,15 @@ import {
   ProviderFallbackError,
   answerProviderOrder,
   firstResponseTimeoutMs,
+  resetProviderHealth,
   runAttempt,
   runWithFallback,
   type FallbackAttempt
 } from '../src/main/providerFallback.ts'
+
+beforeEach(() => {
+  resetProviderHealth()
+})
 
 function hanging(attempts: unknown[]): FallbackAttempt<string> {
   return {
@@ -305,4 +310,75 @@ test('answerProviderOrder keeps an explicitly chosen non-Claude provider first',
     }),
     ['configured', 'claude-cli', 'qoder']
   )
+})
+
+test('skips a provider that just timed out instead of waiting on it again', async () => {
+  const primaryStarts: string[] = []
+  const chain = (): FallbackAttempt<string>[] => [
+    { label: 'Claude', run: hanging(primaryStarts).run },
+    {
+      label: 'Claude Code',
+      run: async (guard) => {
+        guard.responded()
+        return 'backup answer'
+      }
+    }
+  ]
+  const first = await runWithFallback(chain(), {
+    timeoutMs: 30,
+    signal: new AbortController().signal
+  })
+  assert.equal(first.label, 'Claude Code')
+  assert.deepEqual(primaryStarts, ['started'])
+
+  const startedAt = Date.now()
+  const second = await runWithFallback(chain(), {
+    timeoutMs: 30,
+    signal: new AbortController().signal
+  })
+  assert.equal(second.label, 'Claude Code')
+  assert.deepEqual(primaryStarts, ['started'])
+  assert.ok(Date.now() - startedAt < 25)
+})
+
+test('retries a skipped provider after its cooldown and never skips the last attempt', async () => {
+  const previous = process.env.SMARTIDE_FALLBACK_COOLDOWN_MS
+  process.env.SMARTIDE_FALLBACK_COOLDOWN_MS = '25'
+  try {
+    const primaryStarts: string[] = []
+    const chain = (): FallbackAttempt<string>[] => [
+      {
+        label: 'Claude',
+        run: async (guard) => {
+          primaryStarts.push('started')
+          guard.responded()
+          return 'primary answer'
+        }
+      },
+      {
+        label: 'Claude Code',
+        run: async (guard) => {
+          guard.responded()
+          return 'backup answer'
+        }
+      }
+    ]
+    await runWithFallback(
+      [
+        { label: 'Claude', run: hanging([]).run },
+        chain()[1]
+      ],
+      { timeoutMs: 25, signal: new AbortController().signal }
+    )
+    await new Promise((resolve) => setTimeout(resolve, 45))
+    const recovered = await runWithFallback(chain(), {
+      timeoutMs: 25,
+      signal: new AbortController().signal
+    })
+    assert.equal(recovered.label, 'Claude')
+    assert.deepEqual(primaryStarts, ['started'])
+  } finally {
+    if (previous === undefined) delete process.env.SMARTIDE_FALLBACK_COOLDOWN_MS
+    else process.env.SMARTIDE_FALLBACK_COOLDOWN_MS = previous
+  }
 })

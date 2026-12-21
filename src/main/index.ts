@@ -8,6 +8,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   screen,
   session,
   shell,
@@ -835,6 +836,17 @@ function startGuidePointerTracking(): void {
     lastGuidePointer = key
     sendOverlay(IPC.guidePointer, { x, y, inside } satisfies GuidePointer)
   }, 80)
+}
+
+function applyChromeTheme(mode: 'light' | 'dark'): void {
+  nativeTheme.themeSource = mode
+  const panelColor = mode === 'light' ? '#f6f8fa' : '#0b0e14'
+  for (const win of [mainWindow, runsWindow, mayaAnswersWindow]) {
+    if (win && !win.isDestroyed()) win.setBackgroundColor(panelColor)
+  }
+  if (interviewerWindow && !interviewerWindow.isDestroyed()) {
+    interviewerWindow.setBackgroundColor(mode === 'light' ? '#f6f8fa' : '#0e1116')
+  }
 }
 
 function createOverlayWindow(): void {
@@ -2357,6 +2369,10 @@ function registerIpc(): void {
     else if (collabGuest?.isActive) collabGuest.sendDraft(rawPath, rawContent)
   })
 
+  ipcMain.on(IPC.themeChanged, (_event, mode: unknown) => {
+    applyChromeTheme(mode === 'light' ? 'light' : 'dark')
+  })
+
   ipcMain.handle(IPC.windowHide, () => {
     overlayWindow?.hide()
   })
@@ -3028,8 +3044,16 @@ function registerIpc(): void {
   ipcMain.handle(IPC.transcriptAppend, async (_event, input: unknown) => {
     if (collabGuest?.isActive) throw new Error('The transcript is host-only in a shared session.')
     if (!input || typeof input !== 'object') throw new Error('Invalid transcript entry.')
-    const { text, question } = input as { text?: unknown; question?: unknown }
-    const entry = await appendTranscript({ text: String(text ?? ''), question: Boolean(question) })
+    const { text, question, speaker } = input as {
+      text?: unknown
+      question?: unknown
+      speaker?: unknown
+    }
+    const entry = await appendTranscript({
+      text: String(text ?? ''),
+      question: Boolean(question),
+      speaker: speaker === 'you' ? 'you' : 'interviewer'
+    })
     sendTranscript(IPC.transcriptEntry, entry)
     return entry
   })

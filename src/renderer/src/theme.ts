@@ -20,6 +20,11 @@ export function readTheme(): ThemeMode {
 export function applyTheme(mode: ThemeMode): void {
   document.documentElement.dataset.theme = mode
   document.documentElement.style.colorScheme = mode === 'light' ? 'light' : 'dark'
+  try {
+    window.smartide?.theme?.(mode)
+  } catch {
+    /* main window unavailable */
+  }
 }
 
 export function setTheme(mode: ThemeMode): void {

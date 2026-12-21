@@ -948,3 +948,14 @@ html[data-theme='light'] .qa-issues li.error > span { color: #b30f0f; border-col
 html[data-theme='light'] .qa-pill.cancelled,
 html[data-theme='light'] .qa-pill.partial,
 html[data-theme='light'] .qa-issues li.warning > span { color: #976c16; border-color: rgba(205, 146, 29, 0.36); background: rgba(228, 186, 101, 0.09); }
+
+/* Maya answers popout, candidate transcript lines and overlay light overrides */
+html[data-theme='light'] .maya-answers-window { background: #f6f8fa; }
+html[data-theme='light'] .maya-answers-toggle { background: #eceef3; }
+html[data-theme='light'] .maya-answers-inactive { color: #8a5a05; background: rgba(228, 177, 103, 0.12); border-color: rgba(205, 134, 29, 0.35); }
+html[data-theme='light'] .maya-asked { border-bottom-color: rgba(15, 23, 42, 0.10); }
+html[data-theme='light'] .maya-asked-label { color: #2847c8; }
+html[data-theme='light'] .maya-asked-text { color: #24292f; }
+html[data-theme='light'] .interview-line.you,
+html[data-theme='light'] .interview-line.you:hover { border-color: rgba(29, 62, 205, 0.32); background: rgba(112, 134, 229, 0.10); }
+html[data-theme='light'] .interview-line .badge.you { color: #2847c8; }

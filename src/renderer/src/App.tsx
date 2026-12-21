@@ -17,7 +17,7 @@ import type {
 } from '../../shared/types'
 import { stripHighlightTag } from '../../shared/highlightTag'
 import { isCodeQuestion, isCodingTask } from '../../shared/interviewIntent'
-import { SystemAudioListener } from './audio'
+import { MicListener, SystemAudioListener } from './audio'
 import { CollabDialog } from './CollabDialog'
 import { GuideAvatar } from './GuideAvatar'
 import { highlightToHtml } from './highlight'
@@ -160,6 +160,8 @@ export default function App(): ReactElement {
     return ''
   }, [items])
   const listenerRef = useRef<SystemAudioListener | null>(null)
+  const youListenerRef = useRef<MicListener | null>(null)
+  const lastYouLineRef = useRef<{ text: string; at: number } | null>(null)
   const startingRef = useRef(false)
   const autoAnswerRef = useRef(false)
   const modeRef = useRef<Mode>('explain')
@@ -479,6 +481,72 @@ export default function App(): ReactElement {
     }
   }
 
+  const transcribeYouSegment = async (samples: Float32Array): Promise<void> => {
+    if (modeRef.current !== 'explain') return
+    let result: SttResult
+    try {
+      result = await window.smartide.transcribe(samples)
+    } catch {
+      return
+    }
+    if (!result.ok || modeRef.current !== 'explain') return
+    const text = result.text.replace(/\s+/g, ' ').trim()
+    if (text.length < 3) return
+    if (FILLER_LINE.test(text)) return
+    const normalized = text.toLowerCase()
+    const now = Date.now()
+    if (
+      lastYouLineRef.current &&
+      lastYouLineRef.current.text === normalized &&
+      now - lastYouLineRef.current.at < 6000
+    ) {
+      return
+    }
+    lastYouLineRef.current = { text: normalized, at: now }
+    let item: TranscriptEntry
+    try {
+      item = await window.smartide.transcript.append({
+        text,
+        question: false,
+        speaker: 'you'
+      })
+    } catch {
+      return
+    }
+    setCallItems((previous) => mergeEntry(previous, item))
+  }
+
+  const startYouListening = async (): Promise<void> => {
+    if (youListenerRef.current) return
+    const listener = new MicListener()
+    try {
+      await listener.start(
+        (samples) => {
+          void transcribeYouSegment(samples)
+        },
+        () => undefined,
+        () => {
+          if (youListenerRef.current === listener) youListenerRef.current = null
+        }
+      )
+      if (!listener.active) return
+      if (modeRef.current !== 'explain' || !listenerRef.current) {
+        listener.stop()
+        return
+      }
+      youListenerRef.current = listener
+    } catch (error) {
+      if (modeRef.current === 'explain') {
+        setListenNotice(`Your microphone is not recorded: ${cleanError(error)}`)
+      }
+    }
+  }
+
+  const stopYouListening = (): void => {
+    youListenerRef.current?.stop()
+    youListenerRef.current = null
+  }
+
   const startListening = async (): Promise<void> => {
     if (listenerRef.current || startingRef.current) return
     startingRef.current = true
@@ -511,6 +579,8 @@ export default function App(): ReactElement {
         listener.stop()
         listenerRef.current = null
         setListening(false)
+      } else if (modeRef.current === 'explain') {
+        void startYouListening()
       }
     } catch (error) {
       setListening(false)
@@ -524,6 +594,7 @@ export default function App(): ReactElement {
   const stopListening = (): void => {
     listenerRef.current?.stop()
     listenerRef.current = null
+    stopYouListening()
     setListening(false)
     setLevel(0)
   }
@@ -586,6 +657,8 @@ export default function App(): ReactElement {
     return () => {
       listenerRef.current?.stop()
       listenerRef.current = null
+      youListenerRef.current?.stop()
+      youListenerRef.current = null
     }
   }, [])
 

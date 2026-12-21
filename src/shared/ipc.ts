@@ -17,6 +17,7 @@ export const IPC = {
   windowToggleMaximize: 'window:toggle-maximize',
   windowMaximized: 'window:maximized',
   windowResizeOverlay: 'window:resize-overlay',
+  themeChanged: 'theme:changed',
   windowShowIde: 'window:show-ide',
   windowShowOverlay: 'window:show-overlay',
   windowShowRuns: 'window:show-runs',

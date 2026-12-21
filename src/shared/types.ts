@@ -388,11 +388,13 @@ export interface TranscriptEntry {
   text: string
   question: boolean
   answered: boolean
+  speaker?: 'interviewer' | 'you'
 }
 
 export interface TranscriptAppendInput {
   text: string
   question: boolean
+  speaker?: 'interviewer' | 'you'
 }
 
 export interface TranscriptState {
@@ -1550,6 +1552,7 @@ export interface SmartIdeApi {
   showRunsMonitor(): Promise<unknown>
   showInterviewer(): Promise<unknown>
   showMayaAnswers(): Promise<unknown>
+  theme(mode: 'dark' | 'light' | 'blue'): void
   guide: {
     onPointer(cb: (pointer: GuidePointer) => void): () => void
   }
