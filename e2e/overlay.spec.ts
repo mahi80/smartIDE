@@ -276,6 +276,9 @@ test.describe('assistant overlay', () => {
     await answers.waitForSelector('.maya-answers-window')
     const answerLog = answers.locator('.maya-answers-log')
     await expect(answerLog).toContainText('Say: The CAP theorem', { timeout: 15_000 })
+    await expect(answerLog.locator('.maya-answer-speak').first()).toContainText(
+      'Say: The CAP theorem'
+    )
     await expect(coach).toHaveAttribute('data-mood', 'happy')
     const firstRequest = fake.messageRequests.find((request) =>
       JSON.stringify(request.body).includes('New lines from the interviewer')
@@ -305,6 +308,12 @@ test.describe('assistant overlay', () => {
 
     await expect(answers.locator('.maya-see')).toHaveCount(0)
     await expect(answers.locator('.maya-coach-trigger')).toHaveCount(0)
+    await expect(answerLog.locator('.maya-asked').first()).toContainText(
+      'Explain the CAP theorem in distributed systems.'
+    )
+    await expect(answerLog.locator('.maya-asked').last()).toContainText(
+      'How would you design tokenization for the underwriter?'
+    )
     await answers.getByLabel('Ask Maya about the interview').fill('What should I lead with?')
     await answers.getByRole('button', { name: 'Send' }).click()
     await expect(answers.locator('.maya-item.maya-say').last()).toContainText(

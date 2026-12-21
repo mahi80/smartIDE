@@ -42,6 +42,22 @@ function CloseIcon(): ReactElement {
   )
 }
 
+function renderAnswerLines(text: string): ReactElement[] {
+  return text.split('\n').map((line, index) => {
+    const trimmed = line.trimStart()
+    const spoken = /^(Say:|Heads-up:|Key terms:)/i.test(trimmed)
+    return (
+      <span
+        key={index}
+        className={spoken ? 'maya-answer-speak' : 'maya-answer-line'}
+      >
+        {line}
+        {'\n'}
+      </span>
+    )
+  })
+}
+
 function renderEntry(entry: MayaAnswerEntry): ReactElement {
   if (entry.kind === 'user') {
     return (
@@ -58,8 +74,16 @@ function renderEntry(entry: MayaAnswerEntry): ReactElement {
         data-kind="coach"
       >
         <div className="maya-coach-body">
-          {entry.text || entry.placeholder || ''}
-          {entry.streaming && <span className="maya-caret" aria-hidden="true" />}
+          {entry.trigger && (
+            <div className="maya-asked">
+              <span className="maya-asked-label">Asked</span>
+              <span className="maya-asked-text">{entry.trigger}</span>
+            </div>
+          )}
+          <div className="maya-coach-answer">
+            {renderAnswerLines(entry.text || entry.placeholder || '')}
+            {entry.streaming && <span className="maya-caret" aria-hidden="true" />}
+          </div>
         </div>
       </div>
     )
