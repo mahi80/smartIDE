@@ -8603,13 +8603,7 @@ body.maya-resizing {
 
 .maya-answer-speak {
   display: inline;
-  background: #fff2a8;
-  color: #1d1a0e;
-  padding: 1px 4px;
-  border-radius: 4px;
   font-weight: 700;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
