@@ -48,6 +48,14 @@ export function formatScreenMemoryNote(earlierCount: number): string {
   return `Screen memory: ${earlierCount} earlier screen snapshot(s) from this session are attached before the current screen, oldest first; the last image is the current screen. They show what changed on my screen (browser, editor, call, browser AI assistant); use them when the question refers to a change or to something no longer visible.\n\n`
 }
 
+export const CONTACT_SHEET_COLUMNS = 2
+
+export function formatContactSheetNote(count: number): string {
+  if (count <= 1) return ''
+  const layout = `${CONTACT_SHEET_COLUMNS} columns, left to right then top to bottom`
+  return `Screen memory: one contact-sheet image is attached with ${count} screenshots of my screen, oldest first (${layout}); the last tile is the current screen. Read every tile — they show what was scrolled or shown earlier in this session; use them together with my question.\n\n`
+}
+
 export type ScreenContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } }

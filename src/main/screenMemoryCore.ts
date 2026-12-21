@@ -6,13 +6,24 @@ export interface ScreenFrame {
   displayId: string
 }
 
-export const SCREEN_RECORD_INTERVAL_MS = 3000
+export const SCREEN_RECORD_INTERVAL_MS = 1200
 export const SCREEN_MEMORY_LIMIT = 120
-export const SCREEN_HISTORY_FRAMES = 2
+export const SCREEN_HISTORY_FRAMES = 8
 export const SCREEN_STORE_GAP_MS = 15_000
 export const SCREEN_SIGNATURE_EDGE = 32
 export const SCREEN_DIFF_PIXELS = 3
 export const SCREEN_PIXEL_DELTA = 24
+
+export function sampleEvenly<T>(items: ReadonlyArray<T>, count: number): T[] {
+  if (count <= 0 || items.length === 0) return []
+  if (items.length <= count) return items.slice()
+  if (count === 1) return [items[items.length - 1]]
+  const picked: T[] = []
+  for (let index = 0; index < count; index += 1) {
+    picked.push(items[Math.round((index * (items.length - 1)) / (count - 1))])
+  }
+  return picked
+}
 
 /** Counts pixels in two RGBA signatures whose colour changed noticeably. */
 export function screenSignatureDiff(previous: Uint8Array, next: Uint8Array): number {
@@ -92,13 +103,13 @@ export class ScreenMemory {
     return this.frames.slice()
   }
 
-  /** Up to `count` stored frames whose content differs from the given frame, oldest first. */
+  /** Up to `count` earlier distinct frames, oldest first, spaced evenly across the stored history. */
   historyBefore(current: ScreenFrame | null, count = SCREEN_HISTORY_FRAMES): ScreenFrame[] {
     if (!current || count <= 0) return []
     const earlier = this.frames.filter(
       (frame) => frame !== current && !(frame.at === current.at && frame.data === current.data) && frame.data !== current.data
     )
-    return earlier.slice(-count)
+    return sampleEvenly(earlier, count)
   }
 
   clear(): void {

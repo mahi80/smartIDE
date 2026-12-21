@@ -10,6 +10,7 @@ import {
 import {
   buildAnswerPrompt,
   buildScreenContent,
+  formatContactSheetNote,
   formatScreenMemoryNote
 } from '../src/main/answerCore.ts'
 
@@ -78,6 +79,22 @@ test('screen memory returns earlier distinct frames oldest first', () => {
   assert.deepEqual(memory.historyBefore(null, 2), [])
   memory.clear()
   assert.equal(memory.size, 0)
+})
+
+test('screen memory samples scroll frames evenly across the stored history', () => {
+  const memory = new ScreenMemory()
+  for (let index = 1; index <= 9; index += 1) {
+    memory.add(frame(index * 1_000, `f${index}`))
+  }
+  const current = frame(10_000, 'f10')
+  memory.add(current)
+  assert.deepEqual(
+    memory.historyBefore(current, 4).map((item) => item.data),
+    ['f1', 'f4', 'f6', 'f9']
+  )
+  assert.match(formatContactSheetNote(9), /contact-sheet image is attached with 9 screenshots/)
+  assert.match(formatContactSheetNote(9), /last tile is the current screen/)
+  assert.equal(formatContactSheetNote(1), '')
 })
 
 test('screen memory seeds persisted frames, emits stored frames and returns all oldest first', () => {

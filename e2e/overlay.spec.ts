@@ -303,11 +303,8 @@ test.describe('assistant overlay', () => {
     expect(secondBody).toContain('We also need to cover PCI cardholder data.')
     expect(secondBody).toContain('How would you design tokenization for the underwriter?')
 
-    await expect(answers.locator('.maya-see')).toContainText('What I see')
-    await expect(answers.locator('.maya-see')).toContainText(
-      'Interviewer transcript: 3 lines, 2 questions.'
-    )
-    await expect(answers.locator('.maya-coach-trigger').last()).toContainText('tokenization')
+    await expect(answers.locator('.maya-see')).toHaveCount(0)
+    await expect(answers.locator('.maya-coach-trigger')).toHaveCount(0)
     await answers.getByLabel('Ask Maya about the interview').fill('What should I lead with?')
     await answers.getByRole('button', { name: 'Send' }).click()
     await expect(answers.locator('.maya-item.maya-say').last()).toContainText(

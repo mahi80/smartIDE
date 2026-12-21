@@ -10,11 +10,13 @@ import {
   SYSTEM_PROMPT,
   buildAnswerPrompt,
   buildScreenContent,
+  formatContactSheetNote,
   formatEditorContext,
   formatRunContext,
   formatScreenMemoryNote
 } from './answerCore'
 import { captureActiveDisplay } from './capture'
+import { buildContactSheet } from './contactSheet'
 import type { ScreenRecorder } from './screenMemory'
 import { SCREEN_HISTORY_FRAMES, type ScreenFrame } from './screenMemoryCore'
 import { claudeCliAvailable, startClaudeCliRun, type ClaudeCliRun } from './claudeCli'
@@ -542,16 +544,19 @@ export class AgentRunner {
       run: async (guard) => {
         let attachmentPath: string | null = null
         try {
-          const currentData = screens.length ? screens[screens.length - 1].data : imageData
-          if (currentData) {
+          const list = screens.length > 0 ? screens : imageData ? [{ data: imageData }] : []
+          const sheet = list.length > 1 ? buildContactSheet(list) : null
+          const attachment = sheet ?? (list.length ? list[list.length - 1] : null)
+          if (attachment) {
             attachmentPath = join(
               tmpdir(),
               `smartide-qoder-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
             )
-            await writeFile(attachmentPath, Buffer.from(currentData, 'base64'))
+            await writeFile(attachmentPath, Buffer.from(attachment.data, 'base64'))
           }
+          const qoderPrompt = sheet ? `${formatContactSheetNote(sheet.count)}${fullPrompt}` : fullPrompt
           const run = startQoderRun({
-            prompt: fullPrompt,
+            prompt: qoderPrompt,
             model: resolveQoderModel(),
             attachmentPath,
             onText: (delta) => relay(guard, delta)

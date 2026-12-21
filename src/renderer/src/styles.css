@@ -8586,15 +8586,6 @@ body.maya-resizing {
   border-color: rgba(95, 124, 247, 0.28);
 }
 
-.maya-coach-trigger {
-  font-size: 10px;
-  line-height: 1.35;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-
 .maya-coach-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

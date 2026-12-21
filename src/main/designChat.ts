@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DesignReviseResult, DesignSource } from '../shared/types'
 import { normalizeDesignSources } from '../shared/designSources'
-import { buildScreenContent } from './answerCore'
+import { buildScreenContent, formatContactSheetNote } from './answerCore'
+import { buildContactSheet } from './contactSheet'
 import { claudeCliAvailable, startClaudeCliRun } from './claudeCli'
 import {
   buildDesignRevisePrompt,
@@ -60,6 +61,8 @@ export interface PromptScreen {
 interface StreamOptions {
   maxTokens?: number
   limitMessage?: string
+  /** Return the streamed text instead of failing when the output limit is reached. */
+  allowTruncated?: boolean
   /** Recent screen snapshots oldest first; the last one is the current screen. */
   screens?: ReadonlyArray<PromptScreen>
 }
@@ -236,11 +239,16 @@ function streamAttempts(
     label: 'Qoder',
     timeoutMs: CLI_FIRST_RESPONSE_TIMEOUT_MS,
     run: async (guard) => {
-      const { current } = splitScreens(options)
-      const tempPaths = current ? await writeTempScreens('qoder', [current]) : []
+      const screens = options.screens ?? []
+      const sheet = screens.length > 1 ? buildContactSheet(screens) : null
+      const attachment = sheet ?? (screens.length ? screens[screens.length - 1] : null)
+      const tempPaths = attachment
+        ? await writeTempScreens('qoder', [{ at: Date.now(), data: attachment.data }])
+        : []
+      const screenNote = sheet ? formatContactSheetNote(sheet.count) : ''
       try {
         const run = startQoderRun({
-          prompt: `${system}\n\n${prompt}`,
+          prompt: `${system}\n\n${screenNote}${prompt}`,
           model: resolveQoderModel(),
           attachmentPath: tempPaths[0] ?? null,
           onText: (delta) => onText(guard, delta),
@@ -400,7 +408,7 @@ async function anthropicRevise(
       emit(text)
     }
   }
-  if (final.stop_reason === 'max_tokens') {
+  if (final.stop_reason === 'max_tokens' && !options.allowTruncated) {
     throw new Error(options.limitMessage ?? DEFAULT_LIMIT_MESSAGE)
   }
   return text
@@ -526,7 +534,7 @@ async function compatRevise(
       }
     }
   }
-  if (truncated) {
+  if (truncated && !options.allowTruncated) {
     throw new Error(options.limitMessage ?? DEFAULT_LIMIT_MESSAGE)
   }
   return text

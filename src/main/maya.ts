@@ -190,8 +190,8 @@ export async function guideMayaConversation(
       makeEmit(onDelta),
       state,
       {
-        maxTokens: 700,
-        limitMessage: 'Maya reached the guidance length limit.',
+        maxTokens: 1600,
+        allowTruncated: true,
         screens
       }
     )

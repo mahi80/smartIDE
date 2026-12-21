@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { MayaAnswerEntry, MayaMood, Mode, TranscriptEntry } from '../../shared/types'
 import {
@@ -6,8 +6,7 @@ import {
   isCoachWorthy,
   MAYA_COACH_DEBOUNCE_MS,
   MAYA_ERROR_MS,
-  MAYA_HAPPY_MS,
-  type MayaSignal
+  MAYA_HAPPY_MS
 } from '../../shared/mayaCore'
 import { MayaGirl, MOOD_PALETTE } from './MayaAvatar'
 
@@ -136,7 +135,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
   const [items, setItems] = useState<CoachItem[]>(initialItems)
   const [thinking, setThinking] = useState(false)
   const [streamKind, setStreamKind] = useState<StreamKind | null>(null)
-  const [designChars, setDesignChars] = useState(0)
   const [memoryOn, setMemoryOn] = useState(true)
   const [lastSuccessAt, setLastSuccessAt] = useState(0)
   const [lastErrorAt, setLastErrorAt] = useState(0)
@@ -439,21 +437,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
   }, [coachOn])
 
   useEffect(() => {
-    let alive = true
-    void window.smartide
-      .designDoc()
-      .then((doc) => {
-        if (alive) setDesignChars(doc.text.length)
-      })
-      .catch(() => undefined)
-    const off = window.smartide.onDesignChanged((event) => setDesignChars(event.chars))
-    return () => {
-      alive = false
-      off()
-    }
-  }, [])
-
-  useEffect(() => {
     try {
       const saved = items
         .filter((item) =>
@@ -538,44 +521,6 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
         ? 'happy'
         : 'idle'
 
-  const signals = useMemo<MayaSignal[]>(() => {
-    const entries = transcript
-    const questions = entries.filter((entry) => entry.question).length
-    const list: MayaSignal[] = [
-      listening
-        ? { tone: 'ok', text: 'E is listening to the interviewer audio.' }
-        : {
-            tone: 'warn',
-            text: 'E is not listening. Press Listen in the interviewer bar so I can hear the interviewer.'
-          },
-      {
-        tone: 'info',
-        text: `Interviewer transcript: ${entries.length} line${entries.length === 1 ? '' : 's'}, ${questions} question${questions === 1 ? '' : 's'}.`
-      },
-      coachOn
-        ? { tone: 'ok', text: 'Live coaching: on.' }
-        : { tone: 'warn', text: 'Live coaching: paused.' },
-      memoryOn
-        ? {
-            tone: 'ok',
-            text: 'Session memory: ON — screenshots and interviewer asks are kept for building the codebase.'
-          }
-        : {
-            tone: 'warn',
-            text: 'Session memory: OFF — screenshots and interviewer asks are not kept for the agent.'
-          },
-      designChars > 0
-        ? {
-            tone: 'ok',
-            text: `Design document: ${designChars.toLocaleString('en-US')} characters.`
-          }
-        : { tone: 'warn', text: 'Design document: not generated yet.' }
-    ]
-    const last = entries[entries.length - 1]
-    if (last) list.splice(2, 0, { tone: 'info', text: `Latest line: ${short(last.text, 120)}` })
-    return list
-  }, [listening, transcript, coachOn, memoryOn, designChars])
-
   const palette = MOOD_PALETTE[mood]
   const headline = busy
     ? thinking
@@ -636,13 +581,13 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
         busy,
         mood,
         headline,
-        signals,
+        signals: [],
         transcriptCount: transcript.length,
         questionCount: questions
       })
     }, 60)
     return () => window.clearTimeout(timer)
-  }, [enabled, items, coachOn, busy, mood, headline, signals, transcript.length, questions])
+  }, [enabled, items, coachOn, busy, mood, headline, transcript.length, questions])
 
   if (!enabled) return null
 

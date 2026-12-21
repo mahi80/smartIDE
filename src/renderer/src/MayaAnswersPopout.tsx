@@ -57,7 +57,6 @@ function renderEntry(entry: MayaAnswerEntry): ReactElement {
         className={`maya-item maya-say maya-coach-say${entry.error ? ' maya-error' : ''}`}
         data-kind="coach"
       >
-        <div className="maya-coach-trigger">Heard: “{entry.trigger}”</div>
         <div className="maya-coach-body">
           {entry.text || entry.placeholder || ''}
           {entry.streaming && <span className="maya-caret" aria-hidden="true" />}
@@ -172,19 +171,6 @@ export function MayaAnswersPopout(): ReactElement {
         <div className="maya-answers-inactive">
           Maya answers are only live in E (explain) mode. History is kept below.
         </div>
-      )}
-
-      {view.signals.length > 0 && (
-        <section className="maya-see" aria-label="What Maya sees">
-          <div className="maya-see-title">What I see</div>
-          <ul className="maya-signals">
-            {view.signals.map((signal, index) => (
-              <li key={index} className={`maya-signal maya-signal-${signal.tone}`}>
-                {signal.text}
-              </li>
-            ))}
-          </ul>
-        </section>
       )}
 
       <div className="maya-quick">
