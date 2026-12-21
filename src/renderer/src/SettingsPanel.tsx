@@ -19,7 +19,7 @@ import type {
 import { describePermissionPreset } from '../../shared/sandboxCore'
 import { cleanError } from './errors'
 import { highlightToHtml } from './highlight'
-import { IS_MAC, IS_WIN, MOD_ALT } from './platform'
+import { IS_LINUX, IS_MAC, IS_WIN, MOD_ALT } from './platform'
 import { useTheme } from './theme'
 
 interface Props {
@@ -406,9 +406,11 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setPrivacyShield(result.status.privacyShield)
       onStatus(result.status)
       setMessage(
-        next
-          ? 'Screen-share privacy shield is on: SmartIDE windows are excluded from screen capture.'
-          : 'Screen-share privacy shield is off.'
+        !next
+          ? 'Screen-share privacy shield is off.'
+          : IS_LINUX
+            ? `Screen-share privacy shield saved, but Linux cannot exclude windows from capture. Share a single window or tab, or hide the overlay with ${MOD_ALT}+Shift+Space.`
+            : 'Screen-share privacy shield is on: SmartIDE windows are excluded from screen capture.'
       )
     } catch (error) {
       setMessage(cleanError(error))
@@ -1340,9 +1342,20 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           </button>
         </div>
         <p className="hint">
-          Excludes SmartIDE windows from screen capture and screen sharing (Windows and macOS
-          content protection). The floating overlay and interviewer pop-out are always excluded
-          from capture. Env override: SMARTIDE_PRIVACY_SHIELD.
+          {IS_LINUX ? (
+            <>
+              Linux has no OS-level capture exclusion, so the floating overlay and interviewer
+              pop-out can still appear in whole-screen shares or recordings. Share a single window
+              or tab instead, or hide the overlay with {MOD_ALT}+Shift+Space (the tray icon works if
+              the shortcut is unavailable). Env override: SMARTIDE_PRIVACY_SHIELD.
+            </>
+          ) : (
+            <>
+              Excludes SmartIDE windows from screen capture and screen sharing (Windows and macOS
+              content protection). The floating overlay and interviewer pop-out are always excluded
+              from capture. Env override: SMARTIDE_PRIVACY_SHIELD.
+            </>
+          )}
         </p>
 
         <span className="field-label">Agent &amp; terminal permission preset</span>
