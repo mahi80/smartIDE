@@ -118,13 +118,25 @@ export function toDesignSourceInfos(sources: ReadonlyArray<DesignSource>): Desig
   }))
 }
 
-export function formatDesignSourcesForPrompt(sources: ReadonlyArray<DesignSource>): string {
+export interface DesignSourcesPromptOptions {
+  frSection?: number
+  nfrSection?: number
+  nfrCount?: number
+}
+
+export function formatDesignSourcesForPrompt(
+  sources: ReadonlyArray<DesignSource>,
+  options: DesignSourcesPromptOptions = {}
+): string {
   if (!sources.length) return ''
+  const frSection = options.frSection ?? 11
+  const nfrSection = options.nfrSection ?? 12
+  const nfrCount = options.nfrCount ?? 4
   const blocks = sources
     .map(
       (source) =>
         `### ${source.name} (${source.chars.toLocaleString('en-US')} chars${source.truncated ? ', truncated' : ''}${source.ocr ? ', OCR' : ''})\n${source.text}`
     )
     .join('\n\n')
-  return `Attached source documents (BRD, emails, meeting notes, transcripts). Treat them as primary requirement sources alongside the project prompt. Extract every requirement, constraint, actor, data field, integration and non-functional target they contain and carry them through the design document: map them into the numbered requirement sections 11 and 12, keeping the template FR-1..FR-3 and NFR-1..NFR-4 lines and appending FR-4, FR-5, ... and NFR-5, ... when the sources need more. Cite the source name in brackets where useful. Do not invent requirements that are absent from both the project prompt and these sources.\n\n${blocks}`
+  return `Attached source documents (BRD, emails, meeting notes, transcripts). Treat them as primary requirement sources alongside the project prompt. Extract every requirement, constraint, actor, data field, integration and non-functional target they contain and carry them through the design document: map them into the numbered requirement sections ${frSection} and ${nfrSection}, keeping the template FR-1..FR-3 and NFR-1..NFR-${nfrCount} lines and appending FR-4, FR-5, ... and NFR-${nfrCount + 1}, ... when the sources need more. Cite the source name in brackets where useful. Do not invent requirements that are absent from both the project prompt and these sources.\n\n${blocks}`
 }

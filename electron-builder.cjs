@@ -51,6 +51,10 @@ module.exports = {
       to: 'design-template.md'
     },
     {
+      from: 'resources/design-template-hld.md',
+      to: 'design-template-hld.md'
+    },
+    {
       from: 'resources/cra',
       to: 'cra'
     },

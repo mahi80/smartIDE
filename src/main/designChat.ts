@@ -9,11 +9,30 @@ import { buildScreenContent, formatContactSheetNote } from './answerCore'
 import { buildContactSheet } from './contactSheet'
 import { claudeCliAvailable, startClaudeCliRun } from './claudeCli'
 import {
+  buildDesignCoveragePrompt,
   buildDesignRevisePrompt,
+  DESIGN_COVERAGE_REVISE_SYSTEM,
+  DESIGN_HLD_REVISE_SYSTEM,
   DESIGN_REVISE_SYSTEM,
   parseRevisedDesign
 } from './designChatCore'
-import { buildDesignPlanPrompt, DESIGN_PLAN_SYSTEM } from './designPlanCore'
+import {
+  buildDesignHldPrompt,
+  buildDesignPlanPrompt,
+  DESIGN_HLD_SYSTEM,
+  DESIGN_PLAN_SYSTEM,
+  looksLikeHldDesignDoc,
+  pickDesignTemplate
+} from './designPlanCore'
+import {
+  buildCoverageReviseInstruction,
+  buildDesignCoverageJudgePrompt,
+  buildJudgeReviseInstruction,
+  DESIGN_COVERAGE_JUDGE_SYSTEM,
+  evaluateDesignCoverage,
+  parseDesignCoverageJudge,
+  type DesignJudgeResult
+} from './designCoverageCore'
 import { logError } from './log'
 import { readDesignTemplate } from './prep'
 import { qoderCliAvailable, startQoderRun } from './qoder'
@@ -41,6 +60,7 @@ import {
 } from './settings'
 
 const MAX_TOKENS = 24000
+const COVERAGE_JUDGE_MAX_TOKENS = 3000
 const CLI_TIMEOUT_MS = 600_000
 const NON_STREAM_TIMEOUT_MS = 45_000
 const DEFAULT_LIMIT_MESSAGE =
@@ -117,8 +137,10 @@ export async function reviseDesignDocument(
   const instruction = String(request?.instruction ?? '').trim()
   const doc = String(request?.doc ?? '')
   if (!instruction) return { ok: false, error: 'Type the new requirement or change first.' }
+  const system =
+    doc.trim() && looksLikeHldDesignDoc(doc) ? DESIGN_HLD_REVISE_SYSTEM : DESIGN_REVISE_SYSTEM
   return runDesignGeneration(
-    DESIGN_REVISE_SYSTEM,
+    system,
     buildDesignRevisePrompt(instruction, doc),
     'Updated the design document.',
     'The model did not return a complete updated design document. Nothing was changed.',
@@ -141,19 +163,68 @@ export async function generateDesignFromPlan(
     prompt.length >= 8
       ? prompt
       : 'Build the project described in the attached source documents (BRD, emails, meeting notes or transcripts).'
+  const variant = pickDesignTemplate(planPrompt, docs)
   let template: string
   try {
-    template = await readDesignTemplate()
+    template = await readDesignTemplate(variant)
   } catch (error) {
     return { ok: false, error: messageOf(error) }
   }
-  return runDesignGeneration(
-    DESIGN_PLAN_SYSTEM,
-    buildDesignPlanPrompt(template, planPrompt, docs),
+  const system = variant === 'hld' ? DESIGN_HLD_SYSTEM : DESIGN_PLAN_SYSTEM
+  const fullPrompt =
+    variant === 'hld'
+      ? buildDesignHldPrompt(template, planPrompt, docs)
+      : buildDesignPlanPrompt(template, planPrompt, docs)
+  const initial = await runDesignGeneration(
+    system,
+    fullPrompt,
     'Generated the design document from the plan.',
     'The model did not return a complete design document. Nothing was changed.',
     onDelta
   )
+  if (variant !== 'hld') return initial
+  return finalizeHldDesign(planPrompt, initial, onDelta)
+}
+
+interface RawModelResult {
+  ok: boolean
+  text?: string
+  canceled?: boolean
+  error?: string
+}
+
+export interface DesignJudgeOutcome extends RawModelResult {
+  result?: DesignJudgeResult
+}
+
+async function runRawDesignModel(
+  system: string,
+  prompt: string,
+  emit: (delta: string) => void,
+  options: StreamOptions = {}
+): Promise<RawModelResult> {
+  if (active) return { ok: false, error: 'The design document is already being updated.' }
+  const state: ModelStreamState = { canceled: false, stop: () => undefined }
+  active = state
+  const safeEmit = (delta: string): void => {
+    if (!delta) return
+    try {
+      emit(delta)
+    } catch {
+      // ignore renderer delivery failures
+    }
+  }
+  try {
+    const text = await streamModelText(system, prompt, safeEmit, state, options)
+    if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
+    return { ok: true, text }
+  } catch (error) {
+    if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
+    logError('design', error)
+    return { ok: false, error: friendlyError(error) }
+  } finally {
+    if (active === state) active = null
+  }
 }
 
 async function runDesignGeneration(
@@ -163,32 +234,117 @@ async function runDesignGeneration(
   parseError: string,
   onDelta: (delta: string) => void
 ): Promise<DesignReviseResult> {
-  if (active) return { ok: false, error: 'The design document is already being updated.' }
+  const raw = await runRawDesignModel(system, prompt, onDelta)
+  if (!raw.ok) {
+    return raw.canceled
+      ? { ok: false, canceled: true, error: 'Stopped.' }
+      : { ok: false, error: raw.error ?? 'Could not update the design document.' }
+  }
+  const parsed = parseRevisedDesign(raw.text ?? '', fallbackSummary)
+  if (!parsed) return { ok: false, error: parseError }
+  return { ok: true, doc: parsed.doc, summary: parsed.summary }
+}
 
-  const state: ModelStreamState = { canceled: false, stop: () => undefined }
-  active = state
-  const emit = (delta: string): void => {
-    if (!delta) return
-    try {
-      onDelta(delta)
-    } catch {
-      // ignore renderer delivery failures
+export async function judgeDesignCoverage(
+  planPrompt: string,
+  doc: string
+): Promise<DesignJudgeOutcome> {
+  const raw = await runRawDesignModel(
+    DESIGN_COVERAGE_JUDGE_SYSTEM,
+    buildDesignCoverageJudgePrompt(planPrompt, doc),
+    () => undefined,
+    { maxTokens: COVERAGE_JUDGE_MAX_TOKENS }
+  )
+  if (!raw.ok) return raw
+  const result = parseDesignCoverageJudge(raw.text ?? '')
+  if (!result) {
+    return { ok: false, error: 'The coverage judge did not return a valid JSON verdict.' }
+  }
+  return { ...raw, result }
+}
+
+async function applyHldCoverageRevise(
+  doc: string,
+  instruction: string,
+  onDelta: (delta: string) => void
+): Promise<DesignReviseResult> {
+  const raw = await runRawDesignModel(
+    DESIGN_COVERAGE_REVISE_SYSTEM,
+    buildDesignCoveragePrompt(doc, instruction),
+    onDelta
+  )
+  if (!raw.ok) {
+    return raw.canceled
+      ? { ok: false, canceled: true, error: 'Stopped.' }
+      : { ok: false, error: raw.error ?? 'Could not update the design document.' }
+  }
+  const parsed = parseRevisedDesign(raw.text ?? '', 'Updated the design document.')
+  if (!parsed) {
+    return {
+      ok: false,
+      error: 'The model did not return a complete updated design document. Nothing was changed.'
+    }
+  }
+  return { ok: true, doc: parsed.doc, summary: parsed.summary }
+}
+
+async function finalizeHldDesign(
+  planPrompt: string,
+  initial: DesignReviseResult,
+  onDelta: (delta: string) => void
+): Promise<DesignReviseResult> {
+  if (!initial.ok || !initial.doc) return initial
+  if (!looksLikeHldDesignDoc(initial.doc)) return initial
+  const baseSummary = initial.summary ?? 'Generated the design document from the plan.'
+  let current = initial
+  const notes: string[] = []
+
+  const report = evaluateDesignCoverage(current.doc ?? '')
+  if (!report.covered) {
+    const revised = await applyHldCoverageRevise(
+      current.doc ?? '',
+      buildCoverageReviseInstruction(report.gaps),
+      onDelta
+    )
+    if (revised.canceled) return revised
+    if (revised.ok && revised.doc) {
+      current = revised
+      notes.push(
+        `Enterprise coverage pass filled ${report.gaps.length} missing area(s) (${report.gaps
+          .map((gap) => gap.id)
+          .join(', ')}).`
+      )
+    } else {
+      logError('design', `Automatic coverage revision failed: ${revised.error ?? 'unknown error'}`)
     }
   }
 
-  try {
-    const raw = await streamModelText(system, prompt, emit, state)
-    if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
-    const parsed = parseRevisedDesign(raw, fallbackSummary)
-    if (!parsed) return { ok: false, error: parseError }
-    return { ok: true, doc: parsed.doc, summary: parsed.summary }
-  } catch (error) {
-    if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
-    logError('design', error)
-    return { ok: false, error: friendlyError(error) }
-  } finally {
-    if (active === state) active = null
+  if (process.env.SMARTIDE_DESIGN_JUDGE !== '0') {
+    const judge = await judgeDesignCoverage(planPrompt, current.doc ?? '')
+    if (judge.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
+    if (judge.ok && judge.result) {
+      notes.push(judge.result.summary)
+      if (judge.result.verdict !== 'covered') {
+        const revised = await applyHldCoverageRevise(
+          current.doc ?? '',
+          buildJudgeReviseInstruction(judge.result),
+          onDelta
+        )
+        if (revised.canceled) return revised
+        if (revised.ok && revised.doc) {
+          current = revised
+          notes.push('Judge-guided pass closed the reported gaps.')
+        } else {
+          logError('design', `Judge-guided revision failed: ${revised.error ?? 'unknown error'}`)
+        }
+      }
+    } else {
+      logError('design', `Coverage judge skipped: ${judge.error ?? 'unknown error'}`)
+    }
   }
+
+  const summary = [baseSummary, ...notes].join(' ').replace(/\s+/g, ' ').trim().slice(0, 480)
+  return { ok: true, doc: current.doc, summary: summary || baseSummary }
 }
 
 export async function streamModelText(

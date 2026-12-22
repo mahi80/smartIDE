@@ -2,6 +2,7 @@ import { app } from 'electron'
 import { copyFile, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { buildDesignBrief } from './designBriefCore'
+import type { DesignTemplateVariant } from './designPlanCore'
 import { normalizeRoot, scopeDirName } from './projectScope'
 
 const MAX_CHARS = 12000
@@ -175,11 +176,19 @@ export async function saveDesignDoc(
   return { path: file, text: text.slice(0, 400_000) }
 }
 
-export async function readDesignTemplate(): Promise<string> {
+const DESIGN_TEMPLATE_FILES: Record<DesignTemplateVariant, string> = {
+  agentic: 'design-template.md',
+  hld: 'design-template-hld.md'
+}
+
+export async function readDesignTemplate(
+  variant: DesignTemplateVariant = 'agentic'
+): Promise<string> {
+  const file = DESIGN_TEMPLATE_FILES[variant] ?? DESIGN_TEMPLATE_FILES.agentic
   try {
-    return await readFile(bundledResourcePath('design-template.md'), 'utf8')
+    return await readFile(bundledResourcePath(file), 'utf8')
   } catch {
-    throw new Error('The design template (design-template.md) is missing from the app resources.')
+    throw new Error(`The design template (${file}) is missing from the app resources.`)
   }
 }
 

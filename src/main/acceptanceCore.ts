@@ -105,7 +105,7 @@ function cleanRequirementText(value: string): string {
     .trim()
   if (text.length < 4) return ''
   // Template placeholders such as "- Input guardrails (PII):" have no content yet.
-  if (/^[^:]{1,90}:\s*$/.test(text)) return ''
+  if (/^.{1,120}:\s*$/.test(text)) return ''
   return text.slice(0, MAX_TEXT)
 }
 
@@ -113,7 +113,7 @@ function parseExplicitLine(
   line: string
 ): { id: string; kind: RequirementKind; text: string } | null {
   const match = line.match(
-    /^\s*(?:[-*+]\s+|\d+[.)]\s+|\|\s*)?(?:[*_`]{0,2})\s*((?:FR|NFR|SEC|EVAL|REQ)-\d+(?:\.\d+)*)\b(.*)$/i
+    /^\s*(?:[-*+]\s+|\d+[.)]\s+|\|\s*)?(?:[*_`]{0,2})\s*((?:FR|NFR|SEC|EVAL|REQ|INF)-\d+(?:\.\d+)*)\b(.*)$/i
   )
   if (!match) return null
   const id = match[1].toUpperCase()

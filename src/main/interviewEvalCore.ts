@@ -280,7 +280,7 @@ export function buildGoldenQuestions(
   if (evidence.acceptance.trim() || evidence.build.trim()) {
     const coveredIds: string[] = []
     for (const line of evidence.acceptance.split('\n')) {
-      const match = line.match(/\b((?:FR|NFR|SEC|EVAL|REQ)-\d+(?:\.\d+)*)\b/i)
+      const match = line.match(/\b((?:FR|NFR|SEC|EVAL|REQ|INF)-\d+(?:\.\d+)*)\b/i)
       if (!match) continue
       if (/not yet covered/i.test(line)) continue
       const id = match[1].toUpperCase()
@@ -295,7 +295,7 @@ export function buildGoldenQuestions(
             .find((line) => line.trim() && !line.trim().startsWith('- ')) ?? '')
       const prose = [evidence.build, acceptanceHead]
         .join('\n')
-        .replace(/\b(?:FR|NFR|SEC|EVAL|REQ)-\d+(?:\.\d+)*\b/gi, ' ')
+        .replace(/\b(?:FR|NFR|SEC|EVAL|REQ|INF)-\d+(?:\.\d+)*\b/gi, ' ')
       for (const term of extractExpectedTerms(prose, EXPECTED_TERM_LIMIT - expectedTerms.length)) {
         if (!expectedTerms.some((existing) => contentTerms(existing).includes(term))) {
           expectedTerms.push(term)
@@ -377,7 +377,7 @@ export function validateCitations(
 
   let rest = String(answer ?? '')
   const requirementCitation =
-    /Design\s*§\s*(\d+(?:\.\d+)*)\s+((?:FR|NFR|SEC|EVAL|REQ)-\d+(?:\.\d+)*)/gi
+    /Design\s*§\s*(\d+(?:\.\d+)*)\s+((?:FR|NFR|SEC|EVAL|REQ|INF)-\d+(?:\.\d+)*)/gi
   for (const match of rest.matchAll(requirementCitation)) {
     const section = match[1]
     const id = match[2].toUpperCase()

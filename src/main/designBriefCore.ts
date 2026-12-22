@@ -42,9 +42,9 @@ function meaningfulLines(body: string[]): string[] {
 
 function looksLikeRequirements(section: DocSection): boolean {
   return (
-    /\b(FR|NFR)-\d/i.test(section.heading) ||
-    /functional requirements|non-functional requirements/i.test(section.heading) ||
-    section.body.some((line) => /\b(FR|NFR)-\d/i.test(line))
+    /\b(FR|NFR|INF)-\d/i.test(section.heading) ||
+    /functional requirements|non-functional requirements|inferred requirements/i.test(section.heading) ||
+    section.body.some((line) => /\b(FR|NFR|INF)-\d/i.test(line))
   )
 }
 
