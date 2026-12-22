@@ -297,6 +297,26 @@ test('answerProviderOrder puts Claude first and Qoder right behind it', () => {
     }),
     ['anthropic', 'qoder']
   )
+  assert.deepEqual(
+    answerProviderOrder({
+      provider: 'anthropic',
+      hasAnthropicKey: true,
+      hasClaudeCli: true,
+      hasQoderCli: true,
+      hasOpenRouterKey: false
+    }),
+    ['anthropic', 'qoder']
+  )
+  assert.deepEqual(
+    answerProviderOrder({
+      provider: 'anthropic',
+      hasAnthropicKey: false,
+      hasClaudeCli: true,
+      hasQoderCli: true,
+      hasOpenRouterKey: false
+    }),
+    ['qoder']
+  )
 })
 
 test('answerProviderOrder keeps an explicitly chosen non-Claude provider first', () => {

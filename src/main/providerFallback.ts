@@ -74,7 +74,7 @@ export function answerProviderOrder(input: AnswerProviderAvailability): AnswerPr
     if (input.hasAnthropicKey) add('anthropic')
   } else {
     if (input.hasAnthropicKey) add('anthropic')
-    if (input.hasClaudeCli) add('claude-cli')
+    if (input.provider !== 'anthropic' && input.hasClaudeCli) add('claude-cli')
   }
   if (input.hasQoderCli) add('qoder')
   if (input.hasOpenRouterKey) add('openrouter')
