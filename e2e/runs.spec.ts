@@ -133,6 +133,65 @@ test.describe('background runs', () => {
     await expect(panel.locator('.runs-status').first()).toHaveText(/cancel|stopp/i, { timeout: 20_000 })
   })
 
+  test('two parallel runners editing the same file surface a merge conflict', async ({ smart, fake }) => {
+    const root = makeProject({ 'shared.py': 'VALUE = "base"\n' }, { git: true })
+    await openProject(smart, root)
+    await disableTeamLeadReview(smart)
+    const plan = {
+      title: 'Edit shared config in parallel',
+      steps: [
+        {
+          id: 'alpha',
+          title: 'Write alpha',
+          task: 'Write alpha into shared.py',
+          owns: ['shared.py'],
+          dependsOn: []
+        },
+        {
+          id: 'beta',
+          title: 'Write beta',
+          task: 'Write beta into shared.py',
+          owns: ['shared.py'],
+          dependsOn: []
+        }
+      ]
+    }
+    fake.responder = (body) => {
+      if (!body.stream) {
+        return { blocks: [{ type: 'text', text: '```json\n' + JSON.stringify(plan) + '\n```' }] }
+      }
+      const task = firstUserText(body)
+      if (lastIsToolResult(body)) return { blocks: [{ type: 'text', text: 'Step complete.' }] }
+      if (task.includes('Write alpha')) {
+        return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'shared.py', content: 'VALUE = "alpha"\n' } }] }
+      }
+      if (task.includes('Write beta')) {
+        return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'shared.py', content: 'VALUE = "beta"\n' } }] }
+      }
+      return undefined
+    }
+
+    const panel = await openRuns(smart)
+    await panel.getByRole('group', { name: 'Composer mode' }).getByRole('button', { name: 'Plan' }).click()
+    await panel.locator('.runs-compose textarea').fill('Edit shared config in parallel')
+    await panel.getByRole('button', { name: 'Make plan' }).click()
+    await expect(panel.locator('.runs-plan-name')).toHaveText('Edit shared config in parallel', { timeout: 30_000 })
+    await expect(panel.locator('.plan-card-title')).toHaveText(['Write alpha', 'Write beta'])
+    await expect(panel.locator('.plan-layer')).toHaveCount(1)
+
+    await panel.getByRole('button', { name: 'Run plan' }).click()
+    await expect(panel.locator('.runs-plan .runs-status')).toHaveText('done', { timeout: 60_000 })
+    await expect(panel.locator('.runs-plan-progress')).toHaveText('2/2')
+    expect(readFileSync(join(root, 'shared.py'), 'utf8')).toBe('VALUE = "base"\n')
+
+    smart.ide.once('dialog', (dialog) => void dialog.accept())
+    await panel.locator('.runs-plan-actions').getByRole('button', { name: 'Merge to main' }).click()
+    await expect(panel.locator('.runs-notice')).toContainText(/conflict/i, { timeout: 30_000 })
+    await expect(panel.locator('.runs-plan .runs-status')).toHaveText('done')
+    expect(readFileSync(join(root, 'shared.py'), 'utf8')).toBe('VALUE = "alpha"\n')
+    expect(gitOut(root, 'status', '--porcelain')).toBe('')
+  })
+
   test('a plan is drafted as a dependency graph, runs every step and merges', async ({ smart, fake }) => {
     const root = makeProject({ 'app.py': 'print("app")\n' }, { git: true })
     await openProject(smart, root)

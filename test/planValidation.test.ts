@@ -105,6 +105,94 @@ test('validatePlanDraft reports coverage, reference, dependency and ownership is
   assert.match(messages, /Steps without a design reference: #4/)
 })
 
+test('validatePlanDraft flags two parallel runners editing the same fixed file', () => {
+  const catalog = parseDesignRequirements(DESIGN).map((item) => item.id)
+  const validation = validatePlanDraft(
+    {
+      steps: [
+        step('base', '#1', { owns: ['package.json'], designRef: '1. Overview' }),
+        step('a', '#2', {
+          owns: ['src/shared/ledger.ts'],
+          dependsOn: ['base'],
+          requirements: ['FR-1'],
+          designRef: '2. API'
+        }),
+        step('b', '#3', {
+          owns: ['SRC\\Shared\\Ledger.ts'],
+          dependsOn: ['base'],
+          requirements: ['FR-2', 'NFR-1'],
+          designRef: '2. API'
+        })
+      ]
+    },
+    DESIGN,
+    catalog
+  )
+  assert.equal(validation.ok, false)
+  assert.deepEqual(validation.ownershipConflicts, [
+    { steps: ['#2', '#3'], path: 'src/shared/ledger.ts' }
+  ])
+  assert.ok(
+    validation.issues.some((issue) =>
+      /Parallel steps #2 and #3 both own or overlap src\/shared\/ledger\.ts/.test(issue.message)
+    )
+  )
+})
+
+test('validatePlanDraft allows the same fixed file when runners are serialized by dependsOn', () => {
+  const catalog = parseDesignRequirements(DESIGN).map((item) => item.id)
+  const validation = validatePlanDraft(
+    {
+      steps: [
+        step('base', '#1', { owns: ['package.json'], designRef: '1. Overview' }),
+        step('a', '#2', {
+          owns: ['src/shared/ledger.ts'],
+          dependsOn: ['base'],
+          requirements: ['FR-1', 'NFR-1'],
+          designRef: '2. API'
+        }),
+        step('b', '#3', {
+          owns: ['src/shared/ledger.ts'],
+          dependsOn: ['base', 'a'],
+          requirements: ['FR-2'],
+          designRef: '2. API'
+        })
+      ]
+    },
+    DESIGN,
+    catalog
+  )
+  assert.deepEqual(validation.ownershipConflicts, [])
+  assert.equal(validation.ok, true)
+})
+
+test('validatePlanDraft does not flag sibling files that only share a name prefix', () => {
+  const catalog = parseDesignRequirements(DESIGN).map((item) => item.id)
+  const validation = validatePlanDraft(
+    {
+      steps: [
+        step('base', '#1', { owns: ['package.json'], designRef: '1. Overview' }),
+        step('a', '#2', {
+          owns: ['src/ledger.ts'],
+          dependsOn: ['base'],
+          requirements: ['FR-1'],
+          designRef: '2. API'
+        }),
+        step('b', '#3', {
+          owns: ['src/ledger.tsx'],
+          dependsOn: ['base'],
+          requirements: ['FR-2', 'NFR-1'],
+          designRef: '2. API'
+        })
+      ]
+    },
+    DESIGN,
+    catalog
+  )
+  assert.deepEqual(validation.ownershipConflicts, [])
+  assert.equal(validation.ok, true)
+})
+
 test('validatePlanDraft warns when no design document exists', () => {
   const validation = validatePlanDraft(
     { steps: [step('base', '#1'), step('api', '#2', { dependsOn: ['base'], requirements: ['FR-1'] })] },
