@@ -13,6 +13,8 @@ import type { PermissionPreset } from '../shared/sandboxCore'
 import { parsePermissionPreset } from '../shared/sandboxCore'
 
 const DEFAULT_MODEL = 'claude-sonnet-5-5'
+const DEFAULT_LOCAL_BASE_URL = 'http://127.0.0.1:8080/v1'
+const DEFAULT_LOCAL_MODEL = 'local-model'
 const DEFAULT_QODER_MODEL = 'Auto'
 const DEFAULT_CLAUDE_CLI_MODEL = 'sonnet'
 const DEFAULT_OPENROUTER_MODEL = 'openrouter/auto'
@@ -39,6 +41,8 @@ interface StoredSettings {
   mcpServersEnc?: string
   provider?: Provider
   model?: string
+  localBaseUrl?: string
+  localModel?: string
   qoderModel?: string
   claudeModel?: string
   openCodeModel?: string
@@ -81,6 +85,7 @@ function writeSettings(settings: StoredSettings): void {
 
 export function isProvider(value: unknown): value is Provider {
   return (
+    value === 'local' ||
     value === 'anthropic' ||
     value === 'qoder' ||
     value === 'claude-cli' ||
@@ -111,11 +116,44 @@ export function resolveProvider(): Provider {
   const fromEnv = process.env.SMARTIDE_PROVIDER?.trim().toLowerCase()
   if (isProvider(fromEnv)) return fromEnv
   const stored = readSettings().provider
-  return isProvider(stored) ? stored : 'anthropic'
+  return isProvider(stored) ? stored : 'local'
 }
 
 export function resolveModel(): string {
   return process.env.SMARTIDE_MODEL?.trim() || readSettings().model?.trim() || DEFAULT_MODEL
+}
+
+export function resolveLocalBaseUrl(): string {
+  const raw =
+    process.env.SMARTIDE_LOCAL_BASE_URL?.trim() ||
+    readSettings().localBaseUrl?.trim() ||
+    DEFAULT_LOCAL_BASE_URL
+  return raw.replace(/\/+$/, '')
+}
+
+export function resolveLocalModel(): string {
+  return (
+    process.env.SMARTIDE_LOCAL_MODEL?.trim() ||
+    readSettings().localModel?.trim() ||
+    DEFAULT_LOCAL_MODEL
+  )
+}
+
+export function resolveLocalThinkingEnabled(): boolean {
+  const raw = process.env.SMARTIDE_LOCAL_THINKING?.trim().toLowerCase()
+  return ['on', 'true', '1', 'yes'].includes(raw ?? '')
+}
+
+export function saveLocalBaseUrl(url: string): SettingsStatus {
+  const settings = readSettings()
+  const trimmed = String(url ?? '').trim().replace(/\/+$/, '')
+  if (trimmed && !/^https?:\/\/[^\s/]+/i.test(trimmed)) {
+    throw new Error('Use an http:// or https:// URL for the local model server, for example http://127.0.0.1:8080/v1.')
+  }
+  if (trimmed) settings.localBaseUrl = trimmed.slice(0, 500)
+  else delete settings.localBaseUrl
+  writeSettings(settings)
+  return getSettingsStatus()
 }
 
 export function resolveQoderModel(): string {
@@ -507,6 +545,8 @@ export function getSettingsStatus(): SettingsStatus {
     keySource: hasEnv ? 'env' : hasStored ? 'stored' : 'none',
     provider: resolveProvider(),
     model: resolveModel(),
+    localModel: resolveLocalModel(),
+    localBaseUrl: resolveLocalBaseUrl(),
     qoderModel: resolveQoderModel(),
     claudeModel: resolveClaudeCliModel(),
     claudeCliAvailable: claudeCliAvailable(),
@@ -860,7 +900,10 @@ export function saveProvider(provider: Provider): SettingsStatus {
 export function saveModel(model: string, provider: Provider = resolveProvider()): SettingsStatus {
   const settings = readSettings()
   const trimmed = model.trim()
-  if (provider === 'qoder') {
+  if (provider === 'local') {
+    if (trimmed) settings.localModel = trimmed
+    else delete settings.localModel
+  } else if (provider === 'qoder') {
     if (trimmed) settings.qoderModel = trimmed
     else delete settings.qoderModel
   } else if (provider === 'claude-cli') {

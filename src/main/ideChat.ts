@@ -1167,13 +1167,15 @@ export class IdeChatAgent {
       !btwMode && !grillMode && this.sessionMemory
         ? await this.sessionMemory().catch(() => null)
         : null
-    const memoryFrames = sessionSnapshot
+    const textOnly = provider === 'local'
+    const selectedFrames = sessionSnapshot
       ? selectSessionFrames(sessionSnapshot.frames, SESSION_MEMORY_FRAMES)
       : []
+    const memoryFrames = textOnly ? [] : selectedFrames
     const memoryNote = sessionSnapshot
       ? formatSessionMemoryPrompt({
           transcript: sessionSnapshot.transcript,
-          frames: sessionSnapshot.frames,
+          frames: textOnly ? [] : sessionSnapshot.frames,
           attachedCount: memoryFrames.length
         })
       : ''
@@ -1182,7 +1184,8 @@ export class IdeChatAgent {
       role: 'user',
       content: buildUserMessage(prompt, context, roots, attachments, protocolActive, {
         note: memoryNote,
-        images: memoryFrames
+        images: memoryFrames,
+        textOnly
       })
     })
 
@@ -1753,6 +1756,7 @@ export class IdeChatAgent {
       host: string
       includeUsage?: boolean
       maxTokensField?: 'max_tokens' | 'max_completion_tokens'
+      chatTemplateKwargs?: Record<string, unknown>
     },
     systemPrompt: string,
     tools: Anthropic.Tool[],
@@ -1772,6 +1776,7 @@ export class IdeChatAgent {
             [tokenField]: 4096,
             stream: true,
             ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
+            ...(target.chatTemplateKwargs ? { chat_template_kwargs: target.chatTemplateKwargs } : {}),
             messages: toOpenRouterMessages(systemPrompt, this.history),
             ...(tools.length ? { tools: toOpenRouterTools(tools) } : {})
           }),
@@ -3151,7 +3156,7 @@ function buildUserMessage(
   roots: string[],
   attachments: ChatAttachment[] = [],
   protocolActive = false,
-  sessionMemory?: { note: string; images: ReadonlyArray<{ data: string }> }
+  sessionMemory?: { note: string; images: ReadonlyArray<{ data: string }>; textOnly?: boolean }
 ): string | Anthropic.ContentBlockParam[] {
   const parts: string[] = [
     `Open project folders:\n${roots.map((root) => `- ${root}`).join('\n')}`
@@ -3195,9 +3200,14 @@ function buildUserMessage(
     protocolActive ? PROTOCOL_DIRECTIVE : (context.directive ?? MODE_RULES[context.mode ?? 'explain'])
   )
   parts.push(`User request:\n${prompt}`)
-  const text = parts.join('\n\n')
+  const textOnly = sessionMemory?.textOnly === true
   const memoryImages = sessionMemory?.images ?? []
-  if (!attachmentParts.images.length && !memoryImages.length) return text
+  const omittedImages = textOnly ? attachmentParts.images.length + memoryImages.length : 0
+  if (omittedImages) {
+    parts.push(`(${omittedImages} attached image(s) omitted: the local model is text-only.)`)
+  }
+  const text = parts.join('\n\n')
+  if (textOnly || (!attachmentParts.images.length && !memoryImages.length)) return text
   const blocks: Anthropic.ContentBlockParam[] = [{ type: 'text', text }]
   for (const image of attachmentParts.images) {
     blocks.push({
@@ -3324,6 +3334,9 @@ function friendlyChatError(error: unknown): string {
   }
   if (/FreeUsageLimit|Free usage limit/i.test(message)) {
     return 'OpenCode free models only run inside OpenCode. Save an OpenCode Console key in Settings or pick another model.'
+  }
+  if (/Could not reach (127\.0\.0\.1|localhost|\[::1\])/i.test(message)) {
+    return 'Could not reach the local Qwen server. Start llama-server on http://127.0.0.1:8080 (or set the local server URL in Settings), then try again.'
   }
   if (status === 401) return 'The API key was rejected (401). Update it in Settings.'
   if (status === 403) return 'This key is not allowed to use the selected model (403).'

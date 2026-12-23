@@ -88,6 +88,7 @@ export const IPC = {
   settingsSavePrivacyShield: 'settings:save-privacy-shield',
   settingsSaveUrlAllowlist: 'settings:save-url-allowlist',
   settingsSaveOtelEndpoint: 'settings:save-otel-endpoint',
+  settingsSaveLocalBaseUrl: 'settings:save-local-base-url',
   diagnosticsExport: 'diagnostics:export',
   artifactsList: 'artifacts:list',
   artifactsImage: 'artifacts:image',

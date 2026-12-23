@@ -191,6 +191,7 @@ async function requestCompatPlan(
         model: target.model,
         [target.maxTokensField ?? 'max_tokens']: PLANNER_MAX_TOKENS,
         stream: false,
+        ...(target.chatTemplateKwargs ? { chat_template_kwargs: target.chatTemplateKwargs } : {}),
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: userPrompt }

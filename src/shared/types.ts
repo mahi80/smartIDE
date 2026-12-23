@@ -35,6 +35,7 @@ export type {
 export type Mode = 'plan' | 'solve' | 'explain'
 
 export type Provider =
+  | 'local'
   | 'anthropic'
   | 'qoder'
   | 'claude-cli'
@@ -98,6 +99,8 @@ export interface SettingsStatus {
   keySource: 'env' | 'stored' | 'none'
   provider: Provider
   model: string
+  localModel: string
+  localBaseUrl: string
   qoderModel: string
   claudeModel: string
   claudeCliAvailable: boolean
@@ -1679,6 +1682,7 @@ export interface SmartIdeApi {
     saveKey(key: string): Promise<SaveResult>
     saveProvider(provider: Provider): Promise<SaveResult>
     saveModel(model: string, provider: Provider): Promise<SaveResult>
+    saveLocalBaseUrl(url: string): Promise<SaveResult>
     saveGroqKey(key: string): Promise<SaveResult>
     saveOpenRouterKey(key: string): Promise<SaveResult>
     saveOpenCodeKey(key: string): Promise<SaveResult>

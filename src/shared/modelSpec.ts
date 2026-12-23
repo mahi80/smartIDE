@@ -1,6 +1,7 @@
 import type { Provider } from './types.ts'
 
 export const OVERRIDE_PROVIDERS: Provider[] = [
+  'local',
   'anthropic',
   'opencode',
   'gemini',

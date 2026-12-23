@@ -63,6 +63,7 @@ const MAX_TOKENS = 24000
 const COVERAGE_JUDGE_MAX_TOKENS = 3000
 const CLI_TIMEOUT_MS = 600_000
 const NON_STREAM_TIMEOUT_MS = 45_000
+const LOCAL_FIRST_RESPONSE_TIMEOUT_MS = 300_000
 const DEFAULT_LIMIT_MESSAGE =
   'The design document hit the model output limit. Ask for a smaller change or shorten the document.'
 const NO_KEY =
@@ -458,6 +459,7 @@ function streamAttempts(
       if (isCompatProvider(provider)) {
         add('compat', {
           label: compatProviderLabel(provider),
+          ...(provider === 'local' ? { timeoutMs: LOCAL_FIRST_RESPONSE_TIMEOUT_MS } : {}),
           run: async (guard) => {
             const target = await resolveCompatTarget(provider)
             return compatRevise(
@@ -468,7 +470,9 @@ function streamAttempts(
                 label: target.label,
                 host: target.host,
                 maxTokensField: target.maxTokensField,
-                includeUsage: target.includeUsage
+                includeUsage: target.includeUsage,
+                chatTemplateKwargs: target.chatTemplateKwargs,
+                textOnly: provider === 'local'
               },
               system,
               prompt,
@@ -608,6 +612,8 @@ async function compatRevise(
     host: string
     maxTokensField?: 'max_tokens' | 'max_completion_tokens'
     includeUsage?: boolean
+    chatTemplateKwargs?: Record<string, unknown>
+    textOnly?: boolean
   },
   system: string,
   prompt: string,
@@ -616,17 +622,23 @@ async function compatRevise(
   options: StreamOptions
 ): Promise<string> {
   const signal = guard.signal
-  const screens = options.screens ?? []
+  const screens = target.textOnly ? [] : (options.screens ?? [])
+  const omittedScreens = target.textOnly ? (options.screens?.length ?? 0) : 0
+  const promptText = omittedScreens
+    ? `${prompt}
+
+(${omittedScreens} screenshot(s) omitted: the local model is text-only.)`
+    : prompt
   const userContent =
     screens.length > 0
       ? [
-          { type: 'text', text: prompt },
+          { type: 'text', text: promptText },
           ...screens.map((screen) => ({
             type: 'image_url',
             image_url: { url: `data:image/jpeg;base64,${screen.data}` }
           }))
         ]
-      : prompt
+      : promptText
 
   let response: Awaited<ReturnType<typeof net.fetch>>
   try {
@@ -638,6 +650,7 @@ async function compatRevise(
         [target.maxTokensField ?? 'max_tokens']: options.maxTokens ?? MAX_TOKENS,
         stream: true,
         ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
+        ...(target.chatTemplateKwargs ? { chat_template_kwargs: target.chatTemplateKwargs } : {}),
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: userContent }
@@ -709,6 +722,9 @@ export function friendlyError(error: unknown): string {
   }
   if (/Qoder CLI not found|Claude Code CLI not found|not signed in/i.test(error.message)) {
     return error.message
+  }
+  if (/Could not reach (127\.0\.0\.1|localhost|\[::1\])/i.test(error.message)) {
+    return 'Could not reach the local Qwen server. Start llama-server on http://127.0.0.1:8080 (or set the local server URL in Settings), then try again.'
   }
   const status = (error as { status?: number }).status
   if (/API key not valid|API_KEY_INVALID/i.test(error.message)) {

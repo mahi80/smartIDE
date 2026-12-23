@@ -17,6 +17,9 @@ import {
   resolveGithubToken,
   resolveOpenAiBaseUrl,
   resolveOpenAiKey,
+  resolveLocalBaseUrl,
+  resolveLocalModel,
+  resolveLocalThinkingEnabled,
   resolveOpenAiModel,
   resolveOpenCodeKey,
   resolveOpenCodeModel,
@@ -27,9 +30,10 @@ import {
   resolveVertexServiceAccountJson
 } from './settings'
 
-export type CompatProvider = 'opencode' | 'gemini' | 'openai' | 'copilot' | 'vertex'
+export type CompatProvider = 'local' | 'opencode' | 'gemini' | 'openai' | 'copilot' | 'vertex'
 
 export const COMPAT_PROVIDERS: CompatProvider[] = [
+  'local',
   'opencode',
   'gemini',
   'openai',
@@ -42,6 +46,7 @@ export function isCompatProvider(provider: Provider): provider is CompatProvider
 }
 
 export function compatProviderLabel(provider: CompatProvider): string {
+  if (provider === 'local') return 'Local Qwen'
   if (provider === 'opencode') return 'OpenCode'
   if (provider === 'gemini') return 'Gemini'
   if (provider === 'openai') return 'OpenAI'
@@ -58,6 +63,7 @@ export interface CompatTarget {
   host: string
   includeUsage?: boolean
   maxTokensField?: 'max_tokens' | 'max_completion_tokens'
+  chatTemplateKwargs?: Record<string, unknown>
 }
 
 export const COPILOT_DEFAULT_API_BASE = 'https://api.githubcopilot.com'
@@ -271,6 +277,27 @@ export async function resolveCompatTarget(
   modelOverride?: string | null
 ): Promise<CompatTarget> {
   const model = modelOverride?.trim() || null
+  if (provider === 'local') {
+    const base = resolveLocalBaseUrl()
+    let host = '127.0.0.1:8080'
+    try {
+      host = new URL(base).host
+    } catch {
+      // keep default host for error messages
+    }
+    return {
+      provider,
+      endpoint: `${base}/chat/completions`,
+      headers: { 'Content-Type': 'application/json', 'X-Title': 'SmartIDE' },
+      model: model ?? resolveLocalModel(),
+      label: 'Local Qwen',
+      host,
+      includeUsage: true,
+      maxTokensField: 'max_completion_tokens',
+      // Local models run a few tokens per second; thinking off keeps replies quick.
+      ...(resolveLocalThinkingEnabled() ? {} : { chatTemplateKwargs: { enable_thinking: false } })
+    }
+  }
   if (provider === 'opencode') {
     const key = resolveOpenCodeKey()
     if (!key) {
@@ -392,6 +419,7 @@ export async function compatComplete(
         [tokenField]: options.maxTokens ?? 4096,
         stream: true,
         ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
+        ...(target.chatTemplateKwargs ? { chat_template_kwargs: target.chatTemplateKwargs } : {}),
         messages
       }),
       signal: options.signal

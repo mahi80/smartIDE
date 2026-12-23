@@ -68,6 +68,7 @@ const GEMINI_NO_KEY =
 const BEDROCK_NO_KEY =
   'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
 const NON_STREAM_TIMEOUT_MS = 45_000
+const LOCAL_FIRST_RESPONSE_TIMEOUT_MS = 300_000
 
 interface OpenRouterChunk {
   error?: { message?: string }
@@ -143,6 +144,11 @@ export class AgentRunner {
     this.requestMode = mode
     try {
       const provider = resolveProvider()
+      if (provider === 'local') {
+        throw new Error(
+          'Local Qwen is text-only and cannot read screenshots. Use the text/overlay answer or switch the backend in Settings for capture.'
+        )
+      }
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
 
@@ -221,8 +227,9 @@ export class AgentRunner {
       if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
 
       const memoryEnabled = resolveSessionMemoryEnabled()
+      const textOnly = provider === 'local'
       let current: ScreenFrame | null = null
-      if (memoryEnabled) {
+      if (memoryEnabled && !textOnly) {
         this.send(IPC.captureState, 'capturing')
         try {
           const shot = await captureActiveDisplay()
@@ -602,6 +609,7 @@ export class AgentRunner {
 
     const compatAttempt = (targetProvider: CompatProvider): FallbackAttempt<string> => ({
       label: compatProviderLabel(targetProvider),
+      ...(targetProvider === 'local' ? { timeoutMs: LOCAL_FIRST_RESPONSE_TIMEOUT_MS } : {}),
       run: async (guard) => {
         const target = await resolveCompatTarget(targetProvider)
         const messages: OpenRouterMessage[] = [
@@ -814,7 +822,8 @@ async function readTargetStream(
       label: target.label,
       host: target.host,
       maxTokensField: target.maxTokensField,
-      includeUsage: target.includeUsage
+      includeUsage: target.includeUsage,
+      chatTemplateKwargs: target.chatTemplateKwargs
     },
     messages,
     signal,
@@ -843,6 +852,7 @@ async function readCompatStream(
     host: string
     maxTokensField?: 'max_tokens' | 'max_completion_tokens'
     includeUsage?: boolean
+    chatTemplateKwargs?: Record<string, unknown>
   },
   messages: OpenRouterMessage[],
   signal: AbortSignal,
@@ -858,6 +868,7 @@ async function readCompatStream(
         [target.maxTokensField ?? 'max_tokens']: 4096,
         stream: true,
         ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
+        ...(target.chatTemplateKwargs ? { chat_template_kwargs: target.chatTemplateKwargs } : {}),
         messages
       }),
       signal
@@ -945,6 +956,9 @@ function friendlyError(error: unknown): string {
   if (error instanceof FallbackError) {
     const direct = error.direct ? friendlyError(error.direct) : NO_KEY
     return `Claude failed: ${direct} OpenRouter fallback also failed: ${friendlyError(error.fallback)}`
+  }
+  if (/Could not reach (127\.0\.0\.1|localhost|\[::1\])/i.test(error.message)) {
+    return 'Could not reach the local Qwen server. Start llama-server on http://127.0.0.1:8080 (or set the local server URL in Settings), then try again.'
   }
   if (error.message.includes('Qoder CLI not found')) return error.message
   if (error.message.includes('Claude Code CLI not found')) return error.message

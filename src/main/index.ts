@@ -145,6 +145,7 @@ import {
   listBedrockModelOptions,
   listCopilotModels,
   listGeminiModels,
+  listLocalModels,
   listOpenAiModels,
   listOpenCodeModels,
   listVertexModels
@@ -165,6 +166,7 @@ import {
   resolveClaudeCliModel,
   resolveCopilotModel,
   resolveGeminiModel,
+  resolveLocalModel,
   resolveModel,
   resolveOpenAiModel,
   resolveOpenCodeModel,
@@ -193,6 +195,7 @@ import {
   saveOpenCodeKey,
   saveOpenRouterKey,
   saveOtelEndpoint,
+  saveLocalBaseUrl,
   saveOverlayClickThrough,
   savePgUrl,
   savePermissionPreset,
@@ -2613,6 +2616,17 @@ function registerIpc(): void {
     }
   })
 
+  ipcMain.handle(IPC.settingsSaveLocalBaseUrl, (_event, url: unknown): SaveResult => {
+    if (collabGuest?.isActive) {
+      return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+    }
+    try {
+      return { ok: true, status: saveLocalBaseUrl(String(url ?? '')) }
+    } catch (error) {
+      return { ok: false, status: getSettingsStatus(), error: errorText(error) }
+    }
+  })
+
   ipcMain.handle(IPC.settingsSavePermissionPreset, (_event, preset: unknown): SaveResult => {
     if (collabGuest?.isActive) {
       return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
@@ -2709,7 +2723,7 @@ function registerIpc(): void {
           system: AI_COMPLETE_PROMPT,
           prompt: `Code before the cursor:\n\n${code}`,
           maxTokens: 90,
-          signal: AbortSignal.timeout(20_000)
+          signal: AbortSignal.timeout(provider === 'local' ? 90_000 : 20_000)
         })
         return cleanCompletion(result.text)
       }
@@ -2837,6 +2851,7 @@ function registerIpc(): void {
 
   const captureMayaScreens = async (): Promise<ScreenFrame[]> => {
     if (!sessionMemoryEnabled) return []
+    if (resolveProvider() === 'local') return []
     try {
       const shot = await captureActiveDisplay()
       const current: ScreenFrame = screenRecorder
@@ -2989,7 +3004,9 @@ function registerIpc(): void {
       Number.isFinite(requested) && requested > 0 ? Math.min(30, Math.floor(requested)) : undefined
     const provider = resolveProvider()
     const model =
-      provider === 'anthropic'
+      provider === 'local'
+        ? resolveLocalModel()
+        : provider === 'anthropic'
         ? !resolveApiKey() && resolveOpenRouterKey()
           ? resolveOpenRouterModel()
           : resolveModel()
@@ -3504,7 +3521,9 @@ function registerIpc(): void {
       }
       const status = getSettingsStatus()
       const current =
-        provider === 'qoder'
+        provider === 'local'
+          ? status.localModel
+          : provider === 'qoder'
           ? status.qoderModel
           : provider === 'claude-cli'
             ? status.claudeModel
@@ -3523,7 +3542,9 @@ function registerIpc(): void {
                         : status.model
       try {
         const models =
-          provider === 'qoder'
+          provider === 'local'
+            ? await listLocalModels()
+            : provider === 'qoder'
             ? await listQoderModels(Boolean(refresh))
             : provider === 'claude-cli'
               ? listClaudeCliModels()

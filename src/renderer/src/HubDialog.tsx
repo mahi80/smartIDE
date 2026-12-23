@@ -44,6 +44,7 @@ const TABS: Array<{ id: HubTab; label: string; title: string }> = [
 ]
 
 const PROVIDER_LABEL: Record<Provider, string> = {
+  local: 'Local Qwen',
   anthropic: 'Anthropic',
   opencode: 'OpenCode',
   gemini: 'Gemini',

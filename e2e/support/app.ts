@@ -58,7 +58,7 @@ function makeHome(): string {
     ['[user]', '\tname = E2E Tester', '\temail = e2e@example.invalid', '[init]', '\tdefaultBranch = main', ''].join('\n')
   )
   mkdirSync(userDataDir(home), { recursive: true })
-  writeFileSync(join(userDataDir(home), 'settings.json'), JSON.stringify({ model: 'claude-test-large' }))
+  writeFileSync(join(userDataDir(home), 'settings.json'), JSON.stringify({ provider: 'anthropic', model: 'claude-test-large' }))
   return home
 }
 

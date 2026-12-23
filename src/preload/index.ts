@@ -374,6 +374,8 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveUrlAllowlist, entries) as Promise<SaveResult>,
     saveOtelEndpoint: (endpoint: string) =>
       ipcRenderer.invoke(IPC.settingsSaveOtelEndpoint, endpoint) as Promise<SaveResult>,
+    saveLocalBaseUrl: (url: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveLocalBaseUrl, url) as Promise<SaveResult>,
     savePermissionPreset: (preset: PermissionPreset) =>
       ipcRenderer.invoke(IPC.settingsSavePermissionPreset, preset) as Promise<SaveResult>,
     exportDiagnostics: (includeLogs = true) =>

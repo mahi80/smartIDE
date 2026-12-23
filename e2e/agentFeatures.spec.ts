@@ -528,7 +528,7 @@ test.describe('browser tools', () => {
       for (const dir of ['.config', 'AppData/Roaming', 'AppData/Local', 'userData/browser']) {
         mkdirSync(join(home, dir), { recursive: true })
       }
-      writeFileSync(join(home, 'userData', 'settings.json'), JSON.stringify({ model: 'claude-test-large' }))
+      writeFileSync(join(home, 'userData', 'settings.json'), JSON.stringify({ provider: 'anthropic', model: 'claude-test-large' }))
       writeFileSync(
         join(home, 'userData', 'browser', 'rules.json'),
         JSON.stringify({ allow: [], deny: ['blocked.example.com'] })

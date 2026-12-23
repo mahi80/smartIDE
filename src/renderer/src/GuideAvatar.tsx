@@ -37,6 +37,8 @@ interface GuideAvatarProps {
 
 function providerReady(status: SettingsStatus): boolean {
   switch (status.provider) {
+    case 'local':
+      return true
     case 'anthropic':
       return status.hasKey || status.openRouterKeySource !== 'none'
     case 'qoder':

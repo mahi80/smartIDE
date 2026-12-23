@@ -24,6 +24,8 @@ import {
   resolveBedrockCredentials,
   resolveBedrockRegion,
   resolveGeminiKey,
+  resolveLocalBaseUrl,
+  resolveLocalModel,
   resolveOpenAiBaseUrl,
   resolveOpenAiKey,
   resolveOpenCodeKey
@@ -130,6 +132,34 @@ export async function listOpenAiModels(): Promise<ModelOption[]> {
   const models = parseOpenAiModels(body)
   if (!models.length) throw new Error('OpenAI returned no chat models.')
   return models
+}
+
+export async function listLocalModels(): Promise<ModelOption[]> {
+  const base = resolveLocalBaseUrl()
+  let response: Awaited<ReturnType<typeof net.fetch>>
+  try {
+    response = await net.fetch(`${base}/models`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000)
+    })
+  } catch (error) {
+    throw new Error(
+      `Could not reach the local model server at ${base}: ${error instanceof Error ? error.message : String(error)}. Start llama-server and check the URL.`
+    )
+  }
+  if (!response.ok) {
+    throw new Error(`The local model server returned ${response.status} for its model list.`)
+  }
+  const body = await response.json().catch(() => null)
+  const models = parseOpenAiModels(body)
+  if (models.length) {
+    return models.map((model) => ({
+      ...model,
+      displayName: model.id.split(/[\\/]/).pop()?.replace(/\.gguf$/i, '') || model.displayName
+    }))
+  }
+  const current = resolveLocalModel()
+  return current ? [{ id: current, displayName: current }] : []
 }
 
 export async function listCopilotModels(): Promise<ModelOption[]> {

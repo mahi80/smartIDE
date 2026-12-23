@@ -81,6 +81,8 @@ const GEMINI_HINTS: Record<SettingsStatus['geminiKeySource'], string> = {
 }
 
 const PROVIDER_HINTS: Record<Provider, string> = {
+  local:
+    'Runs a local Qwen model through an OpenAI-compatible llama-server on this machine or a LAN/tunnel URL. Default server: http://127.0.0.1:8080/v1. The model is text-only, so screenshots are skipped; replies use fast mode without thinking unless SMARTIDE_LOCAL_THINKING=on.',
   anthropic:
     'Claude models are read from your Anthropic key. The key stays encrypted on this device.',
   qoder:
@@ -103,6 +105,8 @@ const PROVIDER_HINTS: Record<Provider, string> = {
 
 function providerModel(status: SettingsStatus, target: Provider): string {
   switch (target) {
+    case 'local':
+      return status.localModel
     case 'qoder':
       return status.qoderModel
     case 'claude-cli':
@@ -126,6 +130,8 @@ function providerModel(status: SettingsStatus, target: Provider): string {
 
 function modelLoadingHint(target: Provider): string {
   switch (target) {
+    case 'local':
+      return 'Reading the local llama-server model list…'
     case 'qoder':
       return 'Reading your Qoder account…'
     case 'claude-cli':
@@ -277,6 +283,8 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [allowlistDirty, setAllowlistDirty] = useState(false)
   const [otelDraft, setOtelDraft] = useState('')
   const [otelDirty, setOtelDirty] = useState(false)
+  const [localUrlDraft, setLocalUrlDraft] = useState('')
+  const [localUrlDirty, setLocalUrlDirty] = useState(false)
   const [diagBusy, setDiagBusy] = useState(false)
   const [diagMessage, setDiagMessage] = useState<string | null>(null)
   const [theme, setThemeMode] = useTheme()
@@ -365,7 +373,8 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     setPermissionPreset(status.permissionPreset)
     if (!allowlistDirty) setAllowlistDraft(status.urlAllowlist.join('\n'))
     if (!otelDirty) setOtelDraft(status.otelEndpoint)
-  }, [status, allowlistDirty, otelDirty])
+    if (!localUrlDirty) setLocalUrlDraft(status.localBaseUrl)
+  }, [status, allowlistDirty, otelDirty, localUrlDirty])
 
   useEffect(() => window.smartide.onIgnoreMouse((ignored) => setClickThrough(ignored)), [])
 
@@ -448,6 +457,23 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setAllowlistDraft(result.status.urlAllowlist.join('\n'))
       onStatus(result.status)
       setMessage(entries.length ? 'Enterprise URL allowlist saved.' : 'Enterprise URL allowlist cleared.')
+    } catch (error) {
+      setMessage(cleanError(error))
+    }
+  }
+
+  const saveLocalUrl = async (): Promise<void> => {
+    try {
+      const result = await window.smartide.settings.saveLocalBaseUrl(localUrlDraft.trim())
+      if (!result.ok) {
+        setMessage(result.error ?? 'Could not save the local model server URL.')
+        return
+      }
+      setLocalUrlDirty(false)
+      setLocalUrlDraft(result.status.localBaseUrl)
+      onStatus(result.status)
+      setMessage('Local model server URL saved. Refreshing the model list.')
+      void loadModels(provider, true)
     } catch (error) {
       setMessage(cleanError(error))
     }
@@ -928,7 +954,9 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     if (result.ok) {
       onStatus(result.status)
       setMessage(
-        next === 'qoder'
+        next === 'local'
+          ? 'Using the local Qwen server.'
+          : next === 'qoder'
           ? 'Using the Qoder CLI.'
           : next === 'claude-cli'
             ? 'Using the Claude Code CLI.'
@@ -1435,6 +1463,15 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         <div className="segmented" role="group" aria-label="Backend">
           <button
             type="button"
+            className={provider === 'local' ? 'seg on' : 'seg'}
+            aria-pressed={provider === 'local'}
+            onClick={() => void chooseProvider('local')}
+            disabled={saving}
+          >
+            Local Qwen
+          </button>
+          <button
+            type="button"
             className={provider === 'anthropic' ? 'seg on' : 'seg'}
             aria-pressed={provider === 'anthropic'}
             onClick={() => void chooseProvider('anthropic')}
@@ -1516,6 +1553,30 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           </button>
         </div>
         <p className="hint">{PROVIDER_HINTS[provider]}</p>
+        {provider === 'local' && (
+          <>
+            <label className="field">
+              <span>Local model server URL</span>
+              <input
+                value={localUrlDraft}
+                onChange={(event) => {
+                  setLocalUrlDraft(event.target.value)
+                  setLocalUrlDirty(true)
+                }}
+                placeholder="http://127.0.0.1:8080/v1"
+                spellCheck={false}
+              />
+            </label>
+            <button className="ghost wide" onClick={() => void saveLocalUrl()}>
+              Save local server URL
+            </button>
+            <p className="hint">
+              OpenAI-compatible base URL of llama-server (must include /v1). Env override:
+              SMARTIDE_LOCAL_BASE_URL. Start it with -c 24576 --jinja and --host 127.0.0.1; for
+              another machine, forward the port with SSH so it stays on localhost.
+            </p>
+          </>
+        )}
         {provider === 'claude-cli' && status && !status.claudeCliAvailable && (
           <p className="hint warn">
             Claude Code CLI not found on this machine. Install it, run "claude" once to sign in
