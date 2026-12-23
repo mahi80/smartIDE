@@ -81,7 +81,8 @@ import {
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolvePermissionPreset,
-  resolveProvider
+  resolveProvider,
+  resolveSecondaryProvider
 } from './settings'
 import type { PermissionPreset } from '../shared/sandboxCore'
 import { decideAgentAccess } from '../shared/sandboxCore'
@@ -887,6 +888,12 @@ export class IdeChatAgent {
   private compatTarget: CompatTarget | null = null
   private bedrockConfig: BedrockConfig | null = null
   private activeProvider: Provider | null = null
+  private secondaryProvider: Provider | null = null
+  private secondaryCompatTarget: CompatTarget | null = null
+  private secondaryBedrockConfig: BedrockConfig | null = null
+  private secondaryPrepared = false
+  private usingSecondaryRound = false
+  private roundOutputChars = 0
   private allowDelegate = true
   private childAgents = new Set<IdeChatAgent>()
   private decisionReuse: DecisionReuseCache | null = null
@@ -1085,9 +1092,23 @@ export class IdeChatAgent {
     const provider = overrideProvider ?? resolveProvider()
     this.activeProvider = provider
     this.roundModel = overrideModel
+    const configuredSecondary = resolveSecondaryProvider()
+    this.secondaryProvider = configuredSecondary === provider ? null : configuredSecondary
+    this.secondaryCompatTarget = null
+    this.secondaryBedrockConfig = null
+    this.secondaryPrepared = false
+    this.usingSecondaryRound = false
+    this.roundOutputChars = 0
     const compatOnly = isCompatProvider(provider) || provider === 'bedrock'
     const apiKey = compatOnly ? null : resolveApiKey()
     const fallbackKey = compatOnly ? null : resolveOpenRouterKey()
+    const failSetup = (message: string): void => {
+      this.busy = false
+      this.gate = null
+      this.roundModel = null
+      this.activeProvider = null
+      emit(IPC.chatError, message)
+    }
     let compatTarget: CompatTarget | null = null
     let bedrockConfig: BedrockConfig | null = null
     if (isCompatProvider(provider)) {
@@ -1096,30 +1117,27 @@ export class IdeChatAgent {
         if (provider === 'gemini' && !resolveGeminiKey()) throw new Error(GEMINI_NO_KEY)
         compatTarget = await resolveCompatTarget(provider, overrideModel)
       } catch (error) {
-        this.busy = false
-        this.gate = null
-        this.roundModel = null
-        this.activeProvider = null
-        emit(IPC.chatError, messageOf(error))
-        return
+        if (!this.secondaryProvider) {
+          failSetup(messageOf(error))
+          return
+        }
+        this.usingSecondaryRound = true
       }
     } else if (provider === 'bedrock') {
       bedrockConfig = resolveBedrockConfig()
       if (!bedrockConfig) {
-        this.busy = false
-        this.gate = null
-        this.roundModel = null
-        this.activeProvider = null
-        emit(IPC.chatError, BEDROCK_NO_KEY)
-        return
+        if (!this.secondaryProvider) {
+          failSetup(BEDROCK_NO_KEY)
+          return
+        }
+        this.usingSecondaryRound = true
       }
     } else if (!apiKey && !fallbackKey) {
-      this.busy = false
-      this.gate = null
-      this.roundModel = null
-      this.activeProvider = null
-      emit(IPC.chatError, NO_KEY)
-      return
+      if (!this.secondaryProvider) {
+        failSetup(NO_KEY)
+        return
+      }
+      this.usingSecondaryRound = true
     }
 
     this.cancelRequested = false
@@ -1412,6 +1430,12 @@ export class IdeChatAgent {
       this.compatTarget = null
       this.bedrockConfig = null
       this.activeProvider = null
+      this.secondaryProvider = null
+      this.secondaryCompatTarget = null
+      this.secondaryBedrockConfig = null
+      this.secondaryPrepared = false
+      this.usingSecondaryRound = false
+      this.roundOutputChars = 0
       this.allowDelegate = true
       this.childAgents.clear()
       this.maxIterations = MAX_ITERATIONS
@@ -1587,6 +1611,80 @@ export class IdeChatAgent {
     fallbackKey: string | null,
     direct: { failed: boolean; error: unknown }
   ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
+    this.roundOutputChars = 0
+    if (this.usingSecondaryRound) {
+      return this.secondaryRound(systemPrompt, tools)
+    }
+    try {
+      return await this.streamRoundPrimary(systemPrompt, tools, apiKey, fallbackKey, direct)
+    } catch (error) {
+      if (
+        !this.secondaryProvider ||
+        this.cancelRequested ||
+        isAbort(error) ||
+        this.roundOutputChars > 0
+      ) {
+        throw error
+      }
+      logLine('chat', `Primary provider failed; trying ${this.secondaryProvider}.`)
+      this.usingSecondaryRound = true
+      try {
+        return await this.secondaryRound(systemPrompt, tools)
+      } catch (secondaryError) {
+        throw new FallbackError(error, secondaryError)
+      }
+    }
+  }
+
+  private async prepareSecondaryProvider(): Promise<void> {
+    if (this.secondaryPrepared) return
+    const target = this.secondaryProvider
+    if (!target) throw new Error('No secondary provider is configured.')
+    if (isCompatProvider(target)) {
+      if (target === 'opencode' && !resolveOpenCodeKey()) throw new Error(OPENCODE_NO_KEY)
+      if (target === 'gemini' && !resolveGeminiKey()) throw new Error(GEMINI_NO_KEY)
+      this.secondaryCompatTarget = await resolveCompatTarget(target)
+    } else if (target === 'bedrock') {
+      const config = resolveBedrockConfig()
+      if (!config) throw new Error(BEDROCK_NO_KEY)
+      this.secondaryBedrockConfig = config
+    }
+    this.secondaryPrepared = true
+  }
+
+  private async secondaryRound(
+    systemPrompt: string,
+    tools: Anthropic.Tool[]
+  ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
+    await this.prepareSecondaryProvider()
+    const startedAt = Date.now()
+    this.roundOutputChars = 0
+    if (this.secondaryCompatTarget) {
+      return this.compatRound(this.secondaryCompatTarget, systemPrompt, tools, startedAt)
+    }
+    if (this.secondaryBedrockConfig) {
+      return this.bedrockRound(systemPrompt, tools, startedAt, this.secondaryBedrockConfig)
+    }
+    const direct: { failed: boolean; error: unknown } = { failed: false, error: null }
+    return this.anthropicOrOpenRouterRound(
+      systemPrompt,
+      tools,
+      resolveApiKey(),
+      resolveOpenRouterKey(),
+      direct,
+      startedAt,
+      resolveModel(),
+      null
+    )
+  }
+
+  private async streamRoundPrimary(
+    systemPrompt: string,
+    tools: Anthropic.Tool[],
+    apiKey: string | null,
+    fallbackKey: string | null,
+    direct: { failed: boolean; error: unknown }
+  ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
     const startedAt = Date.now()
     if (this.compatTarget) {
       return this.compatRound(this.compatTarget, systemPrompt, tools, startedAt)
@@ -1594,6 +1692,28 @@ export class IdeChatAgent {
     if (this.bedrockConfig) {
       return this.bedrockRound(systemPrompt, tools, startedAt)
     }
+    return this.anthropicOrOpenRouterRound(
+      systemPrompt,
+      tools,
+      apiKey,
+      fallbackKey,
+      direct,
+      startedAt,
+      this.roundModel ?? resolveModel(),
+      this.roundModel
+    )
+  }
+
+  private async anthropicOrOpenRouterRound(
+    systemPrompt: string,
+    tools: Anthropic.Tool[],
+    apiKey: string | null,
+    fallbackKey: string | null,
+    direct: { failed: boolean; error: unknown },
+    startedAt: number,
+    anthropicModel: string,
+    openRouterModelOverride: string | null
+  ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
     if (apiKey && !direct.failed) {
       const timeoutMs = firstResponseTimeoutMs()
       let answered = false
@@ -1602,7 +1722,7 @@ export class IdeChatAgent {
       try {
         const client = new Anthropic({ apiKey })
         const stream = client.messages.stream({
-          model: this.roundModel ?? resolveModel(),
+          model: anthropicModel,
           max_tokens: 4096,
           system: systemPrompt,
           messages: this.history,
@@ -1625,6 +1745,7 @@ export class IdeChatAgent {
           if (!delta) return
           markAnswered()
           if (this.cancelRequested) return
+          this.roundOutputChars += delta.length
           this.chatEmit(IPC.chatDelta, delta)
         })
         if (fallbackKey) {
@@ -1643,7 +1764,7 @@ export class IdeChatAgent {
             .join('')
           this.reportUsage(
             'anthropic',
-            this.roundModel ?? resolveModel(),
+            anthropicModel,
             rawIn || estimateTokensFromChars(JSON.stringify(this.history).length + systemPrompt.length),
             rawOut || estimateTokensFromChars(outText.length),
             !rawIn && !rawOut,
@@ -1674,7 +1795,13 @@ export class IdeChatAgent {
     }
     if (!fallbackKey) throw direct.error ?? new Error(NO_KEY)
     try {
-      return await this.openRouterRound(fallbackKey, systemPrompt, tools, startedAt)
+      return await this.openRouterRound(
+        fallbackKey,
+        systemPrompt,
+        tools,
+        startedAt,
+        openRouterModelOverride
+      )
     } catch (error) {
       if (this.cancelRequested || isAbort(error)) throw error
       throw direct.failed ? new FallbackError(direct.error, error) : error
@@ -1685,14 +1812,15 @@ export class IdeChatAgent {
     key: string,
     systemPrompt: string,
     tools: Anthropic.Tool[],
-    startedAt: number
+    startedAt: number,
+    modelOverride?: string | null
   ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
     return this.compatRound(
       {
         provider: 'openrouter',
         endpoint: OPENROUTER_URL,
         headers: openRouterHeaders(key),
-        model: this.roundModel ?? resolveOpenRouterModel(),
+        model: modelOverride ?? resolveOpenRouterModel(),
         label: 'OpenRouter',
         host: 'openrouter.ai',
         includeUsage: true
@@ -1794,6 +1922,7 @@ export class IdeChatAgent {
       const accumulator = await readOpenRouterStream(response.body, (delta) => {
         if (!delta || this.cancelRequested) return
         streamedChars += delta.length
+        this.roundOutputChars += delta.length
         this.chatEmit(IPC.chatDelta, delta)
       })
       if (this.cancelRequested) return { content: [], stopReason: null }
@@ -1822,11 +1951,12 @@ export class IdeChatAgent {
   private async bedrockRound(
     systemPrompt: string,
     tools: Anthropic.Tool[],
-    startedAt: number
+    startedAt: number,
+    configOverride?: BedrockConfig
   ): Promise<{ content: Anthropic.ContentBlockParam[]; stopReason: string | null }> {
-    const config = this.bedrockConfig
+    const config = configOverride ?? this.bedrockConfig
     if (!config) throw new Error(BEDROCK_NO_KEY)
-    const model = this.roundModel ?? resolveBedrockModel()
+    const model = configOverride ? resolveBedrockModel() : (this.roundModel ?? resolveBedrockModel())
     const controller = new AbortController()
     this.activeAbort = controller
     try {

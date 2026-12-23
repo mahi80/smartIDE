@@ -98,6 +98,7 @@ export interface SettingsStatus {
   hasKey: boolean
   keySource: 'env' | 'stored' | 'none'
   provider: Provider
+  secondaryProvider: Provider | null
   model: string
   localModel: string
   localBaseUrl: string
@@ -1681,6 +1682,7 @@ export interface SmartIdeApi {
     status(): Promise<SettingsStatus>
     saveKey(key: string): Promise<SaveResult>
     saveProvider(provider: Provider): Promise<SaveResult>
+    saveSecondaryProvider(provider: Provider | null): Promise<SaveResult>
     saveModel(model: string, provider: Provider): Promise<SaveResult>
     saveLocalBaseUrl(url: string): Promise<SaveResult>
     saveGroqKey(key: string): Promise<SaveResult>

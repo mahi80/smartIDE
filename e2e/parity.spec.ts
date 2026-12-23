@@ -183,7 +183,7 @@ test.describe('provider parity — OpenAI', () => {
     try {
       // 1. Settings: switch backend to OpenAI and choose a model from the fetched list.
       const panel = await openSettings(smart)
-      await panel.getByRole('group', { name: 'Backend' }).getByRole('button', { name: 'OpenAI', exact: true }).click()
+      await panel.getByLabel('Primary LLM').selectOption('openai')
       await expect(panel.getByText('Using the OpenAI API.')).toBeVisible()
       await expect(panel.getByText('2 available')).toBeVisible({ timeout: 20_000 })
       const modelSelect = panel.getByRole('combobox', { name: 'Model' })
@@ -348,10 +348,7 @@ test.describe('provider parity — Amazon Bedrock', () => {
 
       // 2. Settings: Bedrock model list comes from foundation-models with SigV4.
       const panel = await openSettings(smart)
-      await expect(panel.getByRole('group', { name: 'Backend' }).getByRole('button', { name: 'Bedrock', exact: true })).toHaveAttribute(
-        'aria-pressed',
-        'true'
-      )
+      await expect(panel.getByLabel('Primary LLM')).toHaveValue('bedrock')
       await expect(panel.getByText('Using AWS credentials from the environment (us-west-2).')).toBeVisible()
       await expect(panel.getByText('2 available')).toBeVisible({ timeout: 20_000 })
       const modelSelect = panel.getByRole('combobox', { name: 'Model' })
@@ -438,9 +435,7 @@ test.describe('provider parity — GitHub Copilot', () => {
 
       // 1. Settings: the Copilot model list is fetched with the exchanged Copilot token.
       const panel = await openSettings(smart)
-      await expect(
-        panel.getByRole('group', { name: 'Backend' }).getByRole('button', { name: 'Copilot', exact: true })
-      ).toHaveAttribute('aria-pressed', 'true')
+      await expect(panel.getByLabel('Primary LLM')).toHaveValue('copilot')
       // The IPC layer prepends the stored default (gpt-4o) as "(current)" when it is not in the fetched list.
       await expect(panel.getByText('3 available')).toBeVisible({ timeout: 20_000 })
       const modelSelect = panel.getByRole('combobox', { name: 'Model' })
@@ -616,9 +611,7 @@ test.describe('provider parity — Google Vertex AI', () => {
 
       // 1. Settings: validation, encrypted save of the service-account key, model list refresh.
       const panel = await openSettings(smart)
-      await expect(
-        panel.getByRole('group', { name: 'Backend' }).getByRole('button', { name: 'Vertex AI', exact: true })
-      ).toHaveAttribute('aria-pressed', 'true')
+      await expect(panel.getByLabel('Primary LLM')).toHaveValue('vertex')
       await expect(panel.getByText('No Vertex AI credentials yet.', { exact: false })).toBeVisible()
       await panel.getByRole('button', { name: 'Save Vertex AI credentials' }).click()
       await expect(panel.getByText('Paste a service-account JSON key first.')).toBeVisible()

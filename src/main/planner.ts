@@ -18,7 +18,8 @@ import {
   resolveModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
-  resolveProvider
+  resolveProvider,
+  resolveSecondaryProvider
 } from './settings'
 import {
   OPENROUTER_URL,
@@ -33,6 +34,7 @@ import {
   resolveCompatTarget,
   type CompatTarget
 } from './providerCompat'
+import type { Provider } from '../shared/types'
 
 const PLANNER_MAX_TOKENS = 16000
 
@@ -234,6 +236,30 @@ async function requestBedrockPlan(
   return { text: result.text, truncated: result.truncated }
 }
 
+async function requestPlanForProvider(
+  targetProvider: Provider,
+  system: string,
+  userPrompt: string
+): Promise<PlannerResponse> {
+  if (isCompatProvider(targetProvider)) {
+    return requestCompatPlan(await resolveCompatTarget(targetProvider), system, userPrompt)
+  }
+  if (targetProvider === 'bedrock') {
+    const config = resolveBedrockConfig()
+    if (!config) {
+      throw new Error(
+        'The planner is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in the assistant Settings.'
+      )
+    }
+    return requestBedrockPlan(config, system, userPrompt)
+  }
+  const apiKey = resolveApiKey()
+  if (!apiKey) {
+    throw new Error('No Anthropic API key is saved for this planner provider.')
+  }
+  return requestAnthropicPlan(apiKey, system, userPrompt)
+}
+
 function requirementCatalog(fullDesignDoc: string): string {
   const requirements = parseDesignRequirements(fullDesignDoc)
   if (!requirements.length) return ''
@@ -252,22 +278,11 @@ export async function requestPlan(
   fullDesignDoc = savedDesignDoc
 ): Promise<PlanDraft> {
   const provider = resolveProvider()
+  const secondaryProvider = resolveSecondaryProvider()
   const compatOnly = isCompatProvider(provider) || provider === 'bedrock'
   const apiKey = compatOnly ? null : resolveApiKey()
   const fallbackKey = compatOnly ? null : resolveOpenRouterKey()
-  let compatTarget: CompatTarget | null = null
-  let bedrockConfig: BedrockConfig | null = null
-  if (isCompatProvider(provider)) {
-    compatTarget = await resolveCompatTarget(provider)
-  } else if (provider === 'bedrock') {
-    bedrockConfig = resolveBedrockConfig()
-    if (!bedrockConfig) {
-      throw new Error(
-        'The planner is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in the assistant Settings.'
-      )
-    }
-  }
-  if (!compatOnly && !apiKey && !fallbackKey) {
+  if (!compatOnly && !apiKey && !fallbackKey && !secondaryProvider) {
     throw new Error(
       'No Anthropic or OpenRouter API key. Add one in the assistant Settings to use the planner.'
     )
@@ -284,36 +299,37 @@ export async function requestPlan(
   const catalogBlock = requirementCatalog(fullDesignDoc)
   const system = `${PLANNER_PROMPT}\n\n${QUALITY_RULES}`
   const context = `Goal:\n${goal}\n\nProject root: ${root}\nTop-level entries: ${await projectSnapshot(root)}${designBlock}${catalogBlock}`
-  let directError: unknown = null
+  const providerChain: Provider[] = secondaryProvider ? [provider, secondaryProvider] : [provider]
   let previousError = ''
   let repairedFallback: PlanDraft | null = null
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const userPrompt = attempt
       ? `${context}\n\nYour previous answer was rejected: ${previousError}\nReturn corrected JSON only. Keep it compact so it fits in one response: at most 8 steps, each task under 600 characters, and at most 3 contracts with content under 1,200 characters each. No prose or markdown fences.`
       : context
-    let result: PlannerResponse
-    if (compatTarget) {
-      result = await requestCompatPlan(compatTarget, system, userPrompt)
-    } else if (bedrockConfig) {
-      result = await requestBedrockPlan(bedrockConfig, system, userPrompt)
-    } else if (apiKey && !directError) {
+    let result: PlannerResponse | null = null
+    const failures: unknown[] = []
+    for (const targetProvider of providerChain) {
       try {
-        result = await requestAnthropicPlan(apiKey, system, userPrompt)
+        result = await requestPlanForProvider(targetProvider, system, userPrompt)
+        break
       } catch (error) {
-        if (!fallbackKey) throw error
-        directError = error
+        failures.push(error)
+      }
+    }
+    if (!result) {
+      if (fallbackKey) {
         try {
           result = await requestOpenRouterPlan(fallbackKey, system, userPrompt)
         } catch (fallbackError) {
-          throw combinedFailure(directError, fallbackError)
+          if (!failures.length) throw fallbackError
+          throw combinedFailure(failures[0], fallbackError)
         }
-      }
-    } else {
-      if (!fallbackKey) throw directError ?? new Error('No planner provider is available.')
-      try {
-        result = await requestOpenRouterPlan(fallbackKey, system, userPrompt)
-      } catch (fallbackError) {
-        throw directError ? combinedFailure(directError, fallbackError) : fallbackError
+      } else if (failures.length === 1) {
+        throw failures[0]
+      } else if (failures.length > 1) {
+        throw new Error(failures.map(errorText).join(' | '))
+      } else {
+        throw new Error('No planner provider is available.')
       }
     }
     try {

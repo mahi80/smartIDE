@@ -343,6 +343,8 @@ contextBridge.exposeInMainWorld('smartide', {
     saveKey: (key: string) => ipcRenderer.invoke(IPC.settingsSaveKey, key) as Promise<SaveResult>,
     saveProvider: (provider: Provider) =>
       ipcRenderer.invoke(IPC.settingsSaveProvider, provider) as Promise<SaveResult>,
+    saveSecondaryProvider: (provider: Provider | null) =>
+      ipcRenderer.invoke(IPC.settingsSaveSecondaryProvider, provider) as Promise<SaveResult>,
     saveModel: (model: string, provider: Provider) =>
       ipcRenderer.invoke(IPC.settingsSaveModel, model, provider) as Promise<SaveResult>,
     saveGroqKey: (key: string) =>

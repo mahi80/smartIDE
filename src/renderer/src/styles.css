@@ -2274,6 +2274,51 @@ body.resizing-y {
   color: var(--muted);
 }
 
+.provider-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.provider-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.provider-setup-title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.settings-advanced {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-advanced > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 4px 0;
+  user-select: none;
+}
+
+.settings-advanced[open] > summary {
+  margin-bottom: 8px;
+}
+
+.settings-advanced > .field,
+.settings-advanced > .hint,
+.settings-advanced > button {
+  margin-top: 8px;
+}
+
 .segmented {
   display: flex;
   gap: 6px;

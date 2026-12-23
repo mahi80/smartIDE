@@ -24,8 +24,11 @@ test.describe('Settings — new provider credentials', () => {
     await ensureSafeStorage(smart)
     const panel = await openSettings(smart)
     const settingsFile = userDataFile(smart, 'settings.json')
+    const providerSelect = panel.getByLabel('Primary LLM')
 
     // OpenAI key: empty draft is rejected, then a key is saved encrypted.
+    await providerSelect.selectOption('openai')
+    await expect(panel.getByText('Using the OpenAI API.')).toBeVisible()
     await panel.getByRole('button', { name: 'Save OpenAI key' }).click()
     await expect(panel.getByText('Paste an OpenAI API key first.')).toBeVisible()
     await panel.getByLabel('OpenAI API key — OpenAI backend').fill('sk-e2e-openai-ui-fake-key')
@@ -38,6 +41,8 @@ test.describe('Settings — new provider credentials', () => {
     expect(afterOpenAi).not.toContain('sk-e2e-openai-ui-fake-key')
 
     // Vertex: empty JSON is rejected, invalid JSON fails IPC validation, valid JSON is saved.
+    await providerSelect.selectOption('vertex')
+    await expect(panel.getByText('Using Google Vertex AI.')).toBeVisible()
     await panel.getByRole('button', { name: 'Save Vertex AI credentials' }).click()
     await expect(panel.getByText('Paste a service-account JSON key first.')).toBeVisible()
     await panel.getByLabel('Service-account JSON key').fill('{not json')
@@ -63,6 +68,8 @@ test.describe('Settings — new provider credentials', () => {
     expect(afterVertex).not.toContain('smartide-e2e@demo-project')
 
     // Bedrock: empty draft rejected, short keys rejected by IPC, valid pair is saved encrypted.
+    await providerSelect.selectOption('bedrock')
+    await expect(panel.getByText('Using Amazon Bedrock.')).toBeVisible()
     await panel.getByRole('button', { name: 'Save Bedrock credentials' }).click()
     await expect(panel.getByText('Enter an AWS access key ID and secret access key first.')).toBeVisible()
     await panel.getByLabel('AWS access key ID').fill('short')
@@ -82,6 +89,8 @@ test.describe('Settings — new provider credentials', () => {
     expect(afterBedrock).not.toContain('AKIAE2ETESTACCESSKEY')
 
     // Re-saving Vertex without pasting the JSON again keeps the stored key.
+    await providerSelect.selectOption('vertex')
+    await expect(panel.getByText('Using Google Vertex AI.')).toBeVisible()
     await panel.getByLabel('Google Cloud project ID').fill('demo-project')
     await panel.getByRole('button', { name: 'Save Vertex AI credentials' }).click()
     await expect(panel.getByText('Vertex AI service-account key encrypted and saved.')).toBeVisible()
@@ -202,7 +211,7 @@ test.describe('Settings — harness eval', () => {
     await expect(panel.locator('p.hint.warn', { hasText: 'Harness eval runs on API providers' })).toHaveCount(0)
 
     // Backends without harness support surface a clear error instead of a summary.
-    await panel.getByRole('group', { name: 'Backend' }).getByRole('button', { name: 'Claude CLI' }).click()
+    await panel.getByLabel('Primary LLM').selectOption('claude-cli')
     await expect(panel.getByText('Using the Claude Code CLI.')).toBeVisible()
     await panel.getByRole('button', { name: 'Run harness eval (claude-cli)' }).click()
     await expect(panel.locator('p.hint.warn', { hasText: 'Harness eval runs on API providers' })).toHaveText(

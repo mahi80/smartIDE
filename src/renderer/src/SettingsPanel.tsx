@@ -103,6 +103,32 @@ const PROVIDER_HINTS: Record<Provider, string> = {
     'Calls Vertex AI through its OpenAI-compatible endpoint using a Google service account. Save the service account JSON (with Vertex AI User role) plus project and location; the private key stays encrypted on this device.'
 }
 
+const PROVIDER_ORDER: Provider[] = [
+  'local',
+  'anthropic',
+  'qoder',
+  'claude-cli',
+  'opencode',
+  'gemini',
+  'openai',
+  'copilot',
+  'bedrock',
+  'vertex'
+]
+
+const PROVIDER_LABELS: Record<Provider, string> = {
+  local: 'Local Qwen',
+  anthropic: 'Claude API',
+  qoder: 'Qoder CLI',
+  'claude-cli': 'Claude CLI',
+  opencode: 'OpenCode',
+  gemini: 'Gemini',
+  openai: 'OpenAI',
+  copilot: 'GitHub Copilot',
+  bedrock: 'Amazon Bedrock',
+  vertex: 'Google Vertex AI'
+}
+
 function providerModel(status: SettingsStatus, target: Provider): string {
   switch (target) {
     case 'local':
@@ -249,10 +275,15 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [message, setMessage] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [provider, setProvider] = useState<Provider>('anthropic')
+  const [secondaryProvider, setSecondaryProvider] = useState<Provider | null>(null)
   const [models, setModels] = useState<ModelOption[]>([])
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState<string | null>(null)
   const [selectedModel, setSelectedModel] = useState('')
+  const [secondaryModels, setSecondaryModels] = useState<ModelOption[]>([])
+  const [secondaryModelsLoading, setSecondaryModelsLoading] = useState(false)
+  const [secondaryModelsError, setSecondaryModelsError] = useState<string | null>(null)
+  const [secondarySelectedModel, setSecondarySelectedModel] = useState('')
   const [phone, setPhone] = useState<PhoneStatus | null>(null)
   const [pairing, setPairing] = useState<PhonePairing | null>(null)
   const [pairingBusy, setPairingBusy] = useState(false)
@@ -358,6 +389,10 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     if (!status) return
     setProvider(status.provider)
     setSelectedModel(providerModel(status, status.provider))
+    setSecondaryProvider(status.secondaryProvider)
+    setSecondarySelectedModel(
+      status.secondaryProvider ? providerModel(status, status.secondaryProvider) : ''
+    )
     setRuntime(status.runtime)
     setDistro(status.wslDistro)
     setClickThrough(status.overlayClickThrough)
@@ -556,6 +591,32 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     if (!activeProvider) return
     void loadModels(activeProvider)
   }, [activeProvider, loadModels])
+
+  const loadSecondaryModels = useCallback(
+    async (target: Provider, refresh = false): Promise<void> => {
+      setSecondaryModelsLoading(true)
+      setSecondaryModelsError(null)
+      try {
+        const result = await window.smartide.settings.listModels(target, refresh)
+        setSecondaryModels(result.models)
+        if (!result.ok) setSecondaryModelsError(result.error ?? 'Could not load models.')
+      } catch (error) {
+        setSecondaryModelsError(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSecondaryModelsLoading(false)
+      }
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (!secondaryProvider) {
+      setSecondaryModels([])
+      setSecondaryModelsError(null)
+      return
+    }
+    void loadSecondaryModels(secondaryProvider)
+  }, [secondaryProvider, loadSecondaryModels])
 
   useEffect(() => {
     let alive = true
@@ -1086,6 +1147,48 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     }
   }
 
+  const chooseSecondaryProvider = async (next: Provider | ''): Promise<void> => {
+    if (saving) return
+    const target = next ? (next as Provider) : null
+    if (target === secondaryProvider) return
+    setSaving(true)
+    const result = await window.smartide.settings.saveSecondaryProvider(target)
+    setSaving(false)
+    if (result.ok) {
+      setSecondaryProvider(result.status.secondaryProvider)
+      setSecondarySelectedModel(
+        result.status.secondaryProvider
+          ? providerModel(result.status, result.status.secondaryProvider)
+          : ''
+      )
+      onStatus(result.status)
+      setMessage(
+        target
+          ? `Secondary fallback saved: ${PROVIDER_LABELS[target]}.`
+          : 'Secondary fallback cleared.'
+      )
+    } else {
+      setMessage(result.error ?? 'Could not save the secondary provider.')
+    }
+  }
+
+  const chooseSecondaryModel = async (modelId: string): Promise<void> => {
+    if (!modelId || !secondaryProvider || saving) return
+    setSecondarySelectedModel(modelId)
+    setSaving(true)
+    const result = await window.smartide.settings.saveModel(modelId, secondaryProvider)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setMessage('Secondary model saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the secondary model.')
+      if (status && secondaryProvider) {
+        setSecondarySelectedModel(providerModel(status, secondaryProvider))
+      }
+    }
+  }
+
   const chooseRuntime = async (next: RuntimeKind, nextDistro?: string): Promise<void> => {
     if (saving) return
     const targetDistro = nextDistro ?? distro ?? wsl?.defaultDistro ?? ''
@@ -1111,6 +1214,14 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     selectedModel && !models.some((model) => model.id === selectedModel)
       ? [{ id: selectedModel, displayName: `${selectedModel} (current)` }, ...models]
       : models
+  const secondaryOptions =
+    secondarySelectedModel &&
+    !secondaryModels.some((model) => model.id === secondarySelectedModel)
+      ? [
+          { id: secondarySelectedModel, displayName: `${secondarySelectedModel} (current)` },
+          ...secondaryModels
+        ]
+      : secondaryModels
 
   const activateLicence = async (): Promise<void> => {
     setLicenseBusy(true)
@@ -1174,6 +1285,328 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     if (state.state === 'error') return `Update check failed: ${state.error ?? 'unknown error'}`
     if (state.state === 'unsupported') return 'In-app updates run in the installed app.'
     return `Current version v${state.currentVersion}.`
+  }
+
+  const renderProviderSetup = (target: Provider, role: 'Primary' | 'Secondary'): ReactElement => {
+    const heading = (
+      <span className="field-label provider-setup-title">
+        {role} LLM · {PROVIDER_LABELS[target]} setup
+      </span>
+    )
+    const buttonClass = role === 'Primary' ? 'primary wide' : 'ghost wide'
+    let fields: ReactElement
+    switch (target) {
+      case 'local':
+        fields = (
+          <>
+            <label className="field">
+              <span>Local model server URL</span>
+              <input
+                value={localUrlDraft}
+                onChange={(event) => {
+                  setLocalUrlDraft(event.target.value)
+                  setLocalUrlDirty(true)
+                }}
+                placeholder="http://127.0.0.1:8080/v1"
+                spellCheck={false}
+              />
+            </label>
+            <button className={buttonClass} onClick={() => void saveLocalUrl()}>
+              Save local server URL
+            </button>
+            <p className="hint">
+              OpenAI-compatible base URL of llama-server (must include /v1). Env override:
+              SMARTIDE_LOCAL_BASE_URL. Start it with -c 24576 --jinja and --host 127.0.0.1; for
+              another machine, forward the port with SSH so it stays on localhost.
+            </p>
+          </>
+        )
+        break
+      case 'anthropic':
+        fields = (
+          <>
+            <label className="field">
+              <span>Anthropic API key</span>
+              <input
+                type="password"
+                value={keyDraft}
+                onChange={(event) => setKeyDraft(event.target.value)}
+                placeholder={status?.hasKey ? 'Paste a new key to replace the saved one' : 'sk-ant-...'}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p className="hint">{status ? KEY_HINTS[status.keySource] : 'Checking…'}</p>
+            <button className={buttonClass} onClick={saveKey} disabled={saving}>
+              Save key
+            </button>
+          </>
+        )
+        break
+      case 'qoder':
+        fields = (
+          <p className="hint">
+            Uses the Qoder CLI signed in on this device — no API key is needed. Select the Qoder
+            model below after signing in.
+          </p>
+        )
+        break
+      case 'claude-cli':
+        fields = (
+          <>
+            {status && !status.claudeCliAvailable && (
+              <p className="hint warn">
+                Claude Code CLI not found on this machine. Install it, run "claude" once to sign in
+                with the subscription seat, then reopen Settings.
+              </p>
+            )}
+            <p className="hint">
+              Uses the Claude Code CLI signed in on this device — no API key is needed.
+            </p>
+          </>
+        )
+        break
+      case 'opencode':
+        fields = (
+          <>
+            <label className="field">
+              <span>OpenCode API key — OpenCode backend (opencode.ai)</span>
+              <input
+                type="password"
+                value={openCodeDraft}
+                onChange={(event) => setOpenCodeDraft(event.target.value)}
+                placeholder={
+                  status && status.openCodeKeySource !== 'none'
+                    ? 'Paste a new key to replace the saved one'
+                    : 'OpenCode Console key'
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p className="hint">{status ? OPENCODE_HINTS[status.openCodeKeySource] : 'Checking…'}</p>
+            <button className={buttonClass} onClick={saveOpenCode} disabled={saving}>
+              Save OpenCode key
+            </button>
+          </>
+        )
+        break
+      case 'gemini':
+        fields = (
+          <>
+            <label className="field">
+              <span>Gemini API key — Gemini backend (Google AI Studio)</span>
+              <input
+                type="password"
+                value={geminiDraft}
+                onChange={(event) => setGeminiDraft(event.target.value)}
+                placeholder={
+                  status && status.geminiKeySource !== 'none'
+                    ? 'Paste a new key to replace the saved one'
+                    : 'AIza...'
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p className="hint">{status ? GEMINI_HINTS[status.geminiKeySource] : 'Checking…'}</p>
+            <button className={buttonClass} onClick={saveGemini} disabled={saving}>
+              Save Gemini key
+            </button>
+          </>
+        )
+        break
+      case 'openai':
+        fields = (
+          <>
+            <label className="field">
+              <span>OpenAI API key — OpenAI backend</span>
+              <input
+                type="password"
+                value={openAiDraft}
+                onChange={(event) => setOpenAiDraft(event.target.value)}
+                placeholder={
+                  status && status.openAiKeySource !== 'none'
+                    ? 'Paste a new key to replace the saved one'
+                    : 'sk-...'
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p className="hint">
+              {!status
+                ? 'Checking…'
+                : status.openAiKeySource === 'env'
+                  ? 'Using OPENAI_API_KEY from the environment.'
+                  : status.openAiKeySource === 'stored'
+                    ? 'OpenAI API key saved in encrypted settings.'
+                    : 'No OpenAI API key yet. Chat Completions and Responses models work with this key, or OPENAI_API_KEY.'}
+            </p>
+            <button className={buttonClass} onClick={() => void saveOpenAi()} disabled={saving}>
+              Save OpenAI key
+            </button>
+          </>
+        )
+        break
+      case 'copilot':
+        fields = (
+          <>
+            <p className="hint">
+              Copilot exchanges your GitHub personal access token (Copilot scope) for a short-lived
+              Copilot API token and refreshes it automatically. Click Refresh models after saving
+              the token.
+            </p>
+            <label className="field">
+              <span>GitHub token — repos, push and pull requests</span>
+              <input
+                type="password"
+                value={githubDraft}
+                onChange={(event) => setGithubDraft(event.target.value)}
+                placeholder={
+                  status && status.githubTokenSource !== 'none'
+                    ? 'Paste a new token to replace the saved one'
+                    : 'ghp_… or github_pat_…'
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p className="hint">{status ? GITHUB_HINTS[status.githubTokenSource] : 'Checking…'}</p>
+            <button className={buttonClass} onClick={saveGithub} disabled={saving}>
+              Save GitHub token
+            </button>
+          </>
+        )
+        break
+      case 'bedrock':
+        fields = (
+          <>
+            <label className="field">
+              <span>AWS access key ID</span>
+              <input
+                type="password"
+                value={bedrockAccessDraft}
+                onChange={(event) => setBedrockAccessDraft(event.target.value)}
+                placeholder={
+                  status && status.bedrockCredsSource !== 'none'
+                    ? 'Saved. Enter both keys to replace.'
+                    : 'AKIA...'
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>AWS secret access key</span>
+              <input
+                type="password"
+                value={bedrockSecretDraft}
+                onChange={(event) => setBedrockSecretDraft(event.target.value)}
+                placeholder={
+                  status && status.bedrockCredsSource !== 'none'
+                    ? 'Saved. Enter both keys to replace.'
+                    : 'secret'
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Session token (optional, for temporary credentials)</span>
+              <input
+                type="password"
+                value={bedrockSessionDraft}
+                onChange={(event) => setBedrockSessionDraft(event.target.value)}
+                placeholder="Optional"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Region</span>
+              <input
+                value={bedrockRegionDraft}
+                onChange={(event) => setBedrockRegionDraft(event.target.value)}
+                placeholder="us-east-1"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p className="hint">
+              {!status
+                ? 'Checking…'
+                : status.bedrockCredsSource === 'env'
+                  ? `Using AWS credentials from the environment (${status.bedrockRegion}).`
+                  : status.bedrockCredsSource === 'stored'
+                    ? `Bedrock credentials saved in encrypted settings (${status.bedrockRegion}).`
+                    : 'No AWS credentials yet. Save an access key pair, or set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.'}
+            </p>
+            <button className={buttonClass} onClick={() => void saveBedrock()} disabled={saving}>
+              Save Bedrock credentials
+            </button>
+          </>
+        )
+        break
+      case 'vertex':
+        fields = (
+          <>
+            <label className="field">
+              <span>Service-account JSON key</span>
+              <textarea
+                rows={3}
+                value={vertexJsonDraft}
+                onChange={(event) => setVertexJsonDraft(event.target.value)}
+                placeholder={
+                  status && status.vertexCredsSource !== 'none'
+                    ? 'Saved. Paste a new JSON key to replace it (leave empty to keep).'
+                    : '{"type":"service_account", ...}'
+                }
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Google Cloud project ID</span>
+              <input
+                value={vertexProjectDraft}
+                onChange={(event) => setVertexProjectDraft(event.target.value)}
+                placeholder="my-project"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              <span>Location</span>
+              <input
+                value={vertexLocationDraft}
+                onChange={(event) => setVertexLocationDraft(event.target.value)}
+                placeholder="us-central1"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p className="hint">
+              {!status
+                ? 'Checking…'
+                : status.vertexCredsSource === 'env'
+                  ? 'Using service-account credentials from the environment.'
+                  : status.vertexCredsSource === 'stored'
+                    ? 'Vertex AI service-account key saved in encrypted settings.'
+                    : 'No Vertex AI credentials yet. Paste a service-account JSON key, or set GOOGLE_APPLICATION_CREDENTIALS.'}
+            </p>
+            <button className={buttonClass} onClick={() => void saveVertex()} disabled={saving}>
+              Save Vertex AI credentials
+            </button>
+          </>
+        )
+        break
+    }
+    return (
+      <div className="provider-setup" key={`${role}-${target}`}>
+        {heading}
+        {fields}
+      </div>
+    )
   }
 
   return (
@@ -1459,134 +1892,51 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         </p>
         {diagMessage && <p className="hint">{diagMessage}</p>}
 
-        <span className="field-label">Backend</span>
-        <div className="segmented" role="group" aria-label="Backend">
-          <button
-            type="button"
-            className={provider === 'local' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'local'}
-            onClick={() => void chooseProvider('local')}
+        <span className="field-label">LLM provider</span>
+        <label className="field">
+          <span>Primary LLM</span>
+          <select
+            aria-label="Primary LLM"
+            value={provider}
+            onChange={(event) => void chooseProvider(event.target.value as Provider)}
             disabled={saving}
           >
-            Local Qwen
-          </button>
-          <button
-            type="button"
-            className={provider === 'anthropic' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'anthropic'}
-            onClick={() => void chooseProvider('anthropic')}
-            disabled={saving}
-          >
-            Claude API
-          </button>
-          <button
-            type="button"
-            className={provider === 'qoder' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'qoder'}
-            onClick={() => void chooseProvider('qoder')}
-            disabled={saving}
-          >
-            Qoder CLI
-          </button>
-          <button
-            type="button"
-            className={provider === 'claude-cli' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'claude-cli'}
-            onClick={() => void chooseProvider('claude-cli')}
-            disabled={saving}
-          >
-            Claude CLI
-          </button>
-          <button
-            type="button"
-            className={provider === 'opencode' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'opencode'}
-            onClick={() => void chooseProvider('opencode')}
-            disabled={saving}
-          >
-            OpenCode
-          </button>
-          <button
-            type="button"
-            className={provider === 'gemini' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'gemini'}
-            onClick={() => void chooseProvider('gemini')}
-            disabled={saving}
-          >
-            Gemini
-          </button>
-          <button
-            type="button"
-            className={provider === 'openai' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'openai'}
-            onClick={() => void chooseProvider('openai')}
-            disabled={saving}
-          >
-            OpenAI
-          </button>
-          <button
-            type="button"
-            className={provider === 'copilot' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'copilot'}
-            onClick={() => void chooseProvider('copilot')}
-            disabled={saving}
-          >
-            Copilot
-          </button>
-          <button
-            type="button"
-            className={provider === 'bedrock' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'bedrock'}
-            onClick={() => void chooseProvider('bedrock')}
-            disabled={saving}
-          >
-            Bedrock
-          </button>
-          <button
-            type="button"
-            className={provider === 'vertex' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'vertex'}
-            onClick={() => void chooseProvider('vertex')}
-            disabled={saving}
-          >
-            Vertex AI
-          </button>
-        </div>
+            {PROVIDER_ORDER.map((target) => (
+              <option key={target} value={target}>
+                {PROVIDER_LABELS[target]}
+              </option>
+            ))}
+          </select>
+        </label>
         <p className="hint">{PROVIDER_HINTS[provider]}</p>
-        {provider === 'local' && (
-          <>
-            <label className="field">
-              <span>Local model server URL</span>
-              <input
-                value={localUrlDraft}
-                onChange={(event) => {
-                  setLocalUrlDraft(event.target.value)
-                  setLocalUrlDirty(true)
-                }}
-                placeholder="http://127.0.0.1:8080/v1"
-                spellCheck={false}
-              />
-            </label>
-            <button className="ghost wide" onClick={() => void saveLocalUrl()}>
-              Save local server URL
-            </button>
-            <p className="hint">
-              OpenAI-compatible base URL of llama-server (must include /v1). Env override:
-              SMARTIDE_LOCAL_BASE_URL. Start it with -c 24576 --jinja and --host 127.0.0.1; for
-              another machine, forward the port with SSH so it stays on localhost.
-            </p>
-          </>
-        )}
-        {provider === 'claude-cli' && status && !status.claudeCliAvailable && (
-          <p className="hint warn">
-            Claude Code CLI not found on this machine. Install it, run "claude" once to sign in
-            with the subscription seat, then reopen Settings.
-          </p>
-        )}
 
+        <label className="field">
+          <span>Secondary LLM (fallback)</span>
+          <select
+            aria-label="Secondary LLM"
+            value={secondaryProvider ?? ''}
+            onChange={(event) => void chooseSecondaryProvider(event.target.value as Provider | '')}
+            disabled={saving}
+          >
+            <option value="">None — automatic fallback only</option>
+            {PROVIDER_ORDER.filter((target) => target !== provider).map((target) => (
+              <option key={target} value={target}>
+                {PROVIDER_LABELS[target]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="hint">
+          {secondaryProvider
+            ? `If the primary LLM fails or is unavailable, SmartIDE tries ${PROVIDER_LABELS[secondaryProvider]} next.`
+            : 'Optional. Pick a different provider to fall back to when the primary LLM fails.'}
+        </p>
+
+        <span className="field-label">Primary model</span>
         <label className="field">
           <span>Model</span>
           <select
+            aria-label="Model"
             value={selectedModel}
             onChange={(event) => void chooseModel(event.target.value)}
             disabled={saving || modelsLoading || options.length === 0}
@@ -1608,316 +1958,167 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
             {modelsLoading ? 'Loading models…' : 'Refresh models'}
           </button>
           <span className="hint">
-            {modelsLoading
-              ? modelLoadingHint(provider)
-              : `${models.length} available`}
+            {modelsLoading ? modelLoadingHint(provider) : `${models.length} available`}
           </span>
         </div>
         {modelsError && <p className="hint warn">{modelsError}</p>}
 
-        <label className="field">
-          <span>Anthropic API key</span>
-          <input
-            type="password"
-            value={keyDraft}
-            onChange={(event) => setKeyDraft(event.target.value)}
-            placeholder={status?.hasKey ? 'Paste a new key to replace the saved one' : 'sk-ant-...'}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">{status ? KEY_HINTS[status.keySource] : 'Checking…'}</p>
-        <button className="primary wide" onClick={saveKey} disabled={saving}>
-          Save key
-        </button>
+        {secondaryProvider && (
+          <>
+            <span className="field-label">Secondary model · {PROVIDER_LABELS[secondaryProvider]}</span>
+            <label className="field">
+              <span>Secondary model</span>
+              <select
+                aria-label="Secondary model"
+                value={secondarySelectedModel}
+                onChange={(event) => void chooseSecondaryModel(event.target.value)}
+                disabled={saving || secondaryModelsLoading || secondaryOptions.length === 0}
+              >
+                {secondaryOptions.length === 0 && (
+                  <option value="">{secondaryModelsLoading ? 'Loading…' : 'No models'}</option>
+                )}
+                {secondaryOptions.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.displayName}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="model-row">
+              <button
+                className="ghost"
+                onClick={() => void loadSecondaryModels(secondaryProvider, true)}
+                disabled={saving || secondaryModelsLoading}
+              >
+                {secondaryModelsLoading ? 'Loading secondary models…' : 'Refresh secondary models'}
+              </button>
+              <span className="hint">
+                {secondaryModelsLoading
+                  ? modelLoadingHint(secondaryProvider)
+                  : `${secondaryModels.length} available`}
+              </span>
+            </div>
+            {secondaryModelsError && <p className="hint warn">{secondaryModelsError}</p>}
+          </>
+        )}
 
-        <label className="field">
-          <span>OpenRouter API key — answer fallback</span>
-          <input
-            type="password"
-            value={openRouterDraft}
-            onChange={(event) => setOpenRouterDraft(event.target.value)}
-            placeholder={
-              status && status.openRouterKeySource !== 'none'
-                ? 'Paste a new key to replace the saved one'
-                : 'sk-or-...'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">{status ? OPENROUTER_HINTS[status.openRouterKeySource] : 'Checking…'}</p>
-        <button className="ghost wide" onClick={saveOpenRouter} disabled={saving}>
-          Save OpenRouter key
-        </button>
-
-        <label className="field">
-          <span>OpenCode API key — OpenCode backend (opencode.ai)</span>
-          <input
-            type="password"
-            value={openCodeDraft}
-            onChange={(event) => setOpenCodeDraft(event.target.value)}
-            placeholder={
-              status && status.openCodeKeySource !== 'none'
-                ? 'Paste a new key to replace the saved one'
-                : 'OpenCode Console key'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">{status ? OPENCODE_HINTS[status.openCodeKeySource] : 'Checking…'}</p>
-        <button className="ghost wide" onClick={saveOpenCode} disabled={saving}>
-          Save OpenCode key
-        </button>
-
-        <label className="field">
-          <span>Gemini API key — Gemini backend (Google AI Studio)</span>
-          <input
-            type="password"
-            value={geminiDraft}
-            onChange={(event) => setGeminiDraft(event.target.value)}
-            placeholder={
-              status && status.geminiKeySource !== 'none'
-                ? 'Paste a new key to replace the saved one'
-                : 'AIza...'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">{status ? GEMINI_HINTS[status.geminiKeySource] : 'Checking…'}</p>
-        <button className="ghost wide" onClick={saveGemini} disabled={saving}>
-          Save Gemini key
-        </button>
-
-        <label className="field">
-          <span>OpenAI API key — OpenAI backend</span>
-          <input
-            type="password"
-            value={openAiDraft}
-            onChange={(event) => setOpenAiDraft(event.target.value)}
-            placeholder={
-              status && status.openAiKeySource !== 'none'
-                ? 'Paste a new key to replace the saved one'
-                : 'sk-...'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
+        <span className="field-label">Provider keys &amp; credentials</span>
         <p className="hint">
-          {!status
-            ? 'Checking…'
-            : status.openAiKeySource === 'env'
-              ? 'Using OPENAI_API_KEY from the environment.'
-              : status.openAiKeySource === 'stored'
-                ? 'OpenAI API key saved in encrypted settings.'
-                : 'No OpenAI API key yet. Chat Completions and Responses models work with this key, or OPENAI_API_KEY.'}
+          Only the selected primary and secondary LLMs are shown. Paste a key or credential and
+          save it; values stay encrypted on this device and are never displayed again.
         </p>
-        <button className="ghost wide" onClick={() => void saveOpenAi()} disabled={saving}>
-          Save OpenAI key
-        </button>
+        <div className="provider-keys">
+          {renderProviderSetup(provider, 'Primary')}
+          {secondaryProvider && renderProviderSetup(secondaryProvider, 'Secondary')}
+        </div>
 
-        <span className="field-label">GitHub Copilot backend</span>
-        <p className="hint">
-          Copilot uses the GitHub token saved below (or GITHUB_TOKEN). A GitHub personal access
-          token with the Copilot scope is exchanged for a short-lived Copilot token and refreshed
-          automatically. Click Refresh models after saving the token.
-        </p>
+        <details className="settings-advanced">
+          <summary>More keys &amp; integrations (OpenRouter, Groq, GitHub, GitLab, PostgreSQL)</summary>
 
-        <span className="field-label">Google Vertex AI backend</span>
-        <label className="field">
-          <span>Service-account JSON key</span>
-          <textarea
-            rows={3}
-            value={vertexJsonDraft}
-            onChange={(event) => setVertexJsonDraft(event.target.value)}
-            placeholder={
-              status && status.vertexCredsSource !== 'none'
-                ? 'Saved. Paste a new JSON key to replace it (leave empty to keep).'
-                : '{"type":"service_account", ...}'
-            }
-            spellCheck={false}
-          />
-        </label>
-        <label className="field">
-          <span>Google Cloud project ID</span>
-          <input
-            value={vertexProjectDraft}
-            onChange={(event) => setVertexProjectDraft(event.target.value)}
-            placeholder="my-project"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <label className="field">
-          <span>Location</span>
-          <input
-            value={vertexLocationDraft}
-            onChange={(event) => setVertexLocationDraft(event.target.value)}
-            placeholder="us-central1"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">
-          {!status
-            ? 'Checking…'
-            : status.vertexCredsSource === 'env'
-              ? 'Using service-account credentials from the environment.'
-              : status.vertexCredsSource === 'stored'
-                ? 'Vertex AI service-account key saved in encrypted settings.'
-                : 'No Vertex AI credentials yet. Paste a service-account JSON key, or set GOOGLE_APPLICATION_CREDENTIALS.'}
-        </p>
-        <button className="ghost wide" onClick={() => void saveVertex()} disabled={saving}>
-          Save Vertex AI credentials
-        </button>
+          <label className="field">
+            <span>OpenRouter API key — automatic answer fallback</span>
+            <input
+              type="password"
+              value={openRouterDraft}
+              onChange={(event) => setOpenRouterDraft(event.target.value)}
+              placeholder={
+                status && status.openRouterKeySource !== 'none'
+                  ? 'Paste a new key to replace the saved one'
+                  : 'sk-or-...'
+              }
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <p className="hint">{status ? OPENROUTER_HINTS[status.openRouterKeySource] : 'Checking…'}</p>
+          <button className="ghost wide" onClick={saveOpenRouter} disabled={saving}>
+            Save OpenRouter key
+          </button>
 
-        <span className="field-label">Amazon Bedrock backend</span>
-        <label className="field">
-          <span>AWS access key ID</span>
-          <input
-            type="password"
-            value={bedrockAccessDraft}
-            onChange={(event) => setBedrockAccessDraft(event.target.value)}
-            placeholder={
-              status && status.bedrockCredsSource !== 'none'
-                ? 'Saved. Enter both keys to replace.'
-                : 'AKIA...'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <label className="field">
-          <span>AWS secret access key</span>
-          <input
-            type="password"
-            value={bedrockSecretDraft}
-            onChange={(event) => setBedrockSecretDraft(event.target.value)}
-            placeholder={
-              status && status.bedrockCredsSource !== 'none'
-                ? 'Saved. Enter both keys to replace.'
-                : 'secret'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <label className="field">
-          <span>Session token (optional, for temporary credentials)</span>
-          <input
-            type="password"
-            value={bedrockSessionDraft}
-            onChange={(event) => setBedrockSessionDraft(event.target.value)}
-            placeholder="Optional"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <label className="field">
-          <span>Region</span>
-          <input
-            value={bedrockRegionDraft}
-            onChange={(event) => setBedrockRegionDraft(event.target.value)}
-            placeholder="us-east-1"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">
-          {!status
-            ? 'Checking…'
-            : status.bedrockCredsSource === 'env'
-              ? `Using AWS credentials from the environment (${status.bedrockRegion}).`
-              : status.bedrockCredsSource === 'stored'
-                ? `Bedrock credentials saved in encrypted settings (${status.bedrockRegion}).`
-                : 'No AWS credentials yet. Save an access key pair, or set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.'}
-        </p>
-        <button className="ghost wide" onClick={() => void saveBedrock()} disabled={saving}>
-          Save Bedrock credentials
-        </button>
+          <label className="field">
+            <span>Groq API key — speech-to-text fallback</span>
+            <input
+              type="password"
+              value={groqDraft}
+              onChange={(event) => setGroqDraft(event.target.value)}
+              placeholder={
+                status && status.groqKeySource !== 'none'
+                  ? 'Paste a new key to replace the saved one'
+                  : 'gsk_...'
+              }
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <p className="hint">{status ? GROQ_HINTS[status.groqKeySource] : 'Checking…'}</p>
+          <button className="ghost wide" onClick={saveGroq} disabled={saving}>
+            Save Groq key
+          </button>
 
-        <label className="field">
-          <span>Groq API key — speech-to-text fallback</span>
-          <input
-            type="password"
-            value={groqDraft}
-            onChange={(event) => setGroqDraft(event.target.value)}
-            placeholder={
-              status && status.groqKeySource !== 'none'
-                ? 'Paste a new key to replace the saved one'
-                : 'gsk_...'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">{status ? GROQ_HINTS[status.groqKeySource] : 'Checking…'}</p>
-        <button className="ghost wide" onClick={saveGroq} disabled={saving}>
-          Save Groq key
-        </button>
+          {provider !== 'copilot' && secondaryProvider !== 'copilot' && (
+            <>
+              <label className="field">
+                <span>GitHub token — repos, push and pull requests</span>
+                <input
+                  type="password"
+                  value={githubDraft}
+                  onChange={(event) => setGithubDraft(event.target.value)}
+                  placeholder={
+                    status && status.githubTokenSource !== 'none'
+                      ? 'Paste a new token to replace the saved one'
+                      : 'ghp_… or github_pat_…'
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <p className="hint">{status ? GITHUB_HINTS[status.githubTokenSource] : 'Checking…'}</p>
+              <button className="ghost wide" onClick={saveGithub} disabled={saving}>
+                Save GitHub token
+              </button>
+            </>
+          )}
 
-        <label className="field">
-          <span>GitHub token — repos, push and pull requests</span>
-          <input
-            type="password"
-            value={githubDraft}
-            onChange={(event) => setGithubDraft(event.target.value)}
-            placeholder={
-              status && status.githubTokenSource !== 'none'
-                ? 'Paste a new token to replace the saved one'
-                : 'ghp_… or github_pat_…'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">{status ? GITHUB_HINTS[status.githubTokenSource] : 'Checking…'}</p>
-        <button className="ghost wide" onClick={saveGithub} disabled={saving}>
-          Save GitHub token
-        </button>
+          <label className="field">
+            <span>GitLab token — projects, push and merge requests</span>
+            <input
+              type="password"
+              value={gitlabDraft}
+              onChange={(event) => setGitlabDraft(event.target.value)}
+              placeholder={
+                status && status.gitlabTokenSource !== 'none'
+                  ? 'Paste a new token to replace the saved one'
+                  : 'glpat-…'
+              }
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <p className="hint">{status ? GITLAB_HINTS[status.gitlabTokenSource] : 'Checking…'}</p>
+          <button className="ghost wide" onClick={saveGitlab} disabled={saving}>
+            Save GitLab token
+          </button>
 
-        <label className="field">
-          <span>GitLab token — projects, push and merge requests</span>
-          <input
-            type="password"
-            value={gitlabDraft}
-            onChange={(event) => setGitlabDraft(event.target.value)}
-            placeholder={
-              status && status.gitlabTokenSource !== 'none'
-                ? 'Paste a new token to replace the saved one'
-                : 'glpat-…'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">{status ? GITLAB_HINTS[status.gitlabTokenSource] : 'Checking…'}</p>
-        <button className="ghost wide" onClick={saveGitlab} disabled={saving}>
-          Save GitLab token
-        </button>
-
-        <label className="field">
-          <span>PostgreSQL URL — plan checkpoints for the orchestrator</span>
-          <input
-            type="password"
-            value={pgDraft}
-            onChange={(event) => setPgDraft(event.target.value)}
-            placeholder={
-              status && status.pgUrlSource !== 'none'
-                ? 'Paste a new URL to replace the saved one, or clear to use file checkpoints'
-                : 'postgres://user:pass@localhost:5432/smartide'
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="hint">{status ? PG_HINTS[status.pgUrlSource] : 'Checking…'}</p>
-        <button className="ghost wide" onClick={() => void savePg()} disabled={saving}>
-          Save PostgreSQL URL
-        </button>
+          <label className="field">
+            <span>PostgreSQL URL — plan checkpoints for the orchestrator</span>
+            <input
+              type="password"
+              value={pgDraft}
+              onChange={(event) => setPgDraft(event.target.value)}
+              placeholder={
+                status && status.pgUrlSource !== 'none'
+                  ? 'Paste a new URL to replace the saved one, or clear to use file checkpoints'
+                  : 'postgres://user:pass@localhost:5432/smartide'
+              }
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <p className="hint">{status ? PG_HINTS[status.pgUrlSource] : 'Checking…'}</p>
+          <button className="ghost wide" onClick={() => void savePg()} disabled={saving}>
+            Save PostgreSQL URL
+          </button>
+        </details>
 
         <span className="field-label">MCP servers — tools for repo chat and Claude CLI</span>
         <p className="hint">

@@ -201,6 +201,7 @@ import {
   savePermissionPreset,
   savePrivacyShield,
   saveProvider,
+  saveSecondaryProvider,
   saveRuntime,
   saveSessionMemoryEnabled,
   saveTeamLeadReview,
@@ -3478,6 +3479,27 @@ function registerIpc(): void {
       }
       try {
         return { ok: true, status: saveProvider(requestedProvider) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveSecondaryProvider,
+    (_event, requestedProvider: unknown): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
+      if (requestedProvider != null && !isProvider(requestedProvider)) {
+        return { ok: false, status: getSettingsStatus(), error: 'Unknown provider.' }
+      }
+      try {
+        return { ok: true, status: saveSecondaryProvider(requestedProvider ?? null) }
       } catch (error) {
         return {
           ok: false,

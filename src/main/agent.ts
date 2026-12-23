@@ -43,6 +43,7 @@ import {
   resolveOpenRouterModel,
   resolveProvider,
   resolveQoderModel,
+  resolveSecondaryProvider,
   resolveSessionMemoryEnabled
 } from './settings'
 import { OPENROUTER_URL, compatHttpError } from './openRouterCore'
@@ -150,7 +151,9 @@ export class AgentRunner {
         )
       }
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
-      if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
+      if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey() && !resolveSecondaryProvider()) {
+        throw new Error(NO_KEY)
+      }
 
       this.send(IPC.captureState, 'capturing')
       let data: string
@@ -194,7 +197,9 @@ export class AgentRunner {
 
       const provider = resolveProvider()
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
-      if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
+      if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey() && !resolveSecondaryProvider()) {
+        throw new Error(NO_KEY)
+      }
 
       const request = trimmed || 'Explain the highlighted selection.'
       this.send(IPC.agentStarted, { kind: 'text', mode, text: request })
@@ -224,7 +229,9 @@ export class AgentRunner {
 
       const provider = resolveProvider()
       const apiKey = provider === 'anthropic' ? resolveApiKey() : null
-      if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
+      if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey() && !resolveSecondaryProvider()) {
+        throw new Error(NO_KEY)
+      }
 
       const memoryEnabled = resolveSessionMemoryEnabled()
       const textOnly = provider === 'local'
@@ -331,7 +338,9 @@ export class AgentRunner {
   private async evaluateOne(question: string): Promise<EvalAnswerTiming> {
     const provider = resolveProvider()
     const apiKey = provider === 'anthropic' ? resolveApiKey() : null
-    if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey()) throw new Error(NO_KEY)
+    if (provider === 'anthropic' && !apiKey && !resolveOpenRouterKey() && !resolveSecondaryProvider()) {
+      throw new Error(NO_KEY)
+    }
 
     const prompt = buildAnswerPrompt({ mode: 'explain', question })
     const context = await this.answerContext(true)
@@ -532,6 +541,7 @@ export class AgentRunner {
     const screens = params.screens ?? []
     const apiKey = resolveApiKey()
     const openRouterKey = resolveOpenRouterKey()
+    const secondaryProvider = resolveSecondaryProvider()
     const attempts: FallbackAttempt<string>[] = []
     const added = new Set<string>()
     const add = (key: string, attempt: FallbackAttempt<string>): void => {
@@ -698,6 +708,14 @@ export class AgentRunner {
       }
     })
 
+    const providerAttempt = (target: Provider): FallbackAttempt<string> => {
+      if (isCompatProvider(target)) return compatAttempt(target)
+      if (target === 'bedrock') return bedrockAttempt()
+      if (target === 'anthropic') return anthropicAttempt()
+      if (target === 'claude-cli') return claudeAttempt()
+      return qoderAttempt()
+    }
+
     const slots = answerProviderOrder({
       provider,
       hasAnthropicKey: Boolean(apiKey),
@@ -705,6 +723,24 @@ export class AgentRunner {
       hasQoderCli: qoderCliAvailable(),
       hasOpenRouterKey: Boolean(openRouterKey)
     })
+    if (secondaryProvider) {
+      const used = new Set<Provider>()
+      const addProvider = (target: Provider): void => {
+        if (used.has(target)) return
+        used.add(target)
+        add(target, providerAttempt(target))
+      }
+      addProvider(provider)
+      addProvider(secondaryProvider)
+      for (const slot of slots) {
+        if (slot === 'configured') addProvider(provider)
+        else if (slot === 'anthropic') addProvider('anthropic')
+        else if (slot === 'claude-cli') addProvider('claude-cli')
+        else if (slot === 'qoder') addProvider('qoder')
+        else if (slot === 'openrouter') add('openrouter', openRouterAttempt())
+      }
+      return attempts
+    }
     for (const slot of slots) {
       if (slot === 'configured') {
         if (isCompatProvider(provider)) add('compat', compatAttempt(provider))

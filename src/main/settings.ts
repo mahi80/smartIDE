@@ -40,6 +40,7 @@ interface StoredSettings {
   pgUrlEnc?: string
   mcpServersEnc?: string
   provider?: Provider
+  secondaryProvider?: Provider
   model?: string
   localBaseUrl?: string
   localModel?: string
@@ -117,6 +118,13 @@ export function resolveProvider(): Provider {
   if (isProvider(fromEnv)) return fromEnv
   const stored = readSettings().provider
   return isProvider(stored) ? stored : 'local'
+}
+
+export function resolveSecondaryProvider(): Provider | null {
+  const stored = readSettings().secondaryProvider
+  if (!isProvider(stored)) return null
+  const primary = resolveProvider()
+  return stored === primary ? null : stored
 }
 
 export function resolveModel(): string {
@@ -544,6 +552,7 @@ export function getSettingsStatus(): SettingsStatus {
     hasKey: hasEnv || hasStored,
     keySource: hasEnv ? 'env' : hasStored ? 'stored' : 'none',
     provider: resolveProvider(),
+    secondaryProvider: resolveSecondaryProvider(),
     model: resolveModel(),
     localModel: resolveLocalModel(),
     localBaseUrl: resolveLocalBaseUrl(),
@@ -893,6 +902,22 @@ export function saveMcpServers(inputs: McpServerConfig[]): McpServerView[] {
 export function saveProvider(provider: Provider): SettingsStatus {
   const settings = readSettings()
   settings.provider = provider
+  if (settings.secondaryProvider === provider) delete settings.secondaryProvider
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveSecondaryProvider(provider: Provider | null): SettingsStatus {
+  const settings = readSettings()
+  if (provider != null) {
+    if (!isProvider(provider)) throw new Error('Unknown provider.')
+    if (provider === resolveProvider()) {
+      throw new Error('The secondary provider must be different from the primary provider.')
+    }
+    settings.secondaryProvider = provider
+  } else {
+    delete settings.secondaryProvider
+  }
   writeSettings(settings)
   return getSettingsStatus()
 }

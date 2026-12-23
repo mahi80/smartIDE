@@ -74,6 +74,7 @@ export const IPC = {
   settingsStatus: 'settings:status',
   settingsSaveKey: 'settings:save-key',
   settingsSaveProvider: 'settings:save-provider',
+  settingsSaveSecondaryProvider: 'settings:save-secondary-provider',
   settingsSaveModel: 'settings:save-model',
   settingsSaveGroqKey: 'settings:save-groq-key',
   settingsSaveOpenRouterKey: 'settings:save-openrouter-key',

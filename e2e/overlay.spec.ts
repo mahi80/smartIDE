@@ -457,12 +457,12 @@ test.describe('settings', () => {
     const smart = await launchSmartIde(fake, { env: { PATH: path } })
     try {
     await openSettings(smart)
-    const group = smart.overlay.getByRole('group', { name: 'Backend' })
-    await group.getByRole('button', { name: 'Claude CLI' }).click()
-    await expect(group.getByRole('button', { name: 'Claude CLI' })).toHaveAttribute('aria-pressed', 'true')
+    const providerSelect = smart.overlay.getByLabel('Primary LLM')
+    await providerSelect.selectOption('claude-cli')
+    await expect(providerSelect).toHaveValue('claude-cli')
     await expect(smart.overlay.getByText('Claude Code CLI not found on this machine.')).toBeVisible()
     await expect.poll(() => settingsFile(smart).provider).toBe('claude-cli')
-    await group.getByRole('button', { name: 'Claude API' }).click()
+    await providerSelect.selectOption('anthropic')
     await expect.poll(() => settingsFile(smart).provider).toBe('anthropic')
     } finally {
       await smart.close()

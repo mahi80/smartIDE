@@ -3,7 +3,7 @@ import { net } from 'electron'
 import { unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DesignReviseResult, DesignSource } from '../shared/types'
+import type { DesignReviseResult, DesignSource, Provider } from '../shared/types'
 import { normalizeDesignSources } from '../shared/designSources'
 import { buildScreenContent, formatContactSheetNote } from './answerCore'
 import { buildContactSheet } from './contactSheet'
@@ -56,7 +56,8 @@ import {
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveProvider,
-  resolveQoderModel
+  resolveQoderModel,
+  resolveSecondaryProvider
 } from './settings'
 
 const MAX_TOKENS = 24000
@@ -379,6 +380,7 @@ function streamAttempts(
   const provider = resolveProvider()
   const apiKey = resolveApiKey()
   const openRouterKey = resolveOpenRouterKey()
+  const secondaryProvider = resolveSecondaryProvider()
   const attempts: FallbackAttempt<string>[] = []
   const added = new Set<string>()
   const add = (key: string, attempt: FallbackAttempt<string>): void => {
@@ -447,6 +449,71 @@ function streamAttempts(
     }
   })
 
+  const compatAttempt = (targetProvider: 'local' | 'opencode' | 'gemini' | 'openai' | 'copilot' | 'vertex'): FallbackAttempt<string> => ({
+    label: compatProviderLabel(targetProvider),
+    ...(targetProvider === 'local' ? { timeoutMs: LOCAL_FIRST_RESPONSE_TIMEOUT_MS } : {}),
+    run: async (guard) => {
+      const target = await resolveCompatTarget(targetProvider)
+      return compatRevise(
+        {
+          url: target.endpoint,
+          headers: target.headers,
+          model: target.model,
+          label: target.label,
+          host: target.host,
+          maxTokensField: target.maxTokensField,
+          includeUsage: target.includeUsage,
+          chatTemplateKwargs: target.chatTemplateKwargs,
+          textOnly: targetProvider === 'local'
+        },
+        system,
+        prompt,
+        emit,
+        guard,
+        options
+      )
+    }
+  })
+  const bedrockAttempt = (): FallbackAttempt<string> => ({
+    label: 'Amazon Bedrock',
+    timeoutMs: NON_STREAM_TIMEOUT_MS,
+    run: async (guard) => {
+      const config = resolveBedrockConfig()
+      if (!config) {
+        throw new Error(
+          'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
+        )
+      }
+      const result = await bedrockText({
+        config,
+        model: resolveBedrockModel(),
+        system,
+        prompt,
+        maxTokens: Math.min(options.maxTokens ?? MAX_TOKENS, 8192),
+        signal: guard.signal
+      })
+      if (result.text) {
+        guard.responded()
+        emit(result.text)
+      }
+      return result.text
+    }
+  })
+  const providerAttempt = (targetProvider: Provider): FallbackAttempt<string> => {
+    if (isCompatProvider(targetProvider)) return compatAttempt(targetProvider)
+    if (targetProvider === 'bedrock') return bedrockAttempt()
+    if (targetProvider === 'anthropic') return anthropicAttempt()
+    if (targetProvider === 'claude-cli') return claudeCliAttempt()
+    return qoderAttempt()
+  }
+  const openRouterAttempt = (): FallbackAttempt<string> => ({
+    label: 'OpenRouter',
+    run: (guard) => {
+      if (!openRouterKey) throw new Error(NO_KEY)
+      return openRouterRevise(openRouterKey, system, prompt, emit, guard, options)
+    }
+  })
+
   const slots = answerProviderOrder({
     provider,
     hasAnthropicKey: Boolean(apiKey),
@@ -454,61 +521,28 @@ function streamAttempts(
     hasQoderCli: qoderCliAvailable(),
     hasOpenRouterKey: Boolean(openRouterKey)
   })
+  if (secondaryProvider) {
+    const used = new Set<Provider>()
+    const addProvider = (targetProvider: Provider): void => {
+      if (used.has(targetProvider)) return
+      used.add(targetProvider)
+      add(targetProvider, providerAttempt(targetProvider))
+    }
+    addProvider(provider)
+    addProvider(secondaryProvider)
+    for (const slot of slots) {
+      if (slot === 'configured') addProvider(provider)
+      else if (slot === 'anthropic') addProvider('anthropic')
+      else if (slot === 'claude-cli') addProvider('claude-cli')
+      else if (slot === 'qoder') addProvider('qoder')
+      else if (slot === 'openrouter') add('openrouter', openRouterAttempt())
+    }
+    return attempts
+  }
   for (const slot of slots) {
     if (slot === 'configured') {
-      if (isCompatProvider(provider)) {
-        add('compat', {
-          label: compatProviderLabel(provider),
-          ...(provider === 'local' ? { timeoutMs: LOCAL_FIRST_RESPONSE_TIMEOUT_MS } : {}),
-          run: async (guard) => {
-            const target = await resolveCompatTarget(provider)
-            return compatRevise(
-              {
-                url: target.endpoint,
-                headers: target.headers,
-                model: target.model,
-                label: target.label,
-                host: target.host,
-                maxTokensField: target.maxTokensField,
-                includeUsage: target.includeUsage,
-                chatTemplateKwargs: target.chatTemplateKwargs,
-                textOnly: provider === 'local'
-              },
-              system,
-              prompt,
-              emit,
-              guard,
-              options
-            )
-          }
-        })
-      } else if (provider === 'bedrock') {
-        add('bedrock', {
-          label: 'Amazon Bedrock',
-          timeoutMs: NON_STREAM_TIMEOUT_MS,
-          run: async (guard) => {
-            const config = resolveBedrockConfig()
-            if (!config) {
-              throw new Error(
-                'SmartIDE is set to Amazon Bedrock, but no AWS credentials are saved. Add access keys in Settings.'
-              )
-            }
-            const result = await bedrockText({
-              config,
-              model: resolveBedrockModel(),
-              system,
-              prompt,
-              maxTokens: Math.min(options.maxTokens ?? MAX_TOKENS, 8192),
-              signal: guard.signal
-            })
-            if (result.text) {
-              guard.responded()
-              emit(result.text)
-            }
-            return result.text
-          }
-        })
-      }
+      if (isCompatProvider(provider)) add('compat', compatAttempt(provider))
+      else if (provider === 'bedrock') add('bedrock', bedrockAttempt())
     } else if (slot === 'anthropic') {
       add('anthropic', anthropicAttempt())
     } else if (slot === 'claude-cli') {
@@ -516,13 +550,7 @@ function streamAttempts(
     } else if (slot === 'qoder') {
       add('qoder', qoderAttempt())
     } else if (slot === 'openrouter') {
-      add('openrouter', {
-        label: 'OpenRouter',
-        run: (guard) => {
-          if (!openRouterKey) throw new Error(NO_KEY)
-          return openRouterRevise(openRouterKey, system, prompt, emit, guard, options)
-        }
-      })
+      add('openrouter', openRouterAttempt())
     }
   }
   return attempts
