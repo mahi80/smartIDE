@@ -1,6 +1,7 @@
 import type { ModelOption } from '../shared/types'
 
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
+export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models'
 export const OPENCODE_BASE_URL = 'https://opencode.ai/inference/openai/v1'
 export const OPENCODE_CHAT_URL = `${OPENCODE_BASE_URL}/chat/completions`
 export const OPENCODE_MODELS_URL = 'https://opencode.ai/inference/v1/models'
@@ -527,6 +528,49 @@ export function openRouterCompletionText(body: unknown): string {
 
 const OPENAI_EXCLUDE =
   /(embedding|tts|whisper|audio|dall-e|gpt-image|image|realtime|transcribe|moderation|sora|search|codex-mini|computer-use|babbage|davinci)/i
+
+interface OpenRouterModelRecord {
+  id?: unknown
+  name?: unknown
+  architecture?: { modality?: unknown; output_modalities?: unknown }
+}
+
+function openRouterSupportsChat(record: OpenRouterModelRecord): boolean {
+  const arch = record.architecture
+  if (!arch || typeof arch !== 'object') return true
+  if (Array.isArray(arch.output_modalities)) {
+    const outputs = arch.output_modalities
+      .filter((value): value is string => typeof value === 'string')
+      .map((value) => value.toLowerCase())
+    if (outputs.length) return outputs.includes('text')
+  }
+  if (typeof arch.modality === 'string' && arch.modality.includes('->')) {
+    const outputs = arch.modality
+      .split('->')[1]
+      .toLowerCase()
+      .split('+')
+      .map((part) => part.trim())
+    if (outputs.length) return outputs.includes('text')
+  }
+  return true
+}
+
+export function parseOpenRouterModels(body: unknown): ModelOption[] {
+  const data = (body as { data?: unknown })?.data
+  if (!Array.isArray(data)) return []
+  const seen = new Set<string>()
+  const models: ModelOption[] = []
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as OpenRouterModelRecord
+    const id = typeof record.id === 'string' ? record.id.trim() : ''
+    if (!id || seen.has(id) || !openRouterSupportsChat(record)) continue
+    seen.add(id)
+    const name = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : id
+    models.push({ id, displayName: name })
+  }
+  return models.sort((a, b) => a.id.localeCompare(b.id))
+}
 
 export function parseOpenAiModels(body: unknown): ModelOption[] {
   const data = (body as { data?: unknown })?.data

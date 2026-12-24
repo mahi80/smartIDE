@@ -20,6 +20,49 @@ async function openSettings(smart: SmartIde) {
 }
 
 test.describe('Settings — new provider credentials', () => {
+  test('shows OpenRouter fallback in Settings and saves its key and model', async ({ smart }) => {
+    await ensureSafeStorage(smart)
+    await smart.app.evaluate(({ net }) => {
+      ;(net as any).__realFetch = (net as any).fetch
+      ;(net as any).fetch = async (url: any, init: any) => {
+        if (String(url).startsWith('https://openrouter.ai/api/v1/models')) {
+          ;(globalThis as any).__openRouterModelsRequest = {
+            authorization: init?.headers?.Authorization
+          }
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: 'openrouter/auto', name: 'Auto Router', architecture: { output_modalities: ['text'] } },
+                { id: 'anthropic/claude-haiku-5.5', name: 'Anthropic: Claude Haiku 5.5', architecture: { output_modalities: ['text'] } },
+                { id: 'openai/gpt-6.2-sol', name: 'OpenAI: GPT 6.2 Sol', architecture: { output_modalities: ['text'] } }
+              ]
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+        return (net as any).__realFetch(url, init)
+      }
+    })
+    const panel = await openSettings(smart)
+    await expect(panel.locator('.field-label', { hasText: 'OpenRouter fallback' })).toBeVisible()
+    const select = panel.getByLabel('OpenRouter fallback model')
+    await expect(select).toHaveValue('openrouter/auto')
+    await panel.getByLabel('OpenRouter API key — automatic answer fallback').fill('sk-or-e2e-fake-key-12345')
+    await panel.getByRole('button', { name: 'Save OpenRouter key' }).click()
+    await expect(panel.getByText('OpenRouter fallback key encrypted and saved.')).toBeVisible()
+    const settingsFile = userDataFile(smart, 'settings.json')
+    const saved = readFileSync(settingsFile, 'utf8')
+    expect(saved).toContain('openRouterKeyEnc')
+    expect(saved).not.toContain('sk-or-e2e-fake-key-12345')
+    await expect(select.locator('option')).toHaveCount(3)
+    await select.selectOption('anthropic/claude-haiku-5.5')
+    await expect(panel.getByText('OpenRouter fallback model saved.')).toBeVisible()
+    await expect(select).toHaveValue('anthropic/claude-haiku-5.5')
+    expect(readFileSync(settingsFile, 'utf8')).toContain('"openRouterModel": "anthropic/claude-haiku-5.5"')
+    const request = await smart.app.evaluate(() => (globalThis as any).__openRouterModelsRequest)
+    expect(request.authorization).toBe('Bearer sk-or-e2e-fake-key-12345')
+  })
+
   test('validates, encrypts and saves OpenAI, Vertex and Bedrock credentials', async ({ smart }) => {
     await ensureSafeStorage(smart)
     const panel = await openSettings(smart)

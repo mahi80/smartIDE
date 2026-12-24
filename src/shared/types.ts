@@ -70,6 +70,12 @@ export interface ModelListResult {
   error?: string
 }
 
+export interface OpenRouterModelListResult {
+  ok: boolean
+  models: ModelOption[]
+  error?: string
+}
+
 export type HookEvent = 'preToolUse' | 'postToolUse'
 
 export interface HookDef {
@@ -121,6 +127,7 @@ export interface SettingsStatus {
   vertexModel: string
   groqKeySource: 'env' | 'stored' | 'none'
   openRouterKeySource: 'env' | 'stored' | 'none'
+  openRouterModel: string
   githubTokenSource: 'env' | 'stored' | 'none'
   gitlabTokenSource: 'env' | 'stored' | 'none'
   pgUrlSource: 'env' | 'stored' | 'none'
@@ -1707,6 +1714,8 @@ export interface SmartIdeApi {
     saveLocalBaseUrl(url: string): Promise<SaveResult>
     saveGroqKey(key: string): Promise<SaveResult>
     saveOpenRouterKey(key: string): Promise<SaveResult>
+    saveOpenRouterModel(model: string): Promise<SaveResult>
+    listOpenRouterModels(): Promise<OpenRouterModelListResult>
     saveOpenCodeKey(key: string): Promise<SaveResult>
     saveGeminiKey(key: string): Promise<SaveResult>
     savePrivacyShield(enabled: boolean): Promise<SaveResult>

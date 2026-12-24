@@ -4,10 +4,13 @@ import type { ModelOption } from '../shared/types'
 import {
   GEMINI_MODELS_URL,
   OPENCODE_MODELS_URL,
+  OPENROUTER_MODELS_URL,
   geminiHeaders,
+  openRouterHeaders,
   parseCopilotModels,
   parseGeminiModels,
   parseOpenAiModels,
+  parseOpenRouterModels,
   parseOpenCodeModels,
   parseVertexModels
 } from './openRouterCore'
@@ -28,7 +31,8 @@ import {
   resolveLocalModel,
   resolveOpenAiBaseUrl,
   resolveOpenAiKey,
-  resolveOpenCodeKey
+  resolveOpenCodeKey,
+  resolveOpenRouterKey
 } from './settings'
 
 export async function listAnthropicModels(): Promise<ModelOption[]> {
@@ -101,6 +105,37 @@ export async function listGeminiModels(): Promise<ModelOption[]> {
   const body = await response.json().catch(() => null)
   const models = parseGeminiModels(body)
   if (!models.length) throw new Error('Gemini returned no chat models.')
+  return models
+}
+
+export async function listOpenRouterModels(): Promise<ModelOption[]> {
+  const key = resolveOpenRouterKey()
+  const headers: Record<string, string> = key
+    ? { Accept: 'application/json', ...openRouterHeaders(key) }
+    : { Accept: 'application/json', 'X-Title': 'SmartIDE' }
+  let response: Awaited<ReturnType<typeof net.fetch>>
+  try {
+    response = await net.fetch(OPENROUTER_MODELS_URL, {
+      headers,
+      signal: AbortSignal.timeout(20_000)
+    })
+  } catch (error) {
+    throw new Error(
+      `Could not reach openrouter.ai to list models: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('The OpenRouter API key was rejected. Update it in Settings.')
+    }
+    if (response.status === 429) {
+      throw new Error('OpenRouter rate limited the model list (429). Try again shortly.')
+    }
+    throw new Error(`OpenRouter returned ${response.status} for its model list.`)
+  }
+  const body = await response.json().catch(() => null)
+  const models = parseOpenRouterModels(body)
+  if (!models.length) throw new Error('OpenRouter returned no chat models.')
   return models
 }
 

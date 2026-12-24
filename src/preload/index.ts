@@ -67,6 +67,7 @@ import type {
   MayaGuideRequest,
   Mode,
   ModelListResult,
+  OpenRouterModelListResult,
   OpenedFile,
   PhonePairing,
   PhoneStatus,
@@ -356,6 +357,10 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveGroqKey, key) as Promise<SaveResult>,
     saveOpenRouterKey: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveOpenRouterKey, key) as Promise<SaveResult>,
+    saveOpenRouterModel: (model: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveOpenRouterModel, model) as Promise<SaveResult>,
+    listOpenRouterModels: () =>
+      ipcRenderer.invoke(IPC.settingsListOpenRouterModels) as Promise<OpenRouterModelListResult>,
     saveOpenCodeKey: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveOpenCodeKey, key) as Promise<SaveResult>,
     saveGeminiKey: (key: string) =>

@@ -29,6 +29,7 @@ const DEFAULT_BEDROCK_MODEL = 'amazon.nova-pro-v1:0'
 interface StoredSettings {
   apiKeyEnc?: string
   openRouterKeyEnc?: string
+  openRouterModel?: string
   openCodeKeyEnc?: string
   geminiKeyEnc?: string
   openAiKeyEnc?: string
@@ -397,7 +398,11 @@ export function resolveOpenRouterKey(): string | null {
 }
 
 export function resolveOpenRouterModel(): string {
-  return process.env.SMARTIDE_OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL
+  return (
+    process.env.SMARTIDE_OPENROUTER_MODEL?.trim() ||
+    readSettings().openRouterModel?.trim() ||
+    DEFAULT_OPENROUTER_MODEL
+  )
 }
 
 function resolveGitToken(envNames: string[], stored: string | undefined): string | null {
@@ -575,6 +580,7 @@ export function getSettingsStatus(): SettingsStatus {
     vertexModel: resolveVertexModel(),
     groqKeySource: groqEnv ? 'env' : groqStored ? 'stored' : 'none',
     openRouterKeySource: openRouterEnv ? 'env' : openRouterStored ? 'stored' : 'none',
+    openRouterModel: resolveOpenRouterModel(),
     githubTokenSource: hasGithubEnv ? 'env' : githubStored ? 'stored' : 'none',
     gitlabTokenSource: hasGitlabEnv ? 'env' : gitlabStored ? 'stored' : 'none',
     pgUrlSource: pgEnv ? 'env' : pgStored ? 'stored' : 'none',
@@ -638,6 +644,15 @@ export function saveOpenRouterKey(key: string): SettingsStatus {
   }
   const settings = readSettings()
   settings.openRouterKeyEnc = safeStorage.encryptString(trimmed).toString('base64')
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveOpenRouterModel(model: string): SettingsStatus {
+  const settings = readSettings()
+  const trimmed = model.trim()
+  if (trimmed) settings.openRouterModel = trimmed
+  else delete settings.openRouterModel
   writeSettings(settings)
   return getSettingsStatus()
 }

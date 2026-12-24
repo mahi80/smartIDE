@@ -10,6 +10,7 @@ import {
   openRouterDataPayload,
   parseGeminiModels,
   parseOpenCodeModels,
+  parseOpenRouterModels,
   readOpenRouterStream,
   toOpenRouterMessages,
   toOpenRouterTools
@@ -294,6 +295,26 @@ test('OpenCode model list marks free models first and skips non-chat entries', (
     { id: 'paid-model', displayName: 'Paid Model' }
   ])
   assert.deepEqual(parseOpenCodeModels(null), [])
+})
+
+test('OpenRouter model list keeps text-output chat models with names and drops the rest', () => {
+  const models = parseOpenRouterModels({
+    data: [
+      { id: 'openrouter/auto', name: 'Auto Router', architecture: { modality: 'text->text', output_modalities: ['text'] } },
+      { id: 'anthropic/claude-haiku-5.5', name: 'Anthropic: Claude Haiku 5.5', architecture: { modality: 'text+image->text' } },
+      { id: 'openai/gpt-6.2-sol', architecture: { output_modalities: ['text'] } },
+      { id: 'openai/text-embedding-4', name: 'Embedding', architecture: { output_modalities: ['embeddings'] } },
+      { id: 'vendor/image-only', name: 'Image', architecture: { modality: 'text->image' } },
+      { id: 'openrouter/auto', name: 'Duplicate' },
+      { id: '', name: 'No id' }
+    ]
+  })
+  assert.deepEqual(models, [
+    { id: 'anthropic/claude-haiku-5.5', displayName: 'Anthropic: Claude Haiku 5.5' },
+    { id: 'openai/gpt-6.2-sol', displayName: 'openai/gpt-6.2-sol' },
+    { id: 'openrouter/auto', displayName: 'Auto Router' }
+  ])
+  assert.deepEqual(parseOpenRouterModels(null), [])
 })
 
 test('OpenCode headers carry the bearer key without OpenRouter headers', () => {

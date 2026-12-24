@@ -42,9 +42,9 @@ const GROQ_HINTS: Record<SettingsStatus['groqKeySource'], string> = {
 
 const OPENROUTER_HINTS: Record<SettingsStatus['openRouterKeySource'], string> = {
   env: 'Using OPENROUTER_API_KEY from the environment. It overrides any saved key.',
-  stored: 'OpenRouter fallback is saved and encrypted for this user account.',
+  stored: 'OpenRouter fallback key is saved and encrypted for this user account.',
   none:
-    'Optional. If a Claude request fails — or no Anthropic key is set — answers are retried through OpenRouter (openrouter/auto).'
+    'Optional. If the primary LLM fails — or no Anthropic key is set — answers are retried through OpenRouter with the model selected below (default openrouter/auto).'
 }
 
 const GITHUB_HINTS: Record<SettingsStatus['githubTokenSource'], string> = {
@@ -242,6 +242,10 @@ function formatExpiry(timestamp: number): string {
 export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElement {
   const [keyDraft, setKeyDraft] = useState('')
   const [openRouterDraft, setOpenRouterDraft] = useState('')
+  const [openRouterModel, setOpenRouterModel] = useState('')
+  const [openRouterModels, setOpenRouterModels] = useState<ModelOption[]>([])
+  const [openRouterModelsLoading, setOpenRouterModelsLoading] = useState(false)
+  const [openRouterModelsError, setOpenRouterModelsError] = useState<string | null>(null)
   const [openCodeDraft, setOpenCodeDraft] = useState('')
   const [geminiDraft, setGeminiDraft] = useState('')
   const [openAiDraft, setOpenAiDraft] = useState('')
@@ -389,6 +393,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     if (!status) return
     setProvider(status.provider)
     setSelectedModel(providerModel(status, status.provider))
+    setOpenRouterModel(status.openRouterModel)
     setSecondaryProvider(status.secondaryProvider)
     setSecondarySelectedModel(
       status.secondaryProvider ? providerModel(status, status.secondaryProvider) : ''
@@ -617,6 +622,25 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     }
     void loadSecondaryModels(secondaryProvider)
   }, [secondaryProvider, loadSecondaryModels])
+
+  const loadOpenRouterModels = useCallback(async (): Promise<void> => {
+    setOpenRouterModelsLoading(true)
+    setOpenRouterModelsError(null)
+    try {
+      const result = await window.smartide.settings.listOpenRouterModels()
+      setOpenRouterModels(result.models)
+      if (!result.ok) setOpenRouterModelsError(result.error ?? 'Could not load OpenRouter models.')
+    } catch (error) {
+      setOpenRouterModelsError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setOpenRouterModelsLoading(false)
+    }
+  }, [])
+
+  const openRouterKeyConfigured = Boolean(status && status.openRouterKeySource !== 'none')
+  useEffect(() => {
+    if (openRouterKeyConfigured) void loadOpenRouterModels()
+  }, [openRouterKeyConfigured, loadOpenRouterModels])
 
   useEffect(() => {
     let alive = true
@@ -1189,6 +1213,21 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     }
   }
 
+  const chooseOpenRouterModel = async (modelId: string): Promise<void> => {
+    if (!modelId || saving) return
+    setOpenRouterModel(modelId)
+    setSaving(true)
+    const result = await window.smartide.settings.saveOpenRouterModel(modelId)
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setMessage('OpenRouter fallback model saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the OpenRouter fallback model.')
+      if (status) setOpenRouterModel(status.openRouterModel)
+    }
+  }
+
   const chooseRuntime = async (next: RuntimeKind, nextDistro?: string): Promise<void> => {
     if (saving) return
     const targetDistro = nextDistro ?? distro ?? wsl?.defaultDistro ?? ''
@@ -1222,6 +1261,10 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           ...secondaryModels
         ]
       : secondaryModels
+  const openRouterOptions =
+    openRouterModel && !openRouterModels.some((model) => model.id === openRouterModel)
+      ? [{ id: openRouterModel, displayName: `${openRouterModel} (current)` }, ...openRouterModels]
+      : openRouterModels
 
   const activateLicence = async (): Promise<void> => {
     setLicenseBusy(true)
@@ -2002,6 +2045,69 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           </>
         )}
 
+        <span className="field-label">OpenRouter fallback</span>
+        <p className="hint">
+          Optional automatic fallback for assistant answers. If the primary or secondary LLM
+          fails — or no Anthropic key is set — SmartIDE retries through OpenRouter with the model
+          selected here.
+        </p>
+        <label className="field">
+          <span>OpenRouter API key — automatic answer fallback</span>
+          <input
+            type="password"
+            value={openRouterDraft}
+            onChange={(event) => setOpenRouterDraft(event.target.value)}
+            placeholder={
+              status && status.openRouterKeySource !== 'none'
+                ? 'Paste a new key to replace the saved one'
+                : 'sk-or-...'
+            }
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="hint">{status ? OPENROUTER_HINTS[status.openRouterKeySource] : 'Checking…'}</p>
+        <button className="ghost wide" onClick={saveOpenRouter} disabled={saving}>
+          Save OpenRouter key
+        </button>
+        <label className="field">
+          <span>OpenRouter fallback model</span>
+          <select
+            aria-label="OpenRouter fallback model"
+            value={openRouterModel}
+            onChange={(event) => void chooseOpenRouterModel(event.target.value)}
+            disabled={saving || openRouterModelsLoading || openRouterOptions.length === 0}
+          >
+            {openRouterOptions.length === 0 && (
+              <option value="">{openRouterModelsLoading ? 'Loading…' : 'No models'}</option>
+            )}
+            {openRouterOptions.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.displayName}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="model-row">
+          <button
+            className="ghost"
+            onClick={() => void loadOpenRouterModels()}
+            disabled={saving || openRouterModelsLoading}
+          >
+            {openRouterModelsLoading ? 'Loading OpenRouter models…' : 'Refresh OpenRouter models'}
+          </button>
+          <span className="hint">
+            {openRouterModelsLoading
+              ? 'Reading the OpenRouter model list…'
+              : `${openRouterModels.length} available`}
+          </span>
+        </div>
+        {openRouterModelsError && <p className="hint warn">{openRouterModelsError}</p>}
+        <p className="hint">
+          Used only by the OpenRouter fallback; the primary and secondary LLMs keep their own
+          models. Env override: SMARTIDE_OPENROUTER_MODEL.
+        </p>
+
         <span className="field-label">Provider keys &amp; credentials</span>
         <p className="hint">
           Only the selected primary and secondary LLMs are shown. Paste a key or credential and
@@ -2013,27 +2119,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         </div>
 
         <details className="settings-advanced">
-          <summary>More keys &amp; integrations (OpenRouter, Groq, GitHub, GitLab, PostgreSQL)</summary>
-
-          <label className="field">
-            <span>OpenRouter API key — automatic answer fallback</span>
-            <input
-              type="password"
-              value={openRouterDraft}
-              onChange={(event) => setOpenRouterDraft(event.target.value)}
-              placeholder={
-                status && status.openRouterKeySource !== 'none'
-                  ? 'Paste a new key to replace the saved one'
-                  : 'sk-or-...'
-              }
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </label>
-          <p className="hint">{status ? OPENROUTER_HINTS[status.openRouterKeySource] : 'Checking…'}</p>
-          <button className="ghost wide" onClick={saveOpenRouter} disabled={saving}>
-            Save OpenRouter key
-          </button>
+          <summary>More keys &amp; integrations (Groq, GitHub, GitLab, PostgreSQL)</summary>
 
           <label className="field">
             <span>Groq API key — speech-to-text fallback</span>

@@ -52,6 +52,7 @@ import type {
   MeetStatus,
   Mode,
   ModelListResult,
+  OpenRouterModelListResult,
   OpenedFile,
   ProjectCreateRequest,
   ProjectCreateResult,
@@ -150,6 +151,7 @@ import {
   listLocalModels,
   listOpenAiModels,
   listOpenCodeModels,
+  listOpenRouterModels,
   listVertexModels
 } from './models'
 import { listClaudeCliModels } from './claudeCli'
@@ -197,6 +199,7 @@ import {
   saveModel,
   saveOpenCodeKey,
   saveOpenRouterKey,
+  saveOpenRouterModel,
   saveOtelEndpoint,
   saveLocalBaseUrl,
   saveOverlayClickThrough,
@@ -3631,6 +3634,52 @@ function registerIpc(): void {
         return {
           ok: false,
           status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsSaveOpenRouterModel,
+    (_event, modelName: unknown): SaveResult => {
+      if (collabGuest?.isActive) {
+        return { ok: false, status: getSettingsStatus(), error: 'Settings are host-only in a shared session.' }
+      }
+      try {
+        return { ok: true, status: saveOpenRouterModel(String(modelName ?? '')) }
+      } catch (error) {
+        return {
+          ok: false,
+          status: getSettingsStatus(),
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.settingsListOpenRouterModels,
+    async (): Promise<OpenRouterModelListResult> => {
+      if (collabGuest?.isActive) {
+        return {
+          ok: false,
+          models: [],
+          error: 'Model settings are host-only in a shared session.'
+        }
+      }
+      const current = getSettingsStatus().openRouterModel
+      const currentOption = { id: current, displayName: `${current} (current)` }
+      try {
+        const models = await listOpenRouterModels()
+        return {
+          ok: true,
+          models: models.some((model) => model.id === current) ? models : [currentOption, ...models]
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          models: [currentOption],
           error: error instanceof Error ? error.message : String(error)
         }
       }

@@ -78,6 +78,8 @@ export const IPC = {
   settingsSaveModel: 'settings:save-model',
   settingsSaveGroqKey: 'settings:save-groq-key',
   settingsSaveOpenRouterKey: 'settings:save-openrouter-key',
+  settingsSaveOpenRouterModel: 'settings:save-openrouter-model',
+  settingsListOpenRouterModels: 'settings:list-openrouter-models',
   settingsSaveOpenCodeKey: 'settings:save-opencode-key',
   settingsSaveGeminiKey: 'settings:save-gemini-key',
   settingsSaveOpenAiKey: 'settings:save-openai-key',
