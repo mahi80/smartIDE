@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import {
@@ -273,7 +273,8 @@ test.describe('projects and file tree', () => {
     const mirror = mkdtempSync(join(tmpdir(), 'smartide-e2e-newproj-mirror-'))
     const bare = join(mirror, `${name}.git`)
     git('init', '-q', '--bare', '-b', 'main', bare)
-    const parent = mkdtempSync(join(tmpdir(), 'smartide-e2e-newproj-parent-'))
+    const parent = makeProject({ 'legacy.txt': 'legacy\n' }, { git: true })
+    gitOut(parent, 'remote', 'add', 'origin', 'https://github.com/legacy/int.git')
     const smart = await launchSmartIde(fake, { env: { GITHUB_TOKEN: 'ghp_e2e_fake_token' } })
     try {
       writeGitHubMirrorConfig(smart.home, mirror)
@@ -289,6 +290,7 @@ test.describe('projects and file tree', () => {
       await expect(sheet.getByLabel('Project location')).toHaveValue(parent)
       await sheet.getByLabel('Copy to GitHub').check()
       await sheet.getByLabel('GitHub repository name').fill(name)
+      await sheet.getByLabel('Private repository').uncheck()
       await sheet.getByRole('button', { name: 'Create & copy to GitHub' }).click()
 
       await expect(smart.ide.locator('.ide-sheet')).toHaveCount(0, { timeout: 30_000 })
@@ -304,12 +306,22 @@ test.describe('projects and file tree', () => {
         `https://github.com/e2e/${name}.git`
       )
       expect(gitOut(root, 'log', '-1', '--pretty=%s')).toBe('Initial commit')
+      expect(gitOut(parent, 'config', '--get', 'remote.origin.url')).toBe(
+        'https://github.com/legacy/int.git'
+      )
       expect(gitOut(mirror, '--git-dir', bare, 'ls-tree', '-r', '--name-only', 'HEAD')).toBe(
         'README.md'
       )
       const request = await smart.app.evaluate(() => (globalThis as any).__createdRepoRequest)
       expect(request.url).toBe('https://api.github.com/user/repos')
-      expect(request.body).toEqual({ name, private: true, auto_init: false })
+      expect(request.body).toEqual({ name, private: false, auto_init: false })
+
+      await smart.ide.locator('.ide-actions').getByRole('button', { name: 'Git' }).click()
+      const gitSheet = smart.ide.locator('.ide-sheet')
+      await expect(gitSheet.getByRole('heading', { name: 'Git' })).toBeVisible()
+      await expect(gitSheet.locator('.git-branch')).toHaveText('main')
+      await expect(gitSheet.locator('.git-remote')).toContainText(`${name}.git`)
+      await expect(gitSheet.locator('.git-remote')).not.toContainText('legacy/int')
     } finally {
       await smart.close()
     }
@@ -345,6 +357,58 @@ test.describe('projects and file tree', () => {
       expect(gitOut(mirror, '--git-dir', bare, 'ls-tree', '-r', '--name-only', 'HEAD')).toContain(
         'hello.py'
       )
+    } finally {
+      await smart.close()
+    }
+  })
+
+  test('Add Project copies a folder inside another repo to its own public GitHub repo', async ({ fake }) => {
+    const repoName = 'nested-public-copy'
+    const mirror = mkdtempSync(join(tmpdir(), 'smartide-e2e-nested-mirror-'))
+    const bare = join(mirror, `${repoName}.git`)
+    git('init', '-q', '--bare', '-b', 'main', bare)
+    const parent = makeProject({ 'legacy.txt': 'legacy\n' }, { git: true })
+    gitOut(parent, 'remote', 'add', 'origin', 'https://github.com/legacy/int.git')
+    const root = join(parent, repoName)
+    mkdirSync(root)
+    writeFileSync(join(root, 'hello.py'), 'print("nested")\n')
+    const smart = await launchSmartIde(fake, { env: { GITHUB_TOKEN: 'ghp_e2e_fake_token' } })
+    try {
+      writeGitHubMirrorConfig(smart.home, mirror)
+      await mockCreateGithubRepo(smart, repoName)
+
+      await smart.ide.getByRole('button', { name: 'Add Project' }).click()
+      const sheet = smart.ide.locator('.ide-sheet')
+      await sheet.getByLabel('Copy to GitHub').check()
+      await sheet.getByLabel('GitHub repository name').fill(repoName)
+      await sheet.getByLabel('Private repository').uncheck()
+      await smart.pickOpen([root])
+      await sheet.getByRole('button', { name: 'Choose folder & open' }).click()
+
+      await expect(smart.ide.locator('.ide-sheet')).toHaveCount(0, { timeout: 30_000 })
+      await expect(smart.ide.locator('.ide-project-title')).toHaveText(repoName)
+      await expect(smart.ide.locator('.ide-foot')).toContainText(
+        `${repoName} opened. Created e2e/${repoName} on GitHub and pushed main.`
+      )
+      const request = await smart.app.evaluate(() => (globalThis as any).__createdRepoRequest)
+      expect(request.url).toBe('https://api.github.com/user/repos')
+      expect(request.body).toEqual({ name: repoName, private: false, auto_init: false })
+      expect(gitOut(root, 'config', '--get', 'remote.origin.url')).toBe(
+        `https://github.com/e2e/${repoName}.git`
+      )
+      expect(gitOut(parent, 'config', '--get', 'remote.origin.url')).toBe(
+        'https://github.com/legacy/int.git'
+      )
+      expect(gitOut(mirror, '--git-dir', bare, 'ls-tree', '-r', '--name-only', 'HEAD')).toBe(
+        'hello.py'
+      )
+
+      await smart.ide.locator('.ide-actions').getByRole('button', { name: 'Git' }).click()
+      const gitSheet = smart.ide.locator('.ide-sheet')
+      await expect(gitSheet.getByRole('heading', { name: 'Git' })).toBeVisible()
+      await expect(gitSheet.locator('.git-branch')).toHaveText('main')
+      await expect(gitSheet.locator('.git-remote')).toContainText(`${repoName}.git`)
+      await expect(gitSheet.locator('.git-remote')).not.toContainText('legacy/int')
     } finally {
       await smart.close()
     }

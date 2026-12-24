@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { expect, fixtureGitEnv, gitOut, launchSmartIde, makeProject, openProject, test } from './support/app'
@@ -43,6 +43,17 @@ test.describe('Git panel', () => {
     const sheet = await openGit(smart, makeProject({ 'a.txt': 'a' }))
     await expect(sheet).toContainText('This folder is not a Git repository.')
     await expect(sheet).toContainText('Add a GitHub or GitLab token in Settings to create a new repository')
+  })
+
+  test('a plain folder inside another repository is not shown as the parent repo', async ({ smart }) => {
+    const parent = makeProject({ 'legacy.txt': 'legacy' }, { git: true })
+    gitOut(parent, 'remote', 'add', 'origin', 'https://github.com/legacy/int.git')
+    const child = join(parent, 'nested-project')
+    mkdirSync(child)
+    writeFileSync(join(child, 'a.txt'), 'a')
+    const sheet = await openGit(smart, child)
+    await expect(sheet).toContainText('This folder is not a Git repository.')
+    await expect(sheet).not.toContainText('legacy/int')
   })
 
   test('creates a new GitHub repository from a plain folder and pushes it', async ({ fake }) => {

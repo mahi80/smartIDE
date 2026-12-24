@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { delimiter, dirname, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type {
   CloudProvider,
@@ -89,6 +90,15 @@ async function identityArgs(dir: string): Promise<string[]> {
   }
 }
 
+function scopedGitEnv(root: string, env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const base = env ?? cleanChildEnv(process.env, { GIT_TERMINAL_PROMPT: '0' })
+  const parent = dirname(resolve(root))
+  const ceiling = [parent, base.GIT_CEILING_DIRECTORIES].filter(Boolean).join(delimiter)
+  return { ...base, GIT_CEILING_DIRECTORIES: ceiling }
+}
+
+// GIT_CEILING_DIRECTORIES stops discovery at the project's parent, so a plain project
+// folder nested inside another repository is not mistaken for that ancestor repo.
 async function git(
   root: string,
   args: string[],
@@ -101,7 +111,7 @@ async function git(
       ['-c', 'core.safecrlf=false', '-c', 'core.fsmonitor=false', ...args],
       {
         cwd: root,
-        env: env ?? cleanChildEnv(process.env, { GIT_TERMINAL_PROMPT: '0' }),
+        env: scopedGitEnv(root, env),
         windowsHide: true,
         timeout,
         maxBuffer: 16 * 1024 * 1024
