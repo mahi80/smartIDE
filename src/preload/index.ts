@@ -81,6 +81,8 @@ import type {
   WorkspaceCheckpoint,
   CheckpointRestoreResult,
   PluginCatalogResult,
+  ProjectCreateRequest,
+  ProjectCreateResult,
   ProjectTree,
   Provider,
   PullRequestResult,
@@ -286,6 +288,9 @@ contextBridge.exposeInMainWorld('smartide', {
   openFolder: () => ipcRenderer.invoke(IPC.projectOpen) as Promise<ProjectTree | null>,
   scanProject: (path: string) =>
     ipcRenderer.invoke(IPC.projectScan, path) as Promise<ProjectTree | null>,
+  createProject: (request: ProjectCreateRequest) =>
+    ipcRenderer.invoke(IPC.projectCreate, request) as Promise<ProjectCreateResult>,
+  projectDefaultDir: () => ipcRenderer.invoke(IPC.projectDefaultDir) as Promise<string>,
   saveFile: (path: string | null, content: string, suggestedName: string) =>
     ipcRenderer.invoke(IPC.fileSave, path, content, suggestedName) as Promise<SavedFile | null>,
   dockerStatus: () => ipcRenderer.invoke(IPC.dockerStatus) as Promise<DockerStatus>,

@@ -53,6 +53,8 @@ import type {
   Mode,
   ModelListResult,
   OpenedFile,
+  ProjectCreateRequest,
+  ProjectCreateResult,
   ProjectTree,
   Provider,
   PullRequestResult,
@@ -155,6 +157,7 @@ import { PhoneBridge } from './phone/bridge'
 import { backupDesignDoc, ensurePrep, readDesignDoc, readPrepDoc, saveDesignDoc } from './prep'
 import { runInterviewEval } from './interviewEval'
 import { scanProject } from './project'
+import { createProjectOnDisk } from './projectCreate'
 import { PythonKernel } from './python'
 import { listQoderModels } from './qoder'
 import {
@@ -685,7 +688,8 @@ function configureMenu(): void {
   )
 }
 
-const MAX_WATCH_BYTES = 2_000_000
+const MAX_EDITOR_FILE_BYTES = 25_000_000
+const MAX_WATCH_BYTES = MAX_EDITOR_FILE_BYTES
 
 function watchEditorFile(path: string | null): void {
   if (path === watchedEditorPath) return
@@ -3119,8 +3123,8 @@ function registerIpc(): void {
         {
           name: 'Code',
           extensions: [
-            'py', 'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'json', 'md', 'markdown', 'txt',
-            'css', 'scss', 'html', 'htm', 'csv', 'tsv', 'yml', 'yaml', 'sql', 'toml', 'ini',
+            'py', 'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'json', 'jsonl', 'ndjson', 'md', 'markdown', 'mdx', 'txt',
+            'css', 'scss', 'html', 'htm', 'csv', 'tsv', 'tab', 'yml', 'yaml', 'sql', 'toml', 'ini',
             'sh', 'ps1', 'bat', 'java', 'kt', 'go', 'rs', 'c', 'h', 'cpp', 'hpp', 'rb', 'php',
             'xml', 'gradle'
           ]
@@ -3162,7 +3166,9 @@ function registerIpc(): void {
     if (typeof filePath !== 'string' || !filePath) return null
     if (collabGuest?.isActive) return collabGuest.readFile(filePath)
     const buffer = await readFile(filePath)
-    if (buffer.length > 2_000_000) throw new Error('File is larger than 2 MB.')
+    if (buffer.length > MAX_EDITOR_FILE_BYTES) {
+      throw new Error(`File is larger than ${Math.round(MAX_EDITOR_FILE_BYTES / 1_000_000)} MB.`)
+    }
     if (buffer.includes(0)) throw new Error('Binary files cannot be opened in the editor.')
     return { path: filePath, name: basename(filePath), content: buffer.toString('utf8') }
   })
@@ -3195,6 +3201,20 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(
+    IPC.projectCreate,
+    async (_event, request: unknown): Promise<ProjectCreateResult> => {
+      if (collabGuest?.isActive) {
+        throw new Error('Creating projects is host-only in a shared session.')
+      }
+      return createProjectOnDisk((request ?? {}) as ProjectCreateRequest)
+    }
+  )
+
+  ipcMain.handle(IPC.projectDefaultDir, () =>
+    collabGuest?.isActive ? '' : app.getPath('desktop')
+  )
+
+  ipcMain.handle(
     IPC.fileSave,
     async (_event, currentPath: unknown, content: unknown, suggestedName: unknown): Promise<SavedFile | null> => {
       if (collabGuest?.isActive) {
@@ -3217,9 +3237,10 @@ function registerIpc(): void {
           defaultPath: join(app.getPath('documents'), name),
           filters: [
             { name: 'Python', extensions: ['py'] },
-            { name: 'Markdown', extensions: ['md', 'markdown'] },
-            { name: 'CSV', extensions: ['csv', 'tsv'] },
+            { name: 'Markdown', extensions: ['md', 'markdown', 'mdx'] },
+            { name: 'CSV', extensions: ['csv', 'tsv', 'tab'] },
             { name: 'JSON', extensions: ['json'] },
+            { name: 'JSON Lines', extensions: ['jsonl', 'ndjson'] },
             { name: 'Text', extensions: ['txt'] },
             { name: 'All files', extensions: ['*'] }
           ]
@@ -3402,7 +3423,7 @@ function registerIpc(): void {
     const parent = dialogParent()
     if (!parent) return null
     const picked = await dialog.showOpenDialog(parent, {
-      title: 'Choose where to clone',
+      title: 'Choose a folder',
       properties: ['openDirectory', 'createDirectory']
     })
     if (picked.canceled) return null

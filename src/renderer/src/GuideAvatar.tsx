@@ -13,7 +13,7 @@ const HOVER_HINTS: Record<string, string> = {
 
 const CLICK_REACTIONS: Record<string, string> = {
   settings: 'Settings is open. Choose a Backend and save its key or credentials.',
-  ide: 'Opening the IDE. Click Add Project to pick a folder.',
+  ide: 'Opening the IDE. Click Add Project to open a folder or create a new Git project.',
   ask: 'Type a question and press Enter. I will tick this step when the answer arrives.'
 }
 
@@ -224,7 +224,7 @@ export function GuideAvatar({
     {
       id: 'project',
       title: 'Add a project',
-      body: 'In the IDE, click Add Project and choose the folder you want to work in.'
+      body: 'In the IDE, click Add Project to open an existing folder or create a new Git project, optionally copied to GitHub.'
     },
     {
       id: 'model',

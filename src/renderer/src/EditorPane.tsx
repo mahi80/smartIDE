@@ -23,7 +23,7 @@ import { yaml } from '@codemirror/lang-yaml'
 import { oneDark } from '@codemirror/theme-one-dark'
 import type { EditorSnapshot, HighlightTarget, PythonResult } from '../../shared/types'
 import { aiCompletion } from './aiComplete'
-import { CsvTable } from './DataViews'
+import { CsvTable, JsonlTable } from './DataViews'
 import { MarkdownLite } from './MarkdownLite'
 import { NotebookView } from './NotebookView'
 import { PdfViewer } from './PdfViewer'
@@ -152,6 +152,10 @@ function isCsv(name: string): boolean {
   return /\.(csv|tsv|tab)$/i.test(name)
 }
 
+function isJsonl(name: string): boolean {
+  return /\.(jsonl|ndjson)$/i.test(name)
+}
+
 function isPdf(name: string): boolean {
   return /\.pdf$/i.test(name)
 }
@@ -169,7 +173,7 @@ function dockerKindFor(name: string): 'dockerfile' | 'compose' | null {
 function defaultMode(name: string): TabMode {
   if (isPdf(name)) return 'pdf'
   if (isNotebook(name)) return 'notebook'
-  return isCsv(name) ? 'table' : 'edit'
+  return isCsv(name) || isJsonl(name) ? 'table' : 'edit'
 }
 
 function languageFor(name: string): Extension {
@@ -224,6 +228,7 @@ function placeholderFor(name: string): string {
   }
   if (isMarkdown(name)) return `Markdown file — use Preview to render it. ${MOD}+S saves.`
   if (isCsv(name)) return 'Comma-separated values — switch to Raw to edit the text.'
+  if (isJsonl(name)) return 'JSON Lines — switch to Raw to edit the records.'
   return `Edit ${name}. ${MOD}+S saves · ${MOD}+W closes the tab · ${MOD}+Enter runs (Python).`
 }
 
@@ -983,6 +988,8 @@ export function EditorPane({
 
   const dockerKind = activeTab ? dockerKindFor(activeTab.name) : null
   const csvTab = activeTab ? isCsv(activeTab.name) : false
+  const jsonlTab = activeTab ? isJsonl(activeTab.name) : false
+  const tableTab = csvTab || jsonlTab
   const markdownTab = activeTab ? isMarkdown(activeTab.name) : false
   const notebookTab = activeTab ? isNotebook(activeTab.name) : false
   const pdfTab = activeTab ? isPdf(activeTab.name) : false
@@ -1042,12 +1049,12 @@ export function EditorPane({
           {activeTab?.dirty ? ' •' : ''}
         </span>
         <div className="code-actions">
-          {csvTab && (
+          {tableTab && (
             <>
               <button
                 className={mode === 'table' ? 'on' : undefined}
                 onClick={() => setTabMode('table')}
-                title="View as a table"
+                title={jsonlTab ? 'View one JSON record per row' : 'View as a table'}
               >
                 Table
               </button>
@@ -1130,7 +1137,11 @@ export function EditorPane({
           </div>
         )}
         {mode === 'table' && activeTab && (
-          <CsvTable text={viewText} name={activeTab.name} />
+          jsonlTab ? (
+            <JsonlTable text={viewText} name={activeTab.name} />
+          ) : (
+            <CsvTable text={viewText} name={activeTab.name} />
+          )
         )}
         {mode === 'notebook' && activeTab && (
           <NotebookView text={viewText} name={activeTab.name} />

@@ -356,6 +356,24 @@ export interface CloudPublishResult {
   message: string
 }
 
+export interface ProjectCreateRequest {
+  parentDir: string
+  name: string
+  initGit: boolean
+  publish?: {
+    provider: CloudProvider
+    repoName: string
+    isPrivate: boolean
+  }
+}
+
+export interface ProjectCreateResult {
+  path: string
+  tree: ProjectTree
+  message: string
+  warning?: string
+}
+
 export interface GitChange {
   path: string
   status: string
@@ -1636,6 +1654,8 @@ export interface SmartIdeApi {
   readFileBase64(path: string): Promise<{ path: string; name: string; base64: string; size: number } | null>
   openFolder(): Promise<ProjectTree | null>
   scanProject(path: string): Promise<ProjectTree | null>
+  createProject(request: ProjectCreateRequest): Promise<ProjectCreateResult>
+  projectDefaultDir(): Promise<string>
   saveFile(
     path: string | null,
     content: string,

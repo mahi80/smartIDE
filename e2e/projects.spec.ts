@@ -1,5 +1,65 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { expect, launchSmartIde, makeProject, openProject, test, treeRow } from './support/app'
+import {
+  expect,
+  fixtureGitEnv,
+  gitOut,
+  launchSmartIde,
+  makeProject,
+  openProject,
+  test,
+  treeRow
+} from './support/app'
+
+function git(...args: string[]): string {
+  return execFileSync('git', args, { encoding: 'utf8', env: fixtureGitEnv() }).trim()
+}
+
+function writeGitHubMirrorConfig(home: string, mirror: string): void {
+  writeFileSync(
+    join(home, '.gitconfig'),
+    [
+      '[user]',
+      '\tname = E2E Tester',
+      '\temail = e2e@example.invalid',
+      '[init]',
+      '\tdefaultBranch = main',
+      `[url "file://${mirror.replace(/\\/g, '/')}/"]`,
+      '\tinsteadOf = https://github.com/e2e/',
+      ''
+    ].join('\n')
+  )
+}
+
+async function mockCreateGithubRepo(
+  smart: Awaited<ReturnType<typeof launchSmartIde>>,
+  repoName: string
+): Promise<void> {
+  await smart.app.evaluate((_electron, name) => {
+    ;(globalThis as any).fetch = async (url: any, init: any) => {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      ;(globalThis as any).__createdRepoRequest = {
+        url: String(url),
+        method: init?.method,
+        body
+      }
+      return new Response(
+        JSON.stringify({
+          id: 1,
+          name,
+          full_name: `e2e/${name}`,
+          clone_url: `https://github.com/e2e/${name}.git`,
+          private: Boolean(body.private),
+          description: null,
+          default_branch: 'main'
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+  }, repoName)
+}
 
 const files = {
   'main.py': 'print("hello")\n',
@@ -32,6 +92,10 @@ test.describe('projects and file tree', () => {
   test('cancelling the folder picker changes nothing', async ({ smart }) => {
     await smart.pickOpen(null)
     await smart.ide.getByRole('button', { name: 'Open Folder' }).click()
+    const sheet = smart.ide.locator('.ide-sheet')
+    await expect(sheet.getByRole('heading', { name: 'Add project' })).toBeVisible()
+    await sheet.getByRole('button', { name: 'Choose folder & open' }).click()
+    await expect(sheet).toBeVisible()
     await expect(smart.ide.locator('.ide-path')).toHaveText('No folder open')
     await expect(smart.ide.locator('.ide-project-row')).toHaveCount(0)
   })
@@ -59,6 +123,8 @@ test.describe('projects and file tree', () => {
     await openProject(smart, root)
     await smart.pickOpen([root])
     await smart.ide.getByRole('button', { name: 'Add Project' }).click()
+    const sheet = smart.ide.locator('.ide-sheet')
+    await sheet.getByRole('button', { name: 'Choose folder & open' }).click()
     await expect(smart.ide.locator('.ide-foot')).toContainText(`${basename(root)} is already open.`)
     await expect(smart.ide.locator('.ide-project-row')).toHaveCount(1)
   })
@@ -199,6 +265,88 @@ test.describe('projects and file tree', () => {
       await expect(treeRow(second, 'main.py')).toBeVisible()
     } finally {
       await second.app.close()
+    }
+  })
+
+  test('Add Project creates a new Git project and copies it to GitHub', async ({ fake }) => {
+    const name = 'new-git-project'
+    const mirror = mkdtempSync(join(tmpdir(), 'smartide-e2e-newproj-mirror-'))
+    const bare = join(mirror, `${name}.git`)
+    git('init', '-q', '--bare', '-b', 'main', bare)
+    const parent = mkdtempSync(join(tmpdir(), 'smartide-e2e-newproj-parent-'))
+    const smart = await launchSmartIde(fake, { env: { GITHUB_TOKEN: 'ghp_e2e_fake_token' } })
+    try {
+      writeGitHubMirrorConfig(smart.home, mirror)
+      await mockCreateGithubRepo(smart, name)
+
+      await smart.ide.getByRole('button', { name: 'Add Project' }).click()
+      const sheet = smart.ide.locator('.ide-sheet')
+      await expect(sheet.getByRole('heading', { name: 'Add project' })).toBeVisible()
+      await sheet.getByRole('tab', { name: 'New project' }).click()
+      await sheet.getByLabel('Project name').fill(name)
+      await smart.pickOpen([parent])
+      await sheet.getByRole('button', { name: 'Choose…' }).click()
+      await expect(sheet.getByLabel('Project location')).toHaveValue(parent)
+      await sheet.getByLabel('Copy to GitHub').check()
+      await sheet.getByLabel('GitHub repository name').fill(name)
+      await sheet.getByRole('button', { name: 'Create & copy to GitHub' }).click()
+
+      await expect(smart.ide.locator('.ide-sheet')).toHaveCount(0, { timeout: 30_000 })
+      await expect(smart.ide.locator('.ide-project-title')).toHaveText(name)
+      await expect(smart.ide.locator('.ide-foot')).toContainText(
+        `Created ${name} and copied it to GitHub (e2e/${name}).`
+      )
+      await expect(treeRow(smart, 'README.md')).toBeVisible()
+
+      const root = join(parent, name)
+      expect(readFileSync(join(root, 'README.md'), 'utf8')).toBe(`# ${name}\n`)
+      expect(gitOut(root, 'config', '--get', 'remote.origin.url')).toBe(
+        `https://github.com/e2e/${name}.git`
+      )
+      expect(gitOut(root, 'log', '-1', '--pretty=%s')).toBe('Initial commit')
+      expect(gitOut(mirror, '--git-dir', bare, 'ls-tree', '-r', '--name-only', 'HEAD')).toBe(
+        'README.md'
+      )
+      const request = await smart.app.evaluate(() => (globalThis as any).__createdRepoRequest)
+      expect(request.url).toBe('https://api.github.com/user/repos')
+      expect(request.body).toEqual({ name, private: true, auto_init: false })
+    } finally {
+      await smart.close()
+    }
+  })
+
+  test('Add Project loads an existing folder and copies it to GitHub', async ({ fake }) => {
+    const repoName = 'copied-folder'
+    const mirror = mkdtempSync(join(tmpdir(), 'smartide-e2e-copyproj-mirror-'))
+    const bare = join(mirror, `${repoName}.git`)
+    git('init', '-q', '--bare', '-b', 'main', bare)
+    const root = makeProject({ 'hello.py': 'print("copied")\n' })
+    const smart = await launchSmartIde(fake, { env: { GITHUB_TOKEN: 'ghp_e2e_fake_token' } })
+    try {
+      writeGitHubMirrorConfig(smart.home, mirror)
+      await mockCreateGithubRepo(smart, repoName)
+
+      await smart.ide.getByRole('button', { name: 'Add Project' }).click()
+      const sheet = smart.ide.locator('.ide-sheet')
+      await sheet.getByLabel('Copy to GitHub').check()
+      await sheet.getByLabel('GitHub repository name').fill(repoName)
+      await smart.pickOpen([root])
+      await sheet.getByRole('button', { name: 'Choose folder & open' }).click()
+
+      await expect(smart.ide.locator('.ide-sheet')).toHaveCount(0, { timeout: 30_000 })
+      await expect(smart.ide.locator('.ide-project-title')).toHaveText(basename(root))
+      await expect(smart.ide.locator('.ide-foot')).toContainText(
+        `${basename(root)} opened. Created e2e/${repoName} on GitHub and pushed main.`
+      )
+      await expect(treeRow(smart, 'hello.py')).toBeVisible()
+      expect(gitOut(root, 'config', '--get', 'remote.origin.url')).toBe(
+        `https://github.com/e2e/${repoName}.git`
+      )
+      expect(gitOut(mirror, '--git-dir', bare, 'ls-tree', '-r', '--name-only', 'HEAD')).toContain(
+        'hello.py'
+      )
+    } finally {
+      await smart.close()
     }
   })
 })

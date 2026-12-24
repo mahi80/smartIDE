@@ -202,6 +202,49 @@ test.describe('editor', () => {
     expect(await preview.evaluate((el) => el.textContent?.includes('\r'))).toBe(false)
   })
 
+  test('JSONL files open as a table and Raw edits save back', async ({ smart }) => {
+    const root = makeProject({
+      'claims.jsonl': '{"id": 1, "claim": "first"}\n{"id": 2, "claim": "second", "extra": true}\n'
+    })
+    await openProject(smart, root)
+    await treeRow(smart, 'claims.jsonl').click()
+    const { ide } = smart
+    const table = ide.locator('table.jsonl-table')
+    await expect(table).toBeVisible()
+    await expect(table.locator('th')).toContainText(['#', 'id', 'claim', 'extra'])
+    await expect(table.locator('tbody tr')).toHaveCount(2)
+    await expect(table.locator('tbody tr').first()).toContainText('first')
+    await ide.getByRole('button', { name: 'Raw' }).click()
+    await expect(table).toHaveCount(0)
+    await expect(editor(smart)).toContainText('"claim": "first"')
+    await setEditorText(smart, '{"id": 3, "claim": "edited"}\n')
+    await ide.keyboard.press(`${MOD}+S`)
+    await expect.poll(() => readFileSync(join(root, 'claims.jsonl'), 'utf8')).toBe(
+      '{"id": 3, "claim": "edited"}\n'
+    )
+    await ide.getByRole('button', { name: 'Table' }).click()
+    await expect(table).toBeVisible()
+    await expect(table.locator('tbody tr')).toHaveCount(1)
+    await expect(table.locator('tbody tr').first()).toContainText('edited')
+  })
+
+  test('large JSONL files over 2 MB open as a table', async ({ smart }) => {
+    const payload = 'x'.repeat(1000)
+    const lines: string[] = []
+    for (let i = 0; i < 2100; i += 1) {
+      lines.push(JSON.stringify({ doc_id: i, title: `Doc ${i}`, abstract: [payload] }))
+    }
+    const root = makeProject({ 'corpus.jsonl': `${lines.join('\n')}\n` })
+    await openProject(smart, root)
+    await treeRow(smart, 'corpus.jsonl').click()
+    const { ide } = smart
+    const table = ide.locator('table.jsonl-table')
+    await expect(table).toBeVisible({ timeout: 20_000 })
+    await expect(table.locator('th')).toContainText(['#', 'doc_id', 'title', 'abstract'])
+    await expect(table.locator('tbody tr')).toHaveCount(2000)
+    await expect(ide.locator('.table-hint')).toContainText('showing the first 2000 records')
+  })
+
   test('Dockerfiles get a Docker Build action', async ({ smart }) => {
     const root = makeProject({ Dockerfile: 'FROM python:3.12\n', 'compose.yml': 'services: {}\n' })
     await openProject(smart, root)

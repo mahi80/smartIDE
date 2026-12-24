@@ -209,6 +209,8 @@ export const IPC = {
   dockerStatus: 'docker:status',
   projectOpen: 'project:open',
   projectScan: 'project:scan',
+  projectCreate: 'project:create',
+  projectDefaultDir: 'project:default-dir',
   transcriptLoad: 'transcript:load',
   transcriptAppend: 'transcript:append',
   transcriptMarkAnswered: 'transcript:mark-answered',

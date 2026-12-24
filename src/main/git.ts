@@ -265,22 +265,7 @@ export async function gitPush(root: string): Promise<GitActionResult> {
   return { ok: true, message: 'Pushed the current branch to origin.' }
 }
 
-export async function gitCreateRepoFromFolder(
-  root: string,
-  provider: CloudProvider,
-  rawName: string,
-  isPrivate: boolean,
-  commitMessage = 'Initial commit'
-): Promise<CloudPublishResult> {
-  const name = normalizeNewRepoName(rawName)
-  if (!tokenFor(provider)) {
-    throw new Error(
-      `Add a ${provider === 'github' ? 'GitHub' : 'GitLab'} token in Settings to create a repository.`
-    )
-  }
-  const existingOrigin = (await git(root, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
-  if (existingOrigin) throw new Error('This folder already has an origin remote.')
-
+async function initRepoWithCommit(root: string, commitMessage: string): Promise<string> {
   if (!(await gitIsRepo(root))) {
     await git(root, ['init', '-b', 'main'], 120_000)
   }
@@ -310,6 +295,34 @@ export async function gitCreateRepoFromFolder(
       120_000
     )
   }
+  return branch
+}
+
+export async function gitInitProject(
+  root: string,
+  commitMessage = 'Initial commit'
+): Promise<GitActionResult> {
+  const branch = await initRepoWithCommit(root, commitMessage)
+  return { ok: true, message: `Initialized Git repository on ${branch}.` }
+}
+
+export async function gitCreateRepoFromFolder(
+  root: string,
+  provider: CloudProvider,
+  rawName: string,
+  isPrivate: boolean,
+  commitMessage = 'Initial commit'
+): Promise<CloudPublishResult> {
+  const name = normalizeNewRepoName(rawName)
+  if (!tokenFor(provider)) {
+    throw new Error(
+      `Add a ${provider === 'github' ? 'GitHub' : 'GitLab'} token in Settings to create a repository.`
+    )
+  }
+  const existingOrigin = (await git(root, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
+  if (existingOrigin) throw new Error('This folder already has an origin remote.')
+
+  const branch = await initRepoWithCommit(root, commitMessage)
 
   const repo = await createCloudRepo(provider, name, isPrivate, false)
   await git(root, ['remote', 'add', 'origin', repo.url], READ_TIMEOUT_MS)

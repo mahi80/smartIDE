@@ -253,10 +253,12 @@ export const test = extended
 
 export { expect } from '@playwright/test'
 
-/** Open a project folder through the (mocked) native folder picker. */
+/** Open a project folder through the Add Project dialog and mocked native folder picker. */
 export async function openProject(smart: SmartIde, root: string): Promise<void> {
   await smart.pickOpen([root])
   await smart.ide.getByRole('button', { name: 'Add Project' }).click()
+  const sheet = smart.ide.locator('.ide-sheet')
+  await sheet.getByRole('button', { name: 'Choose folder & open' }).click()
   await smart.ide.locator('.ide-project-row').filter({ hasText: basename(root) }).waitFor()
 }
 

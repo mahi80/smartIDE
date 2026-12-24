@@ -19,6 +19,7 @@ import { CheckpointsDialog } from './CheckpointsPanel'
 import { ProjectMemoryDialog } from './ProjectMemoryPanel'
 import { HubDialog } from './HubDialog'
 import QaDialog from './QaDialog'
+import { AddProjectDialog } from './AddProjectDialog'
 import { CloneDialog } from './CloneDialog'
 import { CodeGraphDialog } from './CodeGraphDialog'
 import { EditorPane } from './EditorPane'
@@ -65,6 +66,7 @@ export function IdeApp(): ReactElement {
   const [busy, setBusy] = useState(false)
   const [sideOpen, setSideOpen] = useState(true)
   const [cloneOpen, setCloneOpen] = useState(false)
+  const [addOpen, setAddOpen] = useState(false)
   const [gitOpen, setGitOpen] = useState<string | null>(null)
   const [graphOpen, setGraphOpen] = useState<string | null>(null)
   const [chatOpen, setChatOpen] = useState(true)
@@ -441,23 +443,9 @@ export function IdeApp(): ReactElement {
     setNotice(note)
   }
 
-  const openFolder = async (): Promise<void> => {
-    if (busy) return
-    setBusy(true)
-    try {
-      const tree = await window.smartide.openFolder()
-      if (!tree) return
-      addProjectTree(
-        tree,
-        tree.entries.length >= 3000
-          ? `${tree.name} opened (list truncated at 3000 entries).`
-          : `${tree.name} opened.`
-      )
-    } catch (error) {
-      setNotice(`Could not open folder: ${cleanError(error)}`)
-    } finally {
-      setBusy(false)
-    }
+  const handleProjectOpened = (tree: ProjectTree, note: string): void => {
+    setAddOpen(false)
+    addProjectTree(tree, note)
   }
 
   const handleCloned = async (path: string, name: string): Promise<void> => {
@@ -641,7 +629,11 @@ export function IdeApp(): ReactElement {
             </button>
           )}
           {!isGuest && (
-            <button onClick={() => void openFolder()} disabled={busy} title="Add another project folder">
+            <button
+              onClick={() => setAddOpen(true)}
+              disabled={busy}
+              title="Open a local folder or create a new Git project, optionally copied to GitHub"
+            >
               Add Project
             </button>
           )}
@@ -787,8 +779,8 @@ export function IdeApp(): ReactElement {
             {sideOpen && <span>Projects</span>}
             <div className="ide-side-tools">
               {sideOpen && !isGuest && (
-                <button className="ide-mini" onClick={() => void openFolder()} disabled={busy}>
-                  Open
+                <button className="ide-mini" onClick={() => setAddOpen(true)} disabled={busy}>
+                  Add
                 </button>
               )}
               <button
@@ -805,10 +797,10 @@ export function IdeApp(): ReactElement {
               <p>
                 {isGuest
                   ? 'Waiting for the host to share the project tree…'
-                  : 'Open a folder to browse and edit files. Add as many projects as you need.'}
+                  : 'Open a folder or create a new Git project. Add as many projects as you need.'}
               </p>
               {!isGuest && (
-                <button onClick={() => void openFolder()} disabled={busy}>
+                <button onClick={() => setAddOpen(true)} disabled={busy}>
                   Open Folder
                 </button>
               )}
@@ -1043,6 +1035,12 @@ export function IdeApp(): ReactElement {
         </span>
       </footer>
 
+      {addOpen && !isGuest && (
+        <AddProjectDialog
+          onClose={() => setAddOpen(false)}
+          onOpened={handleProjectOpened}
+        />
+      )}
       {cloneOpen && !isGuest && (
         <CloneDialog
           onClose={() => setCloneOpen(false)}
