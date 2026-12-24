@@ -35,6 +35,7 @@ import { isOverrideProvider } from '../shared/modelSpec'
 import { findSubagent, listSubagents } from './subagents'
 import { resolveBedrockConfig, converseBedrock, type BedrockConfig } from './bedrock'
 import {
+  compatComplete,
   isCompatProvider,
   resolveCompatTarget,
   type CompatTarget
@@ -1527,9 +1528,6 @@ export class IdeChatAgent {
   private async handleSamplingRequest(params: unknown): Promise<unknown> {
     const record = params && typeof params === 'object' ? (params as Record<string, unknown>) : {}
     const apiKey = resolveApiKey()
-    if (!apiKey) {
-      throw new Error('MCP sampling needs an Anthropic API key saved in Settings.')
-    }
     const rawMessages = Array.isArray(record.messages) ? record.messages : []
     const messages: Anthropic.MessageParam[] = []
     for (const item of rawMessages) {
@@ -1577,30 +1575,76 @@ export class IdeChatAgent {
     const hint = Array.isArray(hints) && typeof hints[0]?.name === 'string' ? hints[0].name : ''
     const maxTokensRaw = typeof record.maxTokens === 'number' ? record.maxTokens : 1024
     const maxTokens = Math.max(1, Math.min(4096, Math.floor(maxTokensRaw)))
-    const client = new Anthropic({ apiKey })
-    const response = await client.messages.create({
-      model: hint || this.roundModel || resolveModel(),
-      max_tokens: maxTokens,
-      ...(typeof record.systemPrompt === 'string' && record.systemPrompt.trim()
-        ? { system: record.systemPrompt }
-        : {}),
-      ...(Array.isArray(record.stopSequences)
-        ? {
-            stop_sequences: record.stopSequences.filter(
-              (value): value is string => typeof value === 'string'
-            )
-          }
-        : {}),
-      messages
-    })
-    const text = response.content
-      .map((block) => ('text' in block && typeof block.text === 'string' ? block.text : ''))
-      .join('')
-    return {
-      role: 'assistant',
-      content: { type: 'text', text },
-      model: response.model,
-      stopReason: response.stop_reason ?? 'endTurn'
+    const systemPrompt =
+      typeof record.systemPrompt === 'string' && record.systemPrompt.trim()
+        ? record.systemPrompt
+        : ''
+    const stopSequences = Array.isArray(record.stopSequences)
+      ? record.stopSequences.filter((value): value is string => typeof value === 'string')
+      : []
+
+    let directError: unknown = null
+    if (apiKey) {
+      try {
+        const client = new Anthropic({ apiKey })
+        const response = await client.messages.create({
+          model: hint || this.roundModel || resolveModel(),
+          max_tokens: maxTokens,
+          ...(systemPrompt ? { system: systemPrompt } : {}),
+          ...(stopSequences.length ? { stop_sequences: stopSequences } : {}),
+          messages
+        })
+        const text = response.content
+          .map((block) => ('text' in block && typeof block.text === 'string' ? block.text : ''))
+          .join('')
+        return {
+          role: 'assistant',
+          content: { type: 'text', text },
+          model: response.model,
+          stopReason: response.stop_reason ?? 'endTurn'
+        }
+      } catch (error) {
+        directError = error
+      }
+    }
+
+    const fallbackKey = resolveOpenRouterKey()
+    if (!fallbackKey) {
+      if (directError) throw directError
+      throw new Error('MCP sampling needs an Anthropic or OpenRouter API key saved in Settings.')
+    }
+    const model = resolveOpenRouterModel()
+    try {
+      const result = await compatComplete(
+        {
+          provider: 'openrouter',
+          endpoint: OPENROUTER_URL,
+          headers: openRouterHeaders(fallbackKey),
+          model,
+          label: 'OpenRouter',
+          host: 'openrouter.ai',
+          includeUsage: true
+        },
+        {
+          messages: toOpenRouterMessages(systemPrompt, messages),
+          maxTokens,
+          stop: stopSequences,
+          signal: AbortSignal.timeout(60_000)
+        }
+      )
+      return {
+        role: 'assistant',
+        content: { type: 'text', text: result.text },
+        model,
+        stopReason: result.truncated
+          ? 'maxTokens'
+          : stopSequences.length
+            ? 'stopSequence'
+            : 'endTurn'
+      }
+    } catch (error) {
+      if (directError) throw new FallbackError(directError, error)
+      throw error
     }
   }
 

@@ -108,7 +108,7 @@ Ubuntu notes:
 - **Docker Desktop** (optional) — enables **Docker Build** when a `Dockerfile` is open and **Compose Up** for `docker-compose.yml`/`compose.yml`; both run in the integrated terminal. Docker Desktop needs WSL2.
 - **WSL runtime** (optional) — in **Settings → Runtime**, switch from **Local Windows** to **WSL (Linux)** and pick a distro. The terminal, Python cells, `!pip install` and the Docker Build/Compose checks then run inside that distro. The first cell creates a venv at `~/.smartide/venv` in the distro; project files stay on your Windows drive at `/mnt/<drive>/...`. Install WSL with `wsl --install -d Ubuntu` in an administrator PowerShell and reboot if the distro list is empty.
 - **Cloudflare Tunnel** (optional) — used by Share/Live sessions; SmartIDE can also download it on demand.
-- Keys stay on the machine where you saved them: Anthropic/Groq keys and GitHub/GitLab tokens are encrypted per Windows user (DPAPI). Add them in **Settings** on each PC, or set `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `GITHUB_TOKEN` / `GITLAB_TOKEN` as environment variables before launch.
+- Keys stay on the machine where you saved them: Anthropic/Groq keys and GitHub/GitLab tokens (including GitHub Enterprise and GitLab Enterprise) are encrypted per Windows user (DPAPI). Add them in **Settings** on each PC, or set `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `GITHUB_TOKEN` / `GITLAB_TOKEN`, or `GITHUB_ENTERPRISE_URL` + `GITHUB_ENTERPRISE_TOKEN` / `GITLAB_ENTERPRISE_URL` + `GITLAB_ENTERPRISE_TOKEN` as environment variables before launch.
 
 ### First test on the laptop
 
@@ -163,7 +163,7 @@ Restart SmartIDE after installing Git or Python so it picks up `PATH`.
 | `Ctrl+Alt+Shift+Q` | Quit |
 
 - Open **Settings** in the overlay, paste an Anthropic API key (stored encrypted for your Windows user). An optional Groq key speeds up speech-to-text.
-- If a Claude answer fails (rejected key, rate limit, or outage), an OpenRouter key saved in Settings retries the same request through OpenRouter, default model `openrouter/auto`; override it with `SMARTIDE_OPENROUTER_MODEL`. OpenRouter can also answer on its own when no Anthropic key is set.
+- If a Claude answer fails (rejected key, rate limit, or outage), an OpenRouter key saved in Settings retries the same request through OpenRouter, default model `openrouter/auto`; override it with `SMARTIDE_OPENROUTER_MODEL`. OpenRouter can also answer on its own when no Anthropic key is set, including inline Tab completion and MCP sampling requests.
 - Highlight code in the editor or the overlay's mirror pane: with the composer empty, `Enter` explains that selection. Typed requests carry the editor buffer and selection as context.
 - Edit the cached reference answers in your app-data folder (`%APPDATA%\smartide\prep.md` on Windows, `~/Library/Application Support/smartide/prep.md` on macOS); it is seeded from `resources/prep.md` on first run.
 - Install Python packages from a console cell with `!pip install <pkg>`; they land in the interpreter the kernel runs. The editor autocompletes imports and module members, and shows AI suggestions you accept with `Tab`.
@@ -265,12 +265,12 @@ How it is built:
 - `AgentRunner` events are mirrored onto the existing overlay stream: `agentStarted` / `agentDelta` / `agentFinal` / `agentError` become `answer.start` / `answer.delta` / `answer.end` / `answer.error`. A phone joining mid-answer receives a snapshot.
 - Sessions are in memory, so restarting SmartIDE requires a fresh scan.
 
-## Git, GitHub and GitLab
+## Git, GitHub, GitHub Enterprise, GitLab and GitLab Enterprise
 
-- **Clone**: click **Clone** in the IDE header, choose GitHub or GitLab, pick from your repositories (or paste `owner/repo` or an https URL), choose a folder, and Clone. Public repositories clone without a token.
-- **Git panel**: click **Git** for the change list, commit (stages everything), push/pull, switch or create branches, merge or rebase, and open a pull request (GitHub) or merge request (GitLab).
-- **Tokens**: add a GitHub PAT (contents read/write plus pull requests read/write) or a GitLab PAT in **Settings**. Tokens are encrypted with Windows DPAPI and passed to git through a temporary config header — never stored in remotes or URLs.
-- Token-based API actions cover `github.com` and `gitlab.com` remotes.
+- **Clone**: click **Clone** in the IDE header and choose GitHub, GitHub Enterprise, GitLab or GitLab Enterprise. Pick from your repositories or paste `owner/repo`, an https URL or an SSH URL such as `git@host:owner/repo.git`, choose a folder, then Clone. Public repositories and full enterprise URLs clone without a saved SmartIDE token; enterprise URLs use the Git credentials, credential helper or SSH key already configured on the PC.
+- **Git panel**: click **Git** for the change list, commit (stages everything), push/pull, switch or create branches, merge or rebase, and open a pull request (GitHub/GitHub Enterprise) or merge request (GitLab/GitLab Enterprise). The create-repository section also lets you choose the host.
+- **Tokens**: add a GitHub PAT (contents read/write plus pull requests read/write), a GitLab PAT, or a separate token for GitHub Enterprise and GitLab Enterprise in **Settings**. Save the enterprise server URL too (for example `https://github.example.com`); API calls use `<server>/api/v3` for GitHub Enterprise and `<server>/api/v4` for GitLab Enterprise.
+- Tokens are encrypted with Windows DPAPI and passed to git through a temporary config header scoped to the exact host — never stored in remotes or URLs. Token-based API actions cover `github.com`, `gitlab.com` and the enterprise server URLs you configure.
 
 ## Licence
 

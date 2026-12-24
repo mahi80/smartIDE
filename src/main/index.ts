@@ -106,7 +106,9 @@ import { checkExternalUrl } from '../shared/urlPolicy'
 import { BrowserController } from './browser'
 import { describeSchedule } from '../shared/automationCore'
 import { parseRollbackRequest, parseScheduleArgs, parseSlashCommand, SLASH_COMMANDS } from '../shared/slashCore'
+import { isCloudProvider } from '../shared/cloudHostCore'
 import { compatComplete, isCompatProvider, resolveCompatTarget } from './providerCompat'
+import { OPENROUTER_URL, openRouterHeaders } from './openRouterCore'
 import { bedrockText, resolveBedrockConfig } from './bedrock'
 import { loadHooks, saveHooksJson } from './hooks'
 import { runHarnessEval } from './harnessEval'
@@ -194,6 +196,10 @@ import {
   saveGeminiKey,
   saveGithubToken,
   saveGitlabToken,
+  saveGithubEnterpriseUrl,
+  saveGithubEnterpriseToken,
+  saveGitlabEnterpriseUrl,
+  saveGitlabEnterpriseToken,
   saveGroqKey,
   saveMcpServers,
   saveModel,
@@ -2757,6 +2763,33 @@ function registerIpc(): void {
     const provider = resolveProvider()
     const code = String(prefix ?? '').slice(-6000)
     if (!code.trim()) return ''
+    const openRouterFallback = async (): Promise<string> => {
+      const fallbackKey = resolveOpenRouterKey()
+      if (!fallbackKey) return ''
+      try {
+        const result = await compatComplete(
+          {
+            provider: 'openrouter',
+            endpoint: OPENROUTER_URL,
+            headers: openRouterHeaders(fallbackKey),
+            model: resolveOpenRouterModel(),
+            label: 'OpenRouter',
+            host: 'openrouter.ai',
+            includeUsage: true
+          },
+          {
+            system: AI_COMPLETE_PROMPT,
+            prompt: `Code before the cursor:\n\n${code}`,
+            maxTokens: 90,
+            signal: AbortSignal.timeout(20_000)
+          }
+        )
+        return cleanCompletion(result.text)
+      } catch {
+        return ''
+      }
+    }
+    let completion = ''
     try {
       if (isCompatProvider(provider)) {
         const target = await resolveCompatTarget(provider)
@@ -2766,37 +2799,39 @@ function registerIpc(): void {
           maxTokens: 90,
           signal: AbortSignal.timeout(provider === 'local' ? 90_000 : 20_000)
         })
-        return cleanCompletion(result.text)
-      }
-      if (provider === 'bedrock') {
+        completion = cleanCompletion(result.text)
+      } else if (provider === 'bedrock') {
         const config = resolveBedrockConfig()
-        if (!config) return ''
-        const result = await bedrockText({
-          config,
-          system: AI_COMPLETE_PROMPT,
-          prompt: `Code before the cursor:\n\n${code}`,
-          maxTokens: 90,
-          signal: AbortSignal.timeout(20_000)
-        })
-        return cleanCompletion(result.text)
+        if (config) {
+          const result = await bedrockText({
+            config,
+            system: AI_COMPLETE_PROMPT,
+            prompt: `Code before the cursor:\n\n${code}`,
+            maxTokens: 90,
+            signal: AbortSignal.timeout(20_000)
+          })
+          completion = cleanCompletion(result.text)
+        }
+      } else if (provider === 'anthropic') {
+        const apiKey = resolveApiKey()
+        if (apiKey) {
+          const client = new Anthropic({ apiKey })
+          const response = await client.messages.create({
+            model: resolveModel(),
+            max_tokens: 90,
+            system: AI_COMPLETE_PROMPT,
+            messages: [{ role: 'user', content: `Code before the cursor:\n\n${code}` }]
+          })
+          const raw = response.content
+            .map((block) => (block.type === 'text' ? block.text : ''))
+            .join('')
+          completion = cleanCompletion(raw)
+        }
       }
-      if (provider !== 'anthropic') return ''
-      const apiKey = resolveApiKey()
-      if (!apiKey) return ''
-      const client = new Anthropic({ apiKey })
-      const response = await client.messages.create({
-        model: resolveModel(),
-        max_tokens: 90,
-        system: AI_COMPLETE_PROMPT,
-        messages: [{ role: 'user', content: `Code before the cursor:\n\n${code}` }]
-      })
-      const raw = response.content
-        .map((block) => (block.type === 'text' ? block.text : ''))
-        .join('')
-      return cleanCompletion(raw)
     } catch {
-      return ''
+      completion = ''
     }
+    return completion || (await openRouterFallback())
   })
 
   const scopeArg = (value: unknown): string | undefined =>
@@ -3400,24 +3435,40 @@ function registerIpc(): void {
     saveCloudToken(key, saveGitlabToken)
   )
 
+  ipcMain.handle(IPC.settingsSaveGithubEnterpriseUrl, (_event, url: unknown) =>
+    saveCloudToken(url, saveGithubEnterpriseUrl)
+  )
+
+  ipcMain.handle(IPC.settingsSaveGithubEnterpriseToken, (_event, key: unknown) =>
+    saveCloudToken(key, saveGithubEnterpriseToken)
+  )
+
+  ipcMain.handle(IPC.settingsSaveGitlabEnterpriseUrl, (_event, url: unknown) =>
+    saveCloudToken(url, saveGitlabEnterpriseUrl)
+  )
+
+  ipcMain.handle(IPC.settingsSaveGitlabEnterpriseToken, (_event, key: unknown) =>
+    saveCloudToken(key, saveGitlabEnterpriseToken)
+  )
+
   ipcMain.handle(IPC.settingsSavePgUrl, (_event, url: unknown) => saveCloudToken(url, savePgUrl))
 
   ipcMain.handle(IPC.cloudRepos, (_event, provider: unknown, search: unknown) => {
     if (collabGuest?.isActive) throw new Error('Cloud repositories are host-only in a shared session.')
-    if (provider !== 'github' && provider !== 'gitlab') {
+    if (!isCloudProvider(provider)) {
       throw new Error('Unknown repository host.')
     }
-    return listCloudRepos(provider as CloudProvider, String(search ?? ''))
+    return listCloudRepos(provider, String(search ?? ''))
   })
 
   ipcMain.handle(
     IPC.cloudClone,
     (_event, provider: unknown, repoUrl: unknown, parentDir: unknown): Promise<CloudCloneResult> => {
       if (collabGuest?.isActive) throw new Error('Cloning repositories is host-only in a shared session.')
-      if (provider !== 'github' && provider !== 'gitlab') {
+      if (!isCloudProvider(provider)) {
         throw new Error('Unknown repository host.')
       }
-      return cloneCloudRepo(provider as CloudProvider, String(repoUrl ?? ''), String(parentDir ?? ''))
+      return cloneCloudRepo(provider, String(repoUrl ?? ''), String(parentDir ?? ''))
     }
   )
 
@@ -3425,10 +3476,10 @@ function registerIpc(): void {
     IPC.cloudCreateRepo,
     (_event, provider: unknown, name: unknown, isPrivate: unknown) => {
       if (collabGuest?.isActive) throw new Error('Creating repositories is host-only in a shared session.')
-      if (provider !== 'github' && provider !== 'gitlab') {
+      if (!isCloudProvider(provider)) {
         throw new Error('Unknown repository host.')
       }
-      return createCloudRepo(provider as CloudProvider, String(name ?? ''), Boolean(isPrivate))
+      return createCloudRepo(provider, String(name ?? ''), Boolean(isPrivate))
     }
   )
 
@@ -3442,12 +3493,12 @@ function registerIpc(): void {
       isPrivate: unknown
     ): Promise<CloudPublishResult> => {
       if (collabGuest?.isActive) throw new Error('Publishing repositories is host-only in a shared session.')
-      if (provider !== 'github' && provider !== 'gitlab') {
+      if (!isCloudProvider(provider)) {
         throw new Error('Unknown repository host.')
       }
       return gitCreateRepoFromFolder(
         String(root ?? ''),
-        provider as CloudProvider,
+        provider,
         String(name ?? ''),
         Boolean(isPrivate)
       )

@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { CloudProvider, CloudRepo, SettingsStatus } from '../../shared/types'
+import {
+  CLOUD_PROVIDERS,
+  cloudClonePlaceholder,
+  cloudEnterpriseUrl,
+  cloudLabel,
+  cloudProviderReady,
+  cloudTokenSource,
+  isEnterpriseProvider
+} from '../../shared/cloudHostCore'
 import { cleanError } from './errors'
 
 interface Props {
@@ -25,10 +34,16 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
   const [creating, setCreating] = useState(false)
   const locked = busy || creating
 
-  const hasToken =
-    provider === 'github'
-      ? Boolean(status && status.githubTokenSource !== 'none')
-      : Boolean(status && status.gitlabTokenSource !== 'none')
+  const hasToken = cloudTokenSource(status, provider) !== 'none'
+  const canBrowse = cloudProviderReady(status, provider)
+  const enterpriseUrl = cloudEnterpriseUrl(status, provider)
+  const label = cloudLabel(provider)
+  const needsEnterpriseUrl = isEnterpriseProvider(provider) && !enterpriseUrl
+
+  useEffect(() => {
+    setNewOpen(false)
+    setError(null)
+  }, [provider])
 
   useEffect(() => {
     let cancelled = false
@@ -76,13 +91,9 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
   useEffect(() => {
     setRepos([])
     setReposError(null)
-    if (!status) return
-    const available =
-      provider === 'github'
-        ? status.githubTokenSource !== 'none'
-        : status.gitlabTokenSource !== 'none'
-    if (available) void loadRepos(provider)
-  }, [provider, status, loadRepos])
+    if (!status || !canBrowse) return
+    void loadRepos(provider)
+  }, [provider, status, canBrowse, loadRepos])
 
   const chooseDir = async (): Promise<void> => {
     try {
@@ -162,34 +173,31 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
         </div>
 
         <div className="segmented" role="group" aria-label="Repository host">
-          <button
-            type="button"
-            className={provider === 'github' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'github'}
-            onClick={() => setProvider('github')}
-            disabled={locked}
-          >
-            GitHub
-          </button>
-          <button
-            type="button"
-            className={provider === 'gitlab' ? 'seg on' : 'seg'}
-            aria-pressed={provider === 'gitlab'}
-            onClick={() => setProvider('gitlab')}
-            disabled={locked}
-          >
-            GitLab
-          </button>
+          {CLOUD_PROVIDERS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              className={provider === option ? 'seg on' : 'seg'}
+              aria-pressed={provider === option}
+              onClick={() => setProvider(option)}
+              disabled={locked}
+            >
+              {cloudLabel(option)}
+            </button>
+          ))}
         </div>
 
-        {!hasToken && status && (
+        {!canBrowse && status && (
           <p className="hint">
-            No {provider === 'github' ? 'GitHub' : 'GitLab'} token saved. Add one in the
-            assistant&apos;s Settings to browse repositories; public URLs still clone fine.
+            {needsEnterpriseUrl
+              ? hasToken
+                ? `Set your ${label} server URL in Settings to browse or create repositories. Full repository URLs still clone with the git credentials saved on this PC.`
+                : `Set your ${label} server URL and token in Settings to browse or create repositories. Full repository URLs still clone with the git credentials saved on this PC.`
+              : `No ${label} token saved. Add one in Settings to browse repositories; public URLs still clone fine.`}
           </p>
         )}
 
-        {hasToken && (
+        {canBrowse && (
           <>
             <label className="field">
               <span>Find a repository</span>
@@ -290,9 +298,7 @@ export function CloneDialog({ onClose, onCloned }: Props): ReactElement {
           <input
             value={url}
             onChange={(event) => setUrl(event.target.value)}
-            placeholder={
-              provider === 'github' ? 'owner/repo or https://github.com/owner/repo' : 'group/project or https://gitlab.com/group/project'
-            }
+            placeholder={cloudClonePlaceholder(provider)}
             autoComplete="off"
             spellCheck={false}
             disabled={locked}

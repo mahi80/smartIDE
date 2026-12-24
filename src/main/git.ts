@@ -12,8 +12,9 @@ import type {
 } from '../shared/types'
 import { gitBinary } from './binaries'
 import { cleanChildEnv } from './childEnv'
-import { createCloudRepo, createPullRequest, gitAuthEnv, tokenFor } from './cloud'
+import { createCloudRepo, createPullRequest, enterpriseHosts, gitAuthEnv, tokenFor } from './cloud'
 import { normalizeNewRepoName } from './cloudCore'
+import { cloudLabel } from '../shared/cloudHostCore'
 import { parseRemote } from './gitRemote'
 import { logError } from './log'
 import { parseNameStatus } from './runCore'
@@ -287,7 +288,7 @@ export async function gitStatus(root: string): Promise<GitStatusInfo> {
     git(root, ['remote', 'get-url', 'origin']).catch(() => '')
   ])
   const parsed = parseStatus(statusOut)
-  const remote = parseRemote(remoteOut.trim() || null)
+  const remote = parseRemote(remoteOut.trim() || null, enterpriseHosts())
   return {
     isRepo: true,
     branch: parsed.branch,
@@ -415,7 +416,7 @@ export async function gitCreateRepoFromFolder(
   const name = normalizeNewRepoName(rawName)
   if (!tokenFor(provider)) {
     throw new Error(
-      `Add a ${provider === 'github' ? 'GitHub' : 'GitLab'} token in Settings to create a repository.`
+      `Add a ${cloudLabel(provider)} token in Settings to create a repository.`
     )
   }
   const existingOrigin = (await git(root, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
@@ -436,7 +437,7 @@ export async function gitCreateRepoFromFolder(
   return {
     ok: true,
     repo,
-    message: `Created ${repo.fullName} on ${provider === 'github' ? 'GitHub' : 'GitLab'} and pushed ${branch}.${skippedReposNote(skipped)}`
+    message: `Created ${repo.fullName} on ${cloudLabel(provider)} and pushed ${branch}.${skippedReposNote(skipped)}`
   }
 }
 
@@ -557,7 +558,10 @@ export async function gitCreatePullRequest(
   const status = await gitStatus(root)
   if (!status.isRepo) return { ok: false, error: 'This folder is not a Git repository.' }
   if (!status.host || !status.owner || !status.repo) {
-    return { ok: false, error: 'Set origin to a GitHub or GitLab repository first.' }
+    return {
+      ok: false,
+      error: 'Set origin to a GitHub, GitHub Enterprise, GitLab or GitLab Enterprise repository first.'
+    }
   }
   if (!status.branch || status.branch === 'detached HEAD') {
     return { ok: false, error: 'Check out a branch before opening a pull request.' }

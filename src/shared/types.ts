@@ -130,6 +130,10 @@ export interface SettingsStatus {
   openRouterModel: string
   githubTokenSource: 'env' | 'stored' | 'none'
   gitlabTokenSource: 'env' | 'stored' | 'none'
+  githubEnterpriseUrl: string
+  githubEnterpriseTokenSource: 'env' | 'stored' | 'none'
+  gitlabEnterpriseUrl: string
+  gitlabEnterpriseTokenSource: 'env' | 'stored' | 'none'
   pgUrlSource: 'env' | 'stored' | 'none'
   runtime: RuntimeKind
   wslDistro: string
@@ -338,7 +342,7 @@ export interface ProjectTree {
   entries: ProjectEntry[]
 }
 
-export type CloudProvider = 'github' | 'gitlab'
+export type CloudProvider = 'github' | 'github-enterprise' | 'gitlab' | 'gitlab-enterprise'
 
 export interface CloudRepo {
   id: string
@@ -1314,6 +1318,30 @@ export interface PlanValidation {
 
 export type CodeLanguage = 'typescript' | 'javascript' | 'python' | 'java' | 'other'
 
+export type CodeGraphFileChangeStatus =
+  | 'added'
+  | 'modified'
+  | 'deleted'
+  | 'renamed'
+  | 'untracked'
+  | 'conflict'
+  | 'changed'
+
+export interface CodeGraphDiffLine {
+  kind: 'add' | 'del' | 'ctx' | 'hunk'
+  text: string
+}
+
+export interface CodeGraphFileChange {
+  status: CodeGraphFileChangeStatus
+  staged: boolean
+  added: number
+  deleted: number
+  lines: CodeGraphDiffLine[]
+  truncated: boolean
+  oldPath?: string
+}
+
 export interface CodeGraphNode {
   id: string
   label: string
@@ -1327,6 +1355,7 @@ export interface CodeGraphNode {
   steps: string[]
   status: AcceptanceStatus | 'none'
   changed: boolean
+  change?: CodeGraphFileChange
 }
 
 export interface CodeGraphEdge {
@@ -1809,6 +1838,10 @@ export interface SmartIdeApi {
     saveMcpServers(servers: McpServerConfig[]): Promise<McpSaveResult>
     saveGithubToken(key: string): Promise<SaveResult>
     saveGitlabToken(key: string): Promise<SaveResult>
+    saveGithubEnterpriseUrl(url: string): Promise<SaveResult>
+    saveGithubEnterpriseToken(key: string): Promise<SaveResult>
+    saveGitlabEnterpriseUrl(url: string): Promise<SaveResult>
+    saveGitlabEnterpriseToken(key: string): Promise<SaveResult>
     savePgUrl(url: string): Promise<SaveResult>
     saveRuntime(runtime: RuntimeKind, distro: string): Promise<SaveResult>
     saveTeamLead(enabled: boolean): Promise<SaveResult>

@@ -42,9 +42,10 @@ const GROQ_HINTS: Record<SettingsStatus['groqKeySource'], string> = {
 
 const OPENROUTER_HINTS: Record<SettingsStatus['openRouterKeySource'], string> = {
   env: 'Using OPENROUTER_API_KEY from the environment. It overrides any saved key.',
-  stored: 'OpenRouter fallback key is saved and encrypted for this user account.',
+  stored:
+    'OpenRouter fallback key is saved and encrypted for this user account. Chat, planner, design docs, inline completion and MCP sampling use it when Claude is unavailable.',
   none:
-    'Optional. If the primary LLM fails — or no Anthropic key is set — answers are retried through OpenRouter with the model selected below (default openrouter/auto).'
+    'Optional. If the primary LLM fails — or no Anthropic key is set — chat, planner, design docs, inline completion and MCP sampling are retried through OpenRouter with the model selected below (default openrouter/auto).'
 }
 
 const GITHUB_HINTS: Record<SettingsStatus['githubTokenSource'], string> = {
@@ -57,6 +58,20 @@ const GITLAB_HINTS: Record<SettingsStatus['gitlabTokenSource'], string> = {
   env: 'Using GITLAB_TOKEN from the environment. It overrides any saved token.',
   stored: 'A GitLab token is saved and encrypted for this user account.',
   none: 'Optional. Needed to browse and clone private projects, push, and open merge requests.'
+}
+
+const GITHUB_ENTERPRISE_HINTS: Record<SettingsStatus['githubEnterpriseTokenSource'], string> = {
+  env: 'Using GITHUB_ENTERPRISE_TOKEN from the environment. It overrides any saved token.',
+  stored: 'A GitHub Enterprise token is saved and encrypted for this user account.',
+  none:
+    'Optional. Needed to list, create and push GitHub Enterprise repositories through the API. Git can still use credentials already saved on this PC.'
+}
+
+const GITLAB_ENTERPRISE_HINTS: Record<SettingsStatus['gitlabEnterpriseTokenSource'], string> = {
+  env: 'Using GITLAB_ENTERPRISE_TOKEN from the environment. It overrides any saved token.',
+  stored: 'A GitLab Enterprise token is saved and encrypted for this user account.',
+  none:
+    'Optional. Needed to list, create and push GitLab Enterprise projects through the API. Git can still use credentials already saved on this PC.'
 }
 
 const PG_HINTS: Record<SettingsStatus['pgUrlSource'], string> = {
@@ -275,6 +290,10 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
   const [mcpHeaders, setMcpHeaders] = useState('')
   const [githubDraft, setGithubDraft] = useState('')
   const [gitlabDraft, setGitlabDraft] = useState('')
+  const [githubEnterpriseUrlDraft, setGithubEnterpriseUrlDraft] = useState('')
+  const [githubEnterpriseTokenDraft, setGithubEnterpriseTokenDraft] = useState('')
+  const [gitlabEnterpriseUrlDraft, setGitlabEnterpriseUrlDraft] = useState('')
+  const [gitlabEnterpriseTokenDraft, setGitlabEnterpriseTokenDraft] = useState('')
   const [pgDraft, setPgDraft] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -405,6 +424,8 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     if (status.vertexProject) setVertexProjectDraft(status.vertexProject)
     if (status.vertexLocation) setVertexLocationDraft(status.vertexLocation)
     if (status.bedrockRegion) setBedrockRegionDraft(status.bedrockRegion)
+    setGithubEnterpriseUrlDraft(status.githubEnterpriseUrl)
+    setGitlabEnterpriseUrlDraft(status.gitlabEnterpriseUrl)
   }, [status])
 
   useEffect(() => {
@@ -1011,6 +1032,80 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
       setMessage('GitLab token encrypted and saved.')
     } else {
       setMessage(result.error ?? 'Could not save the GitLab token.')
+    }
+  }
+
+  const saveGithubEnterpriseUrl = async (): Promise<void> => {
+    setSaving(true)
+    const result = await window.smartide.settings.saveGithubEnterpriseUrl(
+      githubEnterpriseUrlDraft
+    )
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setMessage(
+        result.status.githubEnterpriseUrl
+          ? 'GitHub Enterprise URL saved.'
+          : 'GitHub Enterprise URL cleared.'
+      )
+    } else {
+      setMessage(result.error ?? 'Could not save the GitHub Enterprise URL.')
+    }
+  }
+
+  const saveGithubEnterpriseToken = async (): Promise<void> => {
+    if (!githubEnterpriseTokenDraft.trim()) {
+      setMessage('Paste a GitHub Enterprise token first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveGithubEnterpriseToken(
+      githubEnterpriseTokenDraft
+    )
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setGithubEnterpriseTokenDraft('')
+      setMessage('GitHub Enterprise token encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the GitHub Enterprise token.')
+    }
+  }
+
+  const saveGitlabEnterpriseUrl = async (): Promise<void> => {
+    setSaving(true)
+    const result = await window.smartide.settings.saveGitlabEnterpriseUrl(
+      gitlabEnterpriseUrlDraft
+    )
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setMessage(
+        result.status.gitlabEnterpriseUrl
+          ? 'GitLab Enterprise URL saved.'
+          : 'GitLab Enterprise URL cleared.'
+      )
+    } else {
+      setMessage(result.error ?? 'Could not save the GitLab Enterprise URL.')
+    }
+  }
+
+  const saveGitlabEnterpriseToken = async (): Promise<void> => {
+    if (!gitlabEnterpriseTokenDraft.trim()) {
+      setMessage('Paste a GitLab Enterprise token first.')
+      return
+    }
+    setSaving(true)
+    const result = await window.smartide.settings.saveGitlabEnterpriseToken(
+      gitlabEnterpriseTokenDraft
+    )
+    setSaving(false)
+    if (result.ok) {
+      onStatus(result.status)
+      setGitlabEnterpriseTokenDraft('')
+      setMessage('GitLab Enterprise token encrypted and saved.')
+    } else {
+      setMessage(result.error ?? 'Could not save the GitLab Enterprise token.')
     }
   }
 
@@ -2119,7 +2214,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
         </div>
 
         <details className="settings-advanced">
-          <summary>More keys &amp; integrations (Groq, GitHub, GitLab, PostgreSQL)</summary>
+          <summary>More keys &amp; integrations (Groq, GitHub, GitLab, enterprise Git, PostgreSQL)</summary>
 
           <label className="field">
             <span>Groq API key — speech-to-text fallback</span>
@@ -2183,6 +2278,100 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           <p className="hint">{status ? GITLAB_HINTS[status.gitlabTokenSource] : 'Checking…'}</p>
           <button className="ghost wide" onClick={saveGitlab} disabled={saving}>
             Save GitLab token
+          </button>
+
+          <span className="field-label">GitHub Enterprise</span>
+          <label className="field">
+            <span>GitHub Enterprise server URL</span>
+            <input
+              value={githubEnterpriseUrlDraft}
+              onChange={(event) => setGithubEnterpriseUrlDraft(event.target.value)}
+              placeholder="https://github.example.com"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <p className="hint">
+            {status && status.githubEnterpriseUrl
+              ? `Using ${status.githubEnterpriseUrl} for GitHub Enterprise browsing, clone, push and pull requests.`
+              : 'Save the server URL shown in your GitHub Enterprise browser address bar. Copying and API actions use <server>/api/v3.'}
+          </p>
+          <button className="ghost wide" onClick={() => void saveGithubEnterpriseUrl()} disabled={saving}>
+            Save GitHub Enterprise URL
+          </button>
+          <label className="field">
+            <span>GitHub Enterprise token — enterprise repos only</span>
+            <input
+              type="password"
+              value={githubEnterpriseTokenDraft}
+              onChange={(event) => setGithubEnterpriseTokenDraft(event.target.value)}
+              placeholder={
+                status && status.githubEnterpriseTokenSource !== 'none'
+                  ? 'Paste a new token to replace the saved one'
+                  : 'ghp_… or github_pat_…'
+              }
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <p className="hint">
+            {status
+              ? GITHUB_ENTERPRISE_HINTS[status.githubEnterpriseTokenSource]
+              : 'Checking…'}
+          </p>
+          <button
+            className="ghost wide"
+            onClick={() => void saveGithubEnterpriseToken()}
+            disabled={saving}
+          >
+            Save GitHub Enterprise token
+          </button>
+
+          <span className="field-label">GitLab Enterprise</span>
+          <label className="field">
+            <span>GitLab Enterprise server URL</span>
+            <input
+              value={gitlabEnterpriseUrlDraft}
+              onChange={(event) => setGitlabEnterpriseUrlDraft(event.target.value)}
+              placeholder="https://gitlab.example.com"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <p className="hint">
+            {status && status.gitlabEnterpriseUrl
+              ? `Using ${status.gitlabEnterpriseUrl} for GitLab Enterprise browsing, clone, push and merge requests.`
+              : 'Save the server URL shown in your GitLab Enterprise browser address bar. Copying and API actions use <server>/api/v4.'}
+          </p>
+          <button className="ghost wide" onClick={() => void saveGitlabEnterpriseUrl()} disabled={saving}>
+            Save GitLab Enterprise URL
+          </button>
+          <label className="field">
+            <span>GitLab Enterprise token — enterprise projects only</span>
+            <input
+              type="password"
+              value={gitlabEnterpriseTokenDraft}
+              onChange={(event) => setGitlabEnterpriseTokenDraft(event.target.value)}
+              placeholder={
+                status && status.gitlabEnterpriseTokenSource !== 'none'
+                  ? 'Paste a new token to replace the saved one'
+                  : 'glpat-…'
+              }
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <p className="hint">
+            {status
+              ? GITLAB_ENTERPRISE_HINTS[status.gitlabEnterpriseTokenSource]
+              : 'Checking…'}
+          </p>
+          <button
+            className="ghost wide"
+            onClick={() => void saveGitlabEnterpriseToken()}
+            disabled={saving}
+          >
+            Save GitLab Enterprise token
           </button>
 
           <label className="field">

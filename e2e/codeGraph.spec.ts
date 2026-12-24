@@ -1,4 +1,8 @@
-import { expect, makeProject, openProject, test } from './support/app'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, makeProject, openProject, REPO_ROOT, test } from './support/app'
+
+const SHOTS = process.env.SMARTIDE_SHOT_DIR ?? join(REPO_ROOT, 'qa-shots')
 
 test.describe('Code graph canvas', () => {
   test('shows entry points, OOP links, method calls, dragging and what-if simulation', async ({
@@ -46,6 +50,7 @@ test.describe('Code graph canvas', () => {
     await expect(dialog.locator('.codegraph-stats')).toContainText('5 methods')
     await expect(dialog.locator('.codegraph-stats')).toContainText('1 entry points')
     await expect(dialog.locator('.codegraph-node')).toHaveCount(4)
+    await dialog.screenshot({ path: join(SHOTS, 'codegraph-overview.png') })
 
     await dialog.getByRole('button', { name: 'File UsersController.ts' }).click()
     const popup = dialog.getByRole('dialog', { name: 'Code graph details' })
@@ -111,5 +116,75 @@ test.describe('Code graph canvas', () => {
     await expect(simulation).toContainText(/Removing .*Repository\.ts affects/)
     await expect(simulation).toContainText('UserRepository')
     await expect(dialog.locator('.codegraph-node.sim-impacted').first()).toBeVisible()
+  })
+
+  test('blinks changed nodes and shows added and deleted diff lines after a repo edit', async ({
+    smart
+  }) => {
+    test.setTimeout(120_000)
+    const root = makeProject(
+      {
+        'src/app.ts': [
+          "import { helper } from './helper'",
+          'export function hello() {',
+          "  return helper('old')",
+          '}',
+          ''
+        ].join('\n'),
+        'src/helper.ts': [
+          'export function helper(name: string) {',
+          '  return `hi ${name}`',
+          '}',
+          ''
+        ].join('\n')
+      },
+      { git: true }
+    )
+    await openProject(smart, root)
+    await smart.ide.locator('.ide-top').getByRole('button', { name: 'Graph', exact: true }).click()
+    const dialog = smart.ide.locator('.codegraph-sheet')
+    await expect(dialog.getByRole('heading', { name: 'Code graph' })).toBeVisible()
+    await expect(dialog.locator('.codegraph-node')).toHaveCount(2)
+    await expect(dialog.locator('.codegraph-node.live-change')).toHaveCount(0)
+
+    writeFileSync(
+      join(root, 'src/app.ts'),
+      [
+        "import { helper } from './helper'",
+        'export function hello(name: string) {',
+        '  const value = helper(name)',
+        '  return value.toUpperCase()',
+        '}',
+        ''
+      ].join('\n')
+    )
+
+    const changed = dialog.locator('.codegraph-node.live-change.fresh-change')
+    await expect(changed).toBeVisible({ timeout: 20_000 })
+    await expect(changed).toHaveAttribute('data-change', 'modified')
+    await expect(changed.locator('.codegraph-node-diff .diff-add')).toHaveText('+3')
+    await expect(changed.locator('.codegraph-node-diff .diff-del')).toHaveText('−2')
+    await expect(dialog.locator('.codegraph-stats')).toContainText('1 changed')
+    await expect
+      .poll(() =>
+        changed.locator('rect').first().evaluate((el) => getComputedStyle(el).animationName)
+      )
+      .toContain('codegraphNodeFlash')
+
+    await dialog.getByRole('button', { name: 'File app.ts' }).click()
+    const popup = dialog.getByRole('dialog', { name: 'Code graph details' })
+    await expect(popup).toBeVisible()
+    const diffCard = popup.getByLabel('File changes')
+    await expect(diffCard).toContainText('+3 added')
+    await expect(diffCard).toContainText('−2 deleted')
+    await expect(diffCard.getByLabel('Diff lines')).toContainText('value.toUpperCase()')
+    await expect(diffCard.getByLabel('Diff lines')).toContainText('old')
+    await expect(diffCard.locator('.codegraph-diff-line.add')).toHaveCount(3)
+    await expect(diffCard.locator('.codegraph-diff-line.del')).toHaveCount(2)
+
+    await dialog.screenshot({ path: join(SHOTS, 'codegraph-live-diff.png') })
+
+    await expect(dialog.locator('.codegraph-node.fresh-change')).toHaveCount(0, { timeout: 15_000 })
+    await expect(dialog.locator('.codegraph-node.live-change')).toHaveCount(1)
   })
 })

@@ -6,6 +6,14 @@ import type {
   GitStatusInfo,
   SettingsStatus
 } from '../../shared/types'
+import {
+  CLOUD_PROVIDERS,
+  cloudEnterpriseUrl,
+  cloudLabel,
+  cloudProviderReady,
+  cloudRequestLabel,
+  cloudTokenSource
+} from '../../shared/cloudHostCore'
 import { cleanError } from './errors'
 
 interface Props {
@@ -33,10 +41,13 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
   const [repoName, setRepoName] = useState('')
   const [repoPrivate, setRepoPrivate] = useState(true)
 
-  const githubReady = Boolean(cloud && cloud.githubTokenSource !== 'none')
-  const gitlabReady = Boolean(cloud && cloud.gitlabTokenSource !== 'none')
-  const anyCloudReady = githubReady || gitlabReady
-  const providerReady = repoProvider === 'github' ? githubReady : gitlabReady
+  const anyCloudReady = CLOUD_PROVIDERS.some((provider) => cloudProviderReady(cloud, provider))
+  const providerReady = cloudProviderReady(cloud, repoProvider)
+  const providerLabel = cloudLabel(repoProvider)
+  const providerTokenSource = cloudTokenSource(cloud, repoProvider)
+  const hasEnterpriseHostConfigured = Boolean(
+    cloud?.githubEnterpriseUrl || cloud?.gitlabEnterpriseUrl
+  )
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
@@ -69,13 +80,12 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
 
   useEffect(() => {
     if (!cloud) return
-    const github = cloud.githubTokenSource !== 'none'
-    const gitlab = cloud.gitlabTokenSource !== 'none'
-    setRepoProvider((current) => {
-      const ready = current === 'github' ? github : gitlab
-      if (ready) return current
-      return gitlab ? 'gitlab' : 'github'
-    })
+    const readyProviders = CLOUD_PROVIDERS.filter((provider) =>
+      cloudProviderReady(cloud, provider)
+    )
+    setRepoProvider((current) =>
+      readyProviders.includes(current) ? current : (readyProviders[0] ?? 'github')
+    )
   }, [cloud])
 
   useEffect(() => {
@@ -218,28 +228,20 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
     return (
       <div className="git-section">
         <span className="field-label">Create a new repository</span>
-        {githubReady && gitlabReady && (
-          <div className="segmented" role="group" aria-label="Repository host">
+        <div className="segmented" role="group" aria-label="Repository host">
+          {CLOUD_PROVIDERS.map((option) => (
             <button
+              key={option}
               type="button"
-              className={repoProvider === 'github' ? 'seg on' : 'seg'}
-              aria-pressed={repoProvider === 'github'}
-              onClick={() => setRepoProvider('github')}
+              className={repoProvider === option ? 'seg on' : 'seg'}
+              aria-pressed={repoProvider === option}
+              onClick={() => setRepoProvider(option)}
               disabled={Boolean(busy)}
             >
-              GitHub
+              {cloudLabel(option)}
             </button>
-            <button
-              type="button"
-              className={repoProvider === 'gitlab' ? 'seg on' : 'seg'}
-              aria-pressed={repoProvider === 'gitlab'}
-              onClick={() => setRepoProvider('gitlab')}
-              disabled={Boolean(busy)}
-            >
-              GitLab
-            </button>
-          </div>
-        )}
+          ))}
+        </div>
         <label className="field">
           <span>Repository name</span>
           <input
@@ -279,19 +281,20 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
         </div>
         {!providerReady && cloud && (
           <p className="hint warn">
-            Add a {repoProvider === 'github' ? 'GitHub' : 'GitLab'} token in Settings to create on{' '}
-            {repoProvider === 'github' ? 'GitHub' : 'GitLab'}.
+            {providerTokenSource === 'none'
+              ? `Add a ${providerLabel} token in Settings to create on ${providerLabel}.`
+              : `Set your ${providerLabel} server URL in Settings to create on ${providerLabel}.`}
           </p>
         )}
         <p className="hint">
-          Creates it on {repoProvider === 'github' ? 'GitHub' : 'GitLab'}, initializes Git if
-          needed, commits all files, sets origin and pushes. Uses your saved token.
+          Creates it on {providerLabel}, initializes Git if needed, commits all files, sets origin
+          and pushes. Uses your saved token.
         </p>
       </div>
     )
   }
 
-  const requestLabel = status?.host === 'gitlab' ? 'merge request' : 'pull request'
+  const requestLabel = cloudRequestLabel(status?.host ?? null)
   const copyPrUrl = prUrl ? (): void => void window.smartide.copy(prUrl) : undefined
 
   return (
@@ -326,8 +329,8 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
         ) : !status?.isRepo ? (
           <>
             <p className="hint warn">
-              This folder is not a Git repository. Clone one from GitHub or GitLab, or run{' '}
-              <code>git init</code> in it.
+              This folder is not a Git repository. Clone one from GitHub, GitHub Enterprise,
+              GitLab or GitLab Enterprise, or run <code>git init</code> in it.
             </p>
             {createRepoSection()}
           </>
@@ -499,7 +502,7 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
                 </div>
                 <p className="hint">
                   Pushes nothing itself: the branch must be pushed first. Target defaults to{' '}
-                  {prBase.trim() || 'main'} on {status.host === 'gitlab' ? 'GitLab' : 'GitHub'}.
+                  {prBase.trim() || 'main'} on {cloudLabel(status.host)}.
                 </p>
                 {prUrl && (
                   <div className="git-row">
@@ -519,7 +522,11 @@ export function GitPanel({ projects, initialRoot, onClose }: Props): ReactElemen
             )}
 
             {status.remote && !status.host && (
-              <p className="hint">Only github.com and gitlab.com remotes get API actions.</p>
+              <p className="hint">
+                {hasEnterpriseHostConfigured
+                  ? 'Only github.com, gitlab.com and your configured enterprise host get API actions.'
+                  : 'Only github.com and gitlab.com remotes get API actions.'}
+              </p>
             )}
           </>
         )}

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react'
+import { forceLink, forceManyBody, forceSimulation, forceX, forceY } from 'd3-force'
+import type { Force, SimulationLinkDatum, SimulationNodeDatum } from 'd3-force'
 import type {
   AcceptanceStatus,
   CodeGraph,
@@ -29,11 +31,11 @@ type SelectedSymbol =
   | { kind: 'method'; id: string }
   | { kind: 'entry'; id: string }
 
-const NODE_W = 178
-const NODE_H = 38
-const GAP_Y = 14
-const COL_GAP = 88
-const PAD = 22
+const NODE_W = 202
+const NODE_H = 50
+const PAD = 44
+const NODE_GAP_X = 38
+const NODE_GAP_Y = 28
 
 interface NodePosition {
   x: number
@@ -44,6 +46,67 @@ interface GraphLayout {
   positions: Map<string, NodePosition>
   width: number
   height: number
+}
+
+interface SimNode extends SimulationNodeDatum {
+  id: string
+  dir: string
+}
+
+interface SimLink extends SimulationLinkDatum<SimNode> {
+  source: string | SimNode
+  target: string | SimNode
+}
+
+function dirOf(path: string): string {
+  const index = path.lastIndexOf('/')
+  return index >= 0 ? path.slice(0, index) : '(root)'
+}
+
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let value = state
+    value = Math.imul(value ^ (value >>> 15), value | 1)
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61)
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function rectCollideForce(gapX: number, gapY: number): Force<SimNode, SimLink> {
+  let nodes: SimNode[] = []
+  const force = (alpha: number): void => {
+    const push = Math.min(1, Math.max(0.18, alpha * 2.4))
+    for (let i = 0; i < nodes.length; i += 1) {
+      const a = nodes[i]
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        const b = nodes[j]
+        let dx = (b.x ?? 0) - (a.x ?? 0)
+        let dy = (b.y ?? 0) - (a.y ?? 0)
+        if (dx === 0 && dy === 0) {
+          dx = ((i + j) % 2 === 0 ? 1 : -1) * 0.01
+          dy = ((i * 3 + j) % 2 === 0 ? 1 : -1) * 0.01
+        }
+        const overlapX = NODE_W + gapX - Math.abs(dx)
+        const overlapY = NODE_H + gapY - Math.abs(dy)
+        if (overlapX <= 0 || overlapY <= 0) continue
+        if (overlapX < overlapY) {
+          const shift = (overlapX / 2) * push * (dx >= 0 ? 1 : -1)
+          a.x = (a.x ?? 0) - shift
+          b.x = (b.x ?? 0) + shift
+        } else {
+          const shift = (overlapY / 2) * push * (dy >= 0 ? 1 : -1)
+          a.y = (a.y ?? 0) - shift
+          b.y = (b.y ?? 0) + shift
+        }
+      }
+    }
+  }
+  force.initialize = (next: SimNode[]): void => {
+    nodes = next
+  }
+  return force
 }
 
 function statusLabel(status: AcceptanceStatus | 'none'): string {
@@ -99,48 +162,131 @@ function short(text: string, cap: number): string {
 }
 
 function layoutGraph(graph: CodeGraph): GraphLayout {
-  const groups = new Map<string, CodeGraphNode[]>()
-  for (const node of graph.nodes) {
-    if (!groups.has(node.dir)) groups.set(node.dir, [])
-    groups.get(node.dir)!.push(node)
+  if (!graph.nodes.length) {
+    return { positions: new Map(), width: 760, height: 480 }
   }
-  const ordered = [...groups.entries()].sort((a, b) => {
-    const delta = b[1].length - a[1].length
-    return delta !== 0 ? delta : a[0].localeCompare(b[0])
+  const dirs = [...new Set(graph.nodes.map((node) => dirOf(node.id)))].sort()
+  const gridColumns = Math.max(1, Math.ceil(Math.sqrt(dirs.length)))
+  const anchors = new Map<string, NodePosition>()
+  dirs.forEach((dir, index) => {
+    const column = index % gridColumns
+    const row = Math.floor(index / gridColumns)
+    anchors.set(dir, {
+      x: column * (NODE_W + 180),
+      y: row * (NODE_H + 260)
+    })
   })
+  const counts = new Map<string, number>()
+  const simNodes: SimNode[] = graph.nodes.map((node) => {
+    const dir = dirOf(node.id)
+    const anchor = anchors.get(dir) ?? { x: 0, y: 0 }
+    const index = counts.get(dir) ?? 0
+    counts.set(dir, index + 1)
+    const angle = index * 2.399963229728653
+    const radius = 96 + Math.min(160, index * 26)
+    return {
+      id: node.id,
+      dir,
+      x: anchor.x + Math.cos(angle) * radius,
+      y: anchor.y + Math.sin(angle) * radius
+    }
+  })
+  const nodeIds = new Set(graph.nodes.map((node) => node.id))
+  const simLinks: SimLink[] = graph.edges
+    .filter((edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to))
+    .map((edge) => ({ source: edge.from, target: edge.to }))
+  const simulation = forceSimulation<SimNode, SimLink>(simNodes)
+    .randomSource(seededRandom(0x5eed1234))
+    .force(
+      'link',
+      forceLink<SimNode, SimLink>(simLinks)
+        .id((node) => node.id)
+        .distance(210)
+        .strength(0.28)
+    )
+    .force('charge', forceManyBody<SimNode>().strength(-760).distanceMax(1100))
+    .force('rect', rectCollideForce(NODE_GAP_X, NODE_GAP_Y))
+    .force(
+      'x',
+      forceX<SimNode>((node) => anchors.get(node.dir)?.x ?? 0).strength(0.07)
+    )
+    .force(
+      'y',
+      forceY<SimNode>((node) => anchors.get(node.dir)?.y ?? 0).strength(0.075)
+    )
+    .stop()
+  const ticks = graph.nodes.length > 140 ? 140 : graph.nodes.length > 70 ? 200 : 280
+  simulation.tick(ticks)
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const node of simNodes) {
+    minX = Math.min(minX, node.x ?? 0)
+    minY = Math.min(minY, node.y ?? 0)
+    maxX = Math.max(maxX, node.x ?? 0)
+    maxY = Math.max(maxY, node.y ?? 0)
+  }
+  const offsetX = PAD - minX
+  const offsetY = PAD - minY
   const positions = new Map<string, NodePosition>()
-  let maxRows = 0
-  ordered.forEach(([, nodes], columnIndex) => {
-    const sorted = [...nodes].sort((a, b) => {
-      const delta = b.requirements.length - a.requirements.length
-      return delta !== 0 ? delta : a.id.localeCompare(b.id)
+  for (const node of simNodes) {
+    positions.set(node.id, {
+      x: Math.round((node.x ?? 0) + offsetX),
+      y: Math.round((node.y ?? 0) + offsetY)
     })
-    maxRows = Math.max(maxRows, sorted.length)
-    const x = PAD + columnIndex * (NODE_W + COL_GAP)
-    sorted.forEach((node, rowIndex) => {
-      positions.set(node.id, { x, y: PAD + rowIndex * (NODE_H + GAP_Y) })
-    })
-  })
-  const columns = Math.max(1, ordered.length)
+  }
   return {
     positions,
-    width: PAD * 2 + columns * NODE_W + (columns - 1) * COL_GAP,
-    height: PAD * 2 + Math.max(1, maxRows) * NODE_H + Math.max(0, maxRows - 1) * GAP_Y
+    width: Math.max(760, Math.ceil(maxX - minX + NODE_W + PAD * 2)),
+    height: Math.max(480, Math.ceil(maxY - minY + NODE_H + PAD * 2))
   }
 }
 
-function edgePath(from: NodePosition, to: NodePosition): string {
-  const fromCenter = from.x + NODE_W / 2
-  const toCenter = to.x + NODE_W / 2
-  const forward = toCenter >= fromCenter
-  const x1 = forward ? from.x + NODE_W : from.x
-  const y1 = from.y + NODE_H / 2
-  const x2 = forward ? to.x : to.x + NODE_W
-  const y2 = to.y + NODE_H / 2
-  const dx = Math.max(26, Math.abs(x2 - x1) * 0.45)
-  const c1 = forward ? x1 + dx : x1 - dx
-  const c2 = forward ? x2 - dx : x2 + dx
-  return `M ${x1} ${y1} C ${c1} ${y1}, ${c2} ${y2}, ${x2} ${y2}`
+function rectBorderDistance(dx: number, dy: number): number {
+  const tx = Math.abs(dx) > 0.0001 ? NODE_W / 2 / Math.abs(dx) : Number.POSITIVE_INFINITY
+  const ty = Math.abs(dy) > 0.0001 ? NODE_H / 2 / Math.abs(dy) : Number.POSITIVE_INFINITY
+  return Math.min(tx, ty)
+}
+
+function edgePath(from: NodePosition, to: NodePosition, curve: number): string {
+  const ax = from.x + NODE_W / 2
+  const ay = from.y + NODE_H / 2
+  const bx = to.x + NODE_W / 2
+  const by = to.y + NODE_H / 2
+  const dx = bx - ax
+  const dy = by - ay
+  const distance = Math.hypot(dx, dy)
+  if (distance < 1) return ''
+  const ux = dx / distance
+  const uy = dy / distance
+  const exit = rectBorderDistance(ux, uy) + 5
+  const entry = rectBorderDistance(ux, uy) + 11
+  const x1 = ax + ux * exit
+  const y1 = ay + uy * exit
+  const x2 = bx - ux * entry
+  const y2 = by - uy * entry
+  if (Math.abs(curve) < 0.5) return `M ${x1} ${y1} L ${x2} ${y2}`
+  const mx = (x1 + x2) / 2 - uy * curve
+  const my = (y1 + y2) / 2 + ux * curve
+  return `M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`
+}
+
+function nodeChangeSignature(node: CodeGraphNode): string {
+  if (!node.change) return ''
+  return [
+    node.change.status,
+    node.change.staged ? '1' : '0',
+    node.change.oldPath ?? '',
+    node.change.added,
+    node.change.deleted,
+    node.change.lines.map((line) => `${line.kind}:${line.text}`).join('\n')
+  ].join('|')
+}
+
+function graphRevision(graph: CodeGraph): string {
+  const { generatedAt: _generatedAt, ...rest } = graph
+  return JSON.stringify(rest)
 }
 
 function methodLabel(method: CodeGraphMethod): string {
@@ -168,7 +314,43 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
   const [exportFailed, setExportFailed] = useState(false)
   const [positionOverrides, setPositionOverrides] = useState<Record<string, NodePosition>>({})
   const [draggingNode, setDraggingNode] = useState<string | null>(null)
+  const [freshChanges, setFreshChanges] = useState<Set<string>>(() => new Set())
   const svgRef = useRef<SVGSVGElement | null>(null)
+  const graphRef = useRef<CodeGraph | null>(null)
+  const changeSignaturesRef = useRef<Map<string, string>>(new Map())
+  const freshTimerRef = useRef<number | null>(null)
+
+  const recordChanges = (next: CodeGraph, initial = false): void => {
+    const previous = changeSignaturesRef.current
+    const nextSignatures = new Map<string, string>()
+    const fresh: string[] = []
+    for (const node of next.nodes) {
+      if (!node.change) continue
+      const signature = nodeChangeSignature(node)
+      nextSignatures.set(node.id, signature)
+      if (initial || previous.get(node.id) !== signature) fresh.push(node.id)
+    }
+    changeSignaturesRef.current = nextSignatures
+    if (freshTimerRef.current !== null) {
+      window.clearTimeout(freshTimerRef.current)
+      freshTimerRef.current = null
+    }
+    if (fresh.length) {
+      setFreshChanges(new Set(fresh))
+      freshTimerRef.current = window.setTimeout(() => {
+        setFreshChanges(new Set())
+        freshTimerRef.current = null
+      }, 7000)
+    } else {
+      setFreshChanges(new Set())
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (freshTimerRef.current !== null) window.clearTimeout(freshTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     if (!root) {
@@ -186,13 +368,18 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
     setPositionOverrides({})
     setExportNotice(null)
     setExportFailed(false)
+    changeSignaturesRef.current = new Map()
     void window.smartide.codeGraph
       .build(root)
       .then((next) => {
-        if (alive) setGraph(next)
+        if (!alive) return
+        graphRef.current = next
+        recordChanges(next, true)
+        setGraph(next)
       })
       .catch((loadError) => {
         if (alive) {
+          graphRef.current = null
           setGraph(null)
           setError(cleanError(loadError))
         }
@@ -204,6 +391,37 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
       alive = false
     }
   }, [root, refreshNonce])
+
+  useEffect(() => {
+    if (!root) return
+    let alive = true
+    let busy = false
+    const poll = async (): Promise<void> => {
+      if (!alive || busy || document.hidden) return
+      busy = true
+      try {
+        const next = await window.smartide.codeGraph.build(root)
+        if (!alive) return
+        const current = graphRef.current
+        if (current && graphRevision(current) === graphRevision(next)) return
+        graphRef.current = next
+        recordChanges(next)
+        setGraph(next)
+      } catch {
+        // Keep the last good graph if a background refresh races a file save.
+      } finally {
+        busy = false
+      }
+    }
+    const interval = window.setInterval(() => void poll(), 3000)
+    const onFocus = (): void => void poll()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      alive = false
+      window.clearInterval(interval)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [root])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -294,6 +512,11 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
     [graph]
   )
 
+  const changedCount = useMemo(
+    () => (graph ? graph.nodes.filter((node) => Boolean(node.change)).length : 0),
+    [graph]
+  )
+
   const nodePositions = useMemo(() => {
     const positions = new Map<string, NodePosition>()
     if (!layout) return positions
@@ -304,8 +527,8 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
   }, [layout, positionOverrides])
 
   const canvasSize = useMemo(() => {
-    let width = layout?.width ?? 400
-    let height = layout?.height ?? 200
+    let width = layout?.width ?? 760
+    let height = layout?.height ?? 480
     if (graph) {
       for (const node of graph.nodes) {
         const position = nodePositions.get(node.id)
@@ -314,7 +537,7 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
         height = Math.max(height, position.y + NODE_H + PAD)
       }
     }
-    return { width: Math.max(400, width), height: Math.max(200, height) }
+    return { width: Math.max(760, width), height: Math.max(480, height) }
   }, [graph, layout, nodePositions])
 
   const closePopup = (): void => {
@@ -495,6 +718,53 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
     )
   }
 
+  const renderChangeDiff = (node: CodeGraphNode): ReactElement | null => {
+    const change = node.change
+    if (!change) return null
+    const scope = change.staged ? 'staged + unstaged' : 'working tree'
+    return (
+      <section className="codegraph-diff-card" aria-label="File changes">
+        <div className="codegraph-block-title">
+          <span>Changes in this file</span>
+          <span className="hint">{scope}</span>
+        </div>
+        <div className="codegraph-change-summary">
+          <span className={`codegraph-change-status status-${change.status}`}>
+            {change.status}
+          </span>
+          {change.oldPath && <span className="hint">from {change.oldPath}</span>}
+          <span className="codegraph-change-added">+{change.added} added</span>
+          <span className="codegraph-change-deleted">−{change.deleted} deleted</span>
+        </div>
+        {change.lines.length ? (
+          <div className="codegraph-diff" role="log" aria-label="Diff lines">
+            {change.lines.map((line, index) => (
+              <div key={`${index}-${line.kind}`} className={`codegraph-diff-line ${line.kind}`}>
+                <span className="codegraph-diff-sign">
+                  {line.kind === 'add'
+                    ? '+'
+                    : line.kind === 'del'
+                      ? '−'
+                      : line.kind === 'hunk'
+                        ? '@@'
+                        : ' '}
+                </span>
+                <span className="codegraph-diff-text">{line.text || ' '}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="hint">No line changes captured for this file.</div>
+        )}
+        {change.truncated && (
+          <div className="hint">
+            Diff truncated; showing the first {change.lines.length} lines.
+          </div>
+        )}
+      </section>
+    )
+  }
+
   return (
     <div className="scrim" onMouseDown={onClose}>
       <div
@@ -505,7 +775,8 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
           <div className="codegraph-title">
             <h2>Code graph</h2>
             <span className="hint">
-              Dependencies, OOP connections, entry points, blast radius and what-if impact
+              Live dependency map with repo diffs, OOP connections, blast radius and what-if
+              impact
             </span>
           </div>
           <div className="codegraph-head-actions">
@@ -572,6 +843,14 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                 {graph.stats.mappedRequirements}/{graph.requirements.length} requirements mapped
               </span>
               <span>{pendingCount} pending</span>
+              {changedCount > 0 && (
+                <span className="codegraph-change-count" title="Files with uncommitted changes in Git">
+                  {changedCount} changed
+                </span>
+              )}
+              <span className="codegraph-watching" title="Refreshes while this graph is open">
+                watching repo
+              </span>
               {Object.entries(graph.stats.languages).map(([language, count]) => (
                 <span key={language} className="codegraph-lang">
                   {language} {count}
@@ -616,26 +895,57 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                           viewBox="0 0 10 10"
                           refX="9"
                           refY="5"
-                          markerWidth="6"
-                          markerHeight="6"
+                          markerWidth="7.2"
+                          markerHeight="7.2"
                           orient="auto-start-reverse"
                         >
-                          <path d="M 0 0 L 10 5 L 0 10 z" className="codegraph-arrow" />
+                          <path d="M 0 0 L 10 5 L 0 10 L 2.4 5 z" className="codegraph-arrow" />
                         </marker>
+                        <marker
+                          id="cg-arrow-active"
+                          viewBox="0 0 10 10"
+                          refX="9"
+                          refY="5"
+                          markerWidth="7.2"
+                          markerHeight="7.2"
+                          orient="auto-start-reverse"
+                        >
+                          <path d="M 0 0 L 10 5 L 0 10 L 2.4 5 z" className="codegraph-arrow-active" />
+                        </marker>
+                        <pattern id="cg-grid" width="22" height="22" patternUnits="userSpaceOnUse">
+                          <circle className="codegraph-grid-dot" cx="1" cy="1" r="1" />
+                        </pattern>
                       </defs>
+                      <rect
+                        className="codegraph-grid"
+                        width={canvasSize.width}
+                        height={canvasSize.height}
+                        fill="url(#cg-grid)"
+                        pointerEvents="none"
+                      />
                       <g className="codegraph-edges">
-                        {graph.edges.map((edge) => {
+                        {graph.edges.map((edge, edgeIndex) => {
                           const from = nodePositions.get(edge.from)
                           const to = nodePositions.get(edge.to)
                           if (!from || !to) return null
                           const active = edgeIsActive(edge.from, edge.to)
+                          const distance = Math.hypot(to.x - from.x, to.y - from.y)
+                          const curve =
+                            (edgeIndex % 2 === 0 ? 1 : -1) *
+                            Math.min(15, Math.max(4, distance * 0.045))
+                          const d = edgePath(from, to, curve)
+                          if (!d) return null
                           return (
                             <path
                               key={`${edge.from}->${edge.to}`}
-                              d={edgePath(from, to)}
+                              d={d}
                               className={`codegraph-edge ${active ? 'active' : ''}`}
-                              markerEnd="url(#cg-arrow)"
-                            />
+                              markerEnd={active ? 'url(#cg-arrow-active)' : 'url(#cg-arrow)'}
+                              data-from={edge.from}
+                              data-to={edge.to}
+                            >
+                              <title>{`${edge.from} imports ${edge.to}`}</title>
+                            </path>
                           )
                         })}
                       </g>
@@ -655,6 +965,8 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                             draggingNode === node.id ? 'dragging' : '',
                             focusReq && reqFilesSet.has(node.id) ? 'req-hit' : '',
                             node.changed ? 'changed' : '',
+                            node.change ? 'live-change' : '',
+                            freshChanges.has(node.id) ? 'fresh-change' : '',
                             nodeIsDim(node) ? 'dim' : ''
                           ]
                             .filter(Boolean)
@@ -670,6 +982,8 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                             <g
                               key={node.id}
                               className={nodeClasses}
+                              data-node-id={node.id}
+                              data-change={node.change?.status}
                               transform={`translate(${pos.x}, ${pos.y})`}
                               onPointerDown={(event) => beginDrag(event, node.id, pos)}
                               role="button"
@@ -689,21 +1003,63 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                                   node.requirements.length
                                     ? `\nRequirements: ${node.requirements.join(', ')}`
                                     : ''
-                                }${node.changed ? '\nChanged by runner' : ''}\nDrag to move, click for details`}
+                                }${
+                                  node.change
+                                    ? `\nRepo change: ${node.change.status} · +${node.change.added} −${node.change.deleted}`
+                                    : node.changed
+                                      ? '\nChanged by runner'
+                                      : ''
+                                }\nDrag to move, click for details`}
                               </title>
-                              <rect width={NODE_W} height={NODE_H} rx={7} />
-                              <rect className="codegraph-node-bar" width={4} height={NODE_H - 10} x={3} y={5} rx={2} />
-                              <text className="codegraph-node-label" x={13} y={16}>
-                                {short(node.label, 25)}
+                              <rect width={NODE_W} height={NODE_H} rx={11} />
+                              <rect
+                                className="codegraph-node-bar"
+                                width={4}
+                                height={NODE_H - 14}
+                                x={5}
+                                y={7}
+                                rx={2}
+                              />
+                              <circle
+                                className={`codegraph-node-dot lang-${node.language}`}
+                                cx={15}
+                                cy={17}
+                                r={3.4}
+                              />
+                              <text className="codegraph-node-label" x={23} y={19}>
+                                {short(node.label, 22)}
                               </text>
-                              <text className="codegraph-node-meta" x={13} y={29}>
+                              <text className="codegraph-node-meta" x={23} y={36}>
                                 {node.language}
                                 {node.requirements.length ? ` · ${node.requirements.length} req` : ''}
-                                {node.changed ? ' · changed' : ''}
                               </text>
                               {reqKinds.length > 0 && (
-                                <text className="codegraph-node-kinds" x={NODE_W - 8} y={16} textAnchor="end">
+                                <text
+                                  className="codegraph-node-kinds"
+                                  x={NODE_W - 9}
+                                  y={18}
+                                  textAnchor="end"
+                                >
                                   {reqKinds.map(kindLabel).join(' ')}
+                                </text>
+                              )}
+                              {node.change && (
+                                <text
+                                  className="codegraph-node-diff"
+                                  x={NODE_W - 9}
+                                  y={36}
+                                  textAnchor="end"
+                                >
+                                  {node.change.added > 0 && (
+                                    <tspan className="diff-add">+{node.change.added}</tspan>
+                                  )}
+                                  {node.change.added > 0 && node.change.deleted > 0 ? ' ' : ''}
+                                  {node.change.deleted > 0 && (
+                                    <tspan className="diff-del">−{node.change.deleted}</tspan>
+                                  )}
+                                  {node.change.added === 0 && node.change.deleted === 0 && (
+                                    <tspan className="diff-meta">{node.change.status}</tspan>
+                                  )}
                                 </text>
                               )}
                             </g>
@@ -724,7 +1080,21 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                           </span>
                           <span>{focusNode.language}</span>
                           <span>{focusNode.loc} lines</span>
-                          {focusNode.changed && <span className="codegraph-changed">changed</span>}
+                          {focusNode.change ? (
+                            <>
+                              <span className={`codegraph-change-status status-${focusNode.change.status}`}>
+                                {focusNode.change.status}
+                              </span>
+                              <span className="codegraph-change-added">
+                                +{focusNode.change.added}
+                              </span>
+                              <span className="codegraph-change-deleted">
+                                −{focusNode.change.deleted}
+                              </span>
+                            </>
+                          ) : (
+                            focusNode.changed && <span className="codegraph-changed">changed</span>
+                          )}
                         </div>
                         <div className="codegraph-popup-title" title={focusNode.id}>
                           {focusNode.label}
@@ -743,6 +1113,7 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                     </div>
 
                     <div className="codegraph-popup-body">
+                      {focusNode.change && renderChangeDiff(focusNode)}
                       {selectedEntry && (
                         <section className="codegraph-detail-card" aria-label="Selected entry point">
                           <div className="codegraph-detail-title">
@@ -1277,7 +1648,21 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                       </span>
                       <span>{focusNode.language}</span>
                       <span>{focusNode.loc} lines</span>
-                      {focusNode.changed && <span className="codegraph-changed">changed</span>}
+                      {focusNode.change ? (
+                        <>
+                          <span className={`codegraph-change-status status-${focusNode.change.status}`}>
+                            {focusNode.change.status}
+                          </span>
+                          <span className="codegraph-change-added">
+                            +{focusNode.change.added}
+                          </span>
+                          <span className="codegraph-change-deleted">
+                            −{focusNode.change.deleted}
+                          </span>
+                        </>
+                      ) : (
+                        focusNode.changed && <span className="codegraph-changed">changed</span>
+                      )}
                     </div>
                     {focusNode.symbols.length > 0 && (
                       <div className="codegraph-symbols">

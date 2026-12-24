@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { ProjectTree, SettingsStatus } from '../../shared/types'
+import type { CloudProvider, ProjectTree, SettingsStatus } from '../../shared/types'
+import {
+  CLOUD_PROVIDERS,
+  cloudLabel,
+  cloudProviderReady,
+  cloudTokenSource
+} from '../../shared/cloudHostCore'
 import { cleanError } from './errors'
 
 interface Props {
@@ -24,8 +30,24 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
   const [newPrivate, setNewPrivate] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [publishProvider, setPublishProvider] = useState<CloudProvider>('github')
   const locked = busy
-  const githubReady = Boolean(status && status.githubTokenSource !== 'none')
+  const publishReady = cloudProviderReady(status, publishProvider)
+  const publishLabel = cloudLabel(publishProvider)
+  const publishTokenSource = cloudTokenSource(status, publishProvider)
+
+  useEffect(() => {
+    if (!status) return
+    setPublishProvider((current) => {
+      if (cloudProviderReady(status, current)) return current
+      return CLOUD_PROVIDERS.find((provider) => cloudProviderReady(status, provider)) ?? current
+    })
+  }, [status])
+
+  const publishUnavailableMessage = (what: string): string =>
+    publishTokenSource === 'none'
+      ? `Add a ${publishLabel} token in Settings to copy ${what} to ${publishLabel}.`
+      : `Set your ${publishLabel} server URL in Settings to copy ${what} to ${publishLabel}.`
 
   useEffect(() => {
     let cancelled = false
@@ -66,8 +88,8 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
   const openExisting = async (): Promise<void> => {
     if (busy) return
     setError(null)
-    if (copyOpen && !githubReady) {
-      setError('Add a GitHub token in Settings to copy a folder to GitHub.')
+    if (copyOpen && !publishReady) {
+      setError(publishUnavailableMessage('a folder'))
       return
     }
     setBusy(true)
@@ -85,13 +107,13 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
         try {
           const result = await window.smartide.cloud.createRepoFromFolder(
             tree.root,
-            'github',
+            publishProvider,
             openRepoName.trim() || tree.name,
             openPrivate
           )
           note = `${note} ${result.message}`
         } catch (copyError) {
-          note = `${note.replace(/\.$/, '')}, but copying to GitHub failed: ${cleanError(copyError)}`
+          note = `${note.replace(/\.$/, '')}, but copying to ${publishLabel} failed: ${cleanError(copyError)}`
         }
       }
       onOpened(tree, note)
@@ -112,8 +134,8 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
       setError('Choose a folder for the new project.')
       return
     }
-    if (copyNew && !githubReady) {
-      setError('Add a GitHub token in Settings to copy the project to GitHub.')
+    if (copyNew && !publishReady) {
+      setError(publishUnavailableMessage('the new project'))
       return
     }
     setError(null)
@@ -125,7 +147,7 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
         initGit: initGit || copyNew,
         publish: copyNew
           ? {
-              provider: 'github',
+              provider: publishProvider,
               repoName: newRepoName.trim() || projectName,
               isPrivate: newPrivate
             }
@@ -180,35 +202,51 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
         {mode === 'open' ? (
           <>
             <p className="hint">
-              Load an existing folder from this computer. Tick Copy to GitHub to create a new
-              GitHub repository from its files and push them after loading.
+              Load an existing folder from this computer. Tick Copy to a Git host to create a new
+              repository from its files and push them after loading.
             </p>
             <label className="repo-create-private">
               <input
                 type="checkbox"
                 checked={copyOpen}
                 onChange={(event) => setCopyOpen(event.target.checked)}
-                disabled={locked || !githubReady}
+                disabled={locked || !publishReady}
               />
-              <span>Copy to GitHub</span>
+              <span>Copy to {publishLabel}</span>
             </label>
-            {status && !githubReady && (
+            {status && !publishReady && (
               <p className="hint">
-                Add a GitHub token in Settings to copy folders to GitHub. Opening a local folder
-                works without a token.
+                {publishUnavailableMessage('folders')} Opening a local folder works without a
+                token.
               </p>
+            )}
+            {status && (copyOpen || !publishReady) && (
+              <div className="segmented" role="group" aria-label="Repository host">
+                {CLOUD_PROVIDERS.map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    className={publishProvider === option ? 'seg on' : 'seg'}
+                    aria-pressed={publishProvider === option}
+                    onClick={() => setPublishProvider(option)}
+                    disabled={locked}
+                  >
+                    {cloudLabel(option)}
+                  </button>
+                ))}
+              </div>
             )}
             {copyOpen && (
               <>
                 <label className="field">
-                  <span>GitHub repository name</span>
+                  <span>{publishLabel} repository name</span>
                   <input
                     value={openRepoName}
                     onChange={(event) => setOpenRepoName(event.target.value)}
                     placeholder="Same as the project folder"
                     autoComplete="off"
                     spellCheck={false}
-                    aria-label="GitHub repository name"
+                    aria-label={`${publishLabel} repository name`}
                     disabled={locked}
                   />
                 </label>
@@ -227,7 +265,7 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
             <div className="sheet-foot">
               <span className="hint">
                 {copyOpen
-                  ? 'Creates the GitHub repository, initializes Git if needed, commits all files and pushes. Uses the git installed on this PC and your saved token.'
+                  ? `Creates the ${publishLabel} repository, initializes Git if needed, commits all files and pushes. Uses the git installed on this PC and your saved token.`
                   : 'Loads the folder into SmartIDE. Uses the folder picker on this PC.'}
               </span>
               <button className="primary" onClick={() => void openExisting()} disabled={locked}>
@@ -239,7 +277,7 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
           <>
             <p className="hint">
               Create a new project folder with a README, initialize Git and optionally copy it to
-              GitHub.
+              a Git host.
             </p>
             <label className="field">
               <span>Project name</span>
@@ -292,27 +330,43 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
                 type="checkbox"
                 checked={copyNew}
                 onChange={(event) => setCopyNew(event.target.checked)}
-                disabled={locked || !githubReady}
+                disabled={locked || !publishReady}
               />
-              <span>Copy to GitHub</span>
+              <span>Copy to {publishLabel}</span>
             </label>
-            {status && !githubReady && (
+            {status && !publishReady && (
               <p className="hint">
-                Add a GitHub token in Settings to copy the new project to GitHub. Local Git setup
-                works without a token.
+                {publishUnavailableMessage('the new project')} Local Git setup works without a
+                token.
               </p>
+            )}
+            {status && (copyNew || !publishReady) && (
+              <div className="segmented" role="group" aria-label="Repository host">
+                {CLOUD_PROVIDERS.map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    className={publishProvider === option ? 'seg on' : 'seg'}
+                    aria-pressed={publishProvider === option}
+                    onClick={() => setPublishProvider(option)}
+                    disabled={locked}
+                  >
+                    {cloudLabel(option)}
+                  </button>
+                ))}
+              </div>
             )}
             {copyNew && (
               <>
                 <label className="field">
-                  <span>GitHub repository name</span>
+                  <span>{publishLabel} repository name</span>
                   <input
                     value={newRepoName}
                     onChange={(event) => setNewRepoName(event.target.value)}
                     placeholder={name.trim() || 'Same as the project name'}
                     autoComplete="off"
                     spellCheck={false}
-                    aria-label="GitHub repository name"
+                    aria-label={`${publishLabel} repository name`}
                     disabled={locked}
                   />
                 </label>
@@ -333,14 +387,18 @@ export function AddProjectDialog({ onClose, onOpened }: Props): ReactElement {
                 Creates {parentDir ? `${parentDir}/` : 'the folder '}
                 {name.trim() || 'my-new-project'} with a README.md
                 {initGit || copyNew ? ', initializes Git on main and makes the first commit' : ''}
-                {copyNew ? ', then creates the GitHub repository and pushes it' : ''}.
+                {copyNew ? `, then creates the ${publishLabel} repository and pushes it` : ''}.
               </span>
               <button
                 className="primary"
                 onClick={() => void createNew()}
                 disabled={locked || !name.trim() || !parentDir.trim()}
               >
-                {busy ? 'Creating…' : copyNew ? 'Create & copy to GitHub' : 'Create project'}
+                {busy
+                  ? 'Creating…'
+                  : copyNew
+                    ? `Create & copy to ${publishLabel}`
+                    : 'Create project'}
               </button>
             </div>
           </>

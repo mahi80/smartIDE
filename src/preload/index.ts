@@ -399,6 +399,14 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveGithubToken, key) as Promise<SaveResult>,
     saveGitlabToken: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveGitlabToken, key) as Promise<SaveResult>,
+    saveGithubEnterpriseUrl: (url: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveGithubEnterpriseUrl, url) as Promise<SaveResult>,
+    saveGithubEnterpriseToken: (key: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveGithubEnterpriseToken, key) as Promise<SaveResult>,
+    saveGitlabEnterpriseUrl: (url: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveGitlabEnterpriseUrl, url) as Promise<SaveResult>,
+    saveGitlabEnterpriseToken: (key: string) =>
+      ipcRenderer.invoke(IPC.settingsSaveGitlabEnterpriseToken, key) as Promise<SaveResult>,
     savePgUrl: (url: string) =>
       ipcRenderer.invoke(IPC.settingsSavePgUrl, url) as Promise<SaveResult>,
     saveRuntime: (runtime: RuntimeKind, distro: string) =>

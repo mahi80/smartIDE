@@ -7,13 +7,14 @@ import type {
   ProjectCreateResult
 } from '../shared/types'
 import { tokenFor } from './cloud'
+import { cloudLabel, isCloudProvider } from '../shared/cloudHostCore'
 import { gitCreateRepoFromFolder, gitInitProject } from './git'
 import { logError } from './log'
 import { scanProject } from './project'
 import { normalizeNewProjectName, projectReadme } from './projectCore'
 
 function providerLabel(provider: CloudProvider): string {
-  return provider === 'github' ? 'GitHub' : 'GitLab'
+  return cloudLabel(provider)
 }
 
 function errorMessage(error: unknown): string {
@@ -30,7 +31,7 @@ export async function createProjectOnDisk(
 
   const publish = request?.publish
   if (publish) {
-    if (publish.provider !== 'github' && publish.provider !== 'gitlab') {
+    if (!isCloudProvider(publish.provider)) {
       throw new Error('Unknown repository host.')
     }
     if (!tokenFor(publish.provider)) {

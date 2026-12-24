@@ -1,9 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { gitAuthEnvFor, parseRemote } from '../src/main/gitRemote.ts'
+import type { CloudProvider } from '../src/shared/types.ts'
+import { gitAuthEnvFor, parseRemote, providerForHost } from '../src/main/gitRemote.ts'
 
-const TOKENS = { github: 'ghp_fake_github_token', gitlab: 'glpat_fake_gitlab_token' }
-const tokenFor = (provider: 'github' | 'gitlab'): string | null => TOKENS[provider]
+const TOKENS: Record<CloudProvider, string> = {
+  github: 'ghp_fake_github_token',
+  'github-enterprise': 'ghp_fake_ghe_token',
+  gitlab: 'glpat_fake_gitlab_token',
+  'gitlab-enterprise': 'glpat_fake_gle_token'
+}
+const tokenFor = (provider: CloudProvider): string | null => TOKENS[provider]
 const BASE = { PATH: '/usr/bin' }
 
 function authHeaders(env: NodeJS.ProcessEnv): string[] {
@@ -95,4 +101,65 @@ test('the base environment is copied, not modified', () => {
   const base = { PATH: '/usr/bin' }
   gitAuthEnvFor('github.com', tokenFor, base)
   assert.deepEqual(base, { PATH: '/usr/bin' })
+})
+
+test('configured enterprise hosts parse to their enterprise provider only', () => {
+  const hosts = {
+    githubEnterprise: 'https://git.corp.example',
+    gitlabEnterprise: 'https://gitlab.corp.example:8443'
+  }
+  assert.equal(providerForHost('git.corp.example', hosts), 'github-enterprise')
+  assert.equal(providerForHost('gitlab.corp.example:8443', hosts), 'gitlab-enterprise')
+  assert.equal(providerForHost('gitlab.corp.example', hosts), null)
+  assert.equal(providerForHost('git.corp.example:8443', hosts), null)
+  assert.equal(providerForHost('github.com', hosts), 'github')
+  assert.equal(providerForHost('gitlab.com', hosts), 'gitlab')
+  assert.equal(parseRemote('https://git.corp.example/team/app.git', hosts)?.host, 'github-enterprise')
+  assert.equal(parseRemote('git@gitlab.corp.example:group/app.git', hosts)?.host, null)
+  assert.equal(
+    parseRemote('https://gitlab.corp.example:8443/group/app.git', hosts)?.host,
+    'gitlab-enterprise'
+  )
+  assert.equal(
+    parseRemote('ssh://git@gitlab.corp.example:8443/group/app.git', hosts)?.host,
+    'gitlab-enterprise'
+  )
+  assert.equal(parseRemote('git@git.corp.example:team/app.git', hosts)?.host, 'github-enterprise')
+})
+
+test('enterprise hosts get headers scoped to their exact authority', () => {
+  const hosts = {
+    githubEnterprise: 'https://git.corp.example',
+    gitlabEnterprise: 'https://gitlab.corp.example:8443'
+  }
+  const github = gitAuthEnvFor('git.corp.example', tokenFor, BASE, hosts)
+  assert.equal(github.GIT_CONFIG_KEY_0, 'http.https://git.corp.example/.extraheader')
+  assert.equal(
+    github.GIT_CONFIG_VALUE_0,
+    `Authorization: Basic ${Buffer.from('x-access-token:ghp_fake_ghe_token').toString('base64')}`
+  )
+  const gitlab = gitAuthEnvFor('gitlab.corp.example:8443', tokenFor, BASE, hosts)
+  assert.equal(gitlab.GIT_CONFIG_KEY_0, 'http.https://gitlab.corp.example:8443/.extraheader')
+  assert.equal(
+    gitlab.GIT_CONFIG_VALUE_0,
+    `Authorization: Basic ${Buffer.from('oauth2:glpat_fake_gle_token').toString('base64')}`
+  )
+})
+
+test('unconfigured lookalike enterprise hosts get no header', () => {
+  const hosts = {
+    githubEnterprise: 'https://git.corp.example',
+    gitlabEnterprise: 'https://gitlab.corp.example:8443'
+  }
+  for (const host of [
+    'git.corp.example.evil.example',
+    'evilgit.corp.example',
+    'gitlab.corp.example',
+    'gitlab.corp.example:443',
+    'ghe.example.com'
+  ]) {
+    const env = gitAuthEnvFor(host, tokenFor, BASE, hosts)
+    assert.deepEqual(authHeaders(env), [], `unexpected header for "${host}"`)
+    assert.equal(env.GIT_CONFIG_COUNT, undefined, `unexpected git config for "${host}"`)
+  }
 })

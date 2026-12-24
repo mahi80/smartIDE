@@ -55,7 +55,7 @@ export function compatProviderLabel(provider: CompatProvider): string {
 }
 
 export interface CompatTarget {
-  provider: Provider
+  provider: Provider | 'openrouter'
   endpoint: string
   headers: Record<string, string>
   model: string
@@ -400,6 +400,7 @@ export async function compatComplete(
     messages?: OpenRouterChatMessage[]
     prompt?: string
     maxTokens?: number
+    stop?: string[]
     signal?: AbortSignal
     onText?: (delta: string) => void
   }
@@ -418,6 +419,7 @@ export async function compatComplete(
         model: target.model,
         [tokenField]: options.maxTokens ?? 4096,
         stream: true,
+        ...(options.stop?.length ? { stop: options.stop } : {}),
         ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
         ...(target.chatTemplateKwargs ? { chat_template_kwargs: target.chatTemplateKwargs } : {}),
         messages

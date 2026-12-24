@@ -632,7 +632,7 @@ export function IdeApp(): ReactElement {
             <button
               onClick={() => setAddOpen(true)}
               disabled={busy}
-              title="Open a local folder or create a new Git project, optionally copied to GitHub"
+              title="Open a local folder or create a new Git project, optionally copied to GitHub, GitHub Enterprise, GitLab or GitLab Enterprise"
             >
               Add Project
             </button>
@@ -641,7 +641,7 @@ export function IdeApp(): ReactElement {
             <button
               onClick={() => setCloneOpen(true)}
               disabled={busy}
-              title="Clone a GitHub or GitLab repository"
+              title="Clone a GitHub, GitHub Enterprise, GitLab or GitLab Enterprise repository"
             >
               Clone
             </button>

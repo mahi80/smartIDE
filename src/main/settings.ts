@@ -11,6 +11,7 @@ import type {
 import { claudeCliAvailable } from './claudeCli'
 import type { PermissionPreset } from '../shared/sandboxCore'
 import { parsePermissionPreset } from '../shared/sandboxCore'
+import { normalizeEnterpriseUrl } from '../shared/cloudHostCore'
 
 const DEFAULT_MODEL = 'claude-sonnet-5-5'
 const DEFAULT_LOCAL_BASE_URL = 'http://127.0.0.1:8080/v1'
@@ -38,6 +39,10 @@ interface StoredSettings {
   groqKeyEnc?: string
   githubTokenEnc?: string
   gitlabTokenEnc?: string
+  githubEnterpriseUrl?: string
+  githubEnterpriseTokenEnc?: string
+  gitlabEnterpriseUrl?: string
+  gitlabEnterpriseTokenEnc?: string
   pgUrlEnc?: string
   mcpServersEnc?: string
   provider?: Provider
@@ -426,6 +431,35 @@ export function resolveGitlabToken(): string | null {
   return resolveGitToken(['GITLAB_TOKEN', 'GL_TOKEN'], readSettings().gitlabTokenEnc)
 }
 
+function resolveEnterpriseUrl(envName: string, stored: string | undefined): string {
+  const raw = process.env[envName]?.trim() || stored?.trim() || ''
+  if (!raw) return ''
+  try {
+    return normalizeEnterpriseUrl(raw)
+  } catch {
+    return ''
+  }
+}
+
+export function resolveGithubEnterpriseUrl(): string {
+  return resolveEnterpriseUrl('GITHUB_ENTERPRISE_URL', readSettings().githubEnterpriseUrl)
+}
+
+export function resolveGithubEnterpriseToken(): string | null {
+  return resolveGitToken(
+    ['GITHUB_ENTERPRISE_TOKEN', 'GH_ENTERPRISE_TOKEN'],
+    readSettings().githubEnterpriseTokenEnc
+  )
+}
+
+export function resolveGitlabEnterpriseUrl(): string {
+  return resolveEnterpriseUrl('GITLAB_ENTERPRISE_URL', readSettings().gitlabEnterpriseUrl)
+}
+
+export function resolveGitlabEnterpriseToken(): string | null {
+  return resolveGitToken(['GITLAB_ENTERPRISE_TOKEN'], readSettings().gitlabEnterpriseTokenEnc)
+}
+
 export function resolvePgUrl(): string | null {
   const fromEnv = process.env.SMARTIDE_PG_URL?.trim()
   if (fromEnv) return fromEnv
@@ -457,7 +491,14 @@ export function savePgUrl(url: string): SettingsStatus {
   return getSettingsStatus()
 }
 
-function saveGitToken(field: 'githubTokenEnc' | 'gitlabTokenEnc', key: string): SettingsStatus {
+function saveGitToken(
+  field:
+    | 'githubTokenEnc'
+    | 'gitlabTokenEnc'
+    | 'githubEnterpriseTokenEnc'
+    | 'gitlabEnterpriseTokenEnc',
+  key: string
+): SettingsStatus {
   const trimmed = key.trim()
   if (trimmed.length < 10) {
     throw new Error('That token looks too short.')
@@ -477,6 +518,37 @@ export function saveGithubToken(token: string): SettingsStatus {
 
 export function saveGitlabToken(token: string): SettingsStatus {
   return saveGitToken('gitlabTokenEnc', token)
+}
+
+function saveEnterpriseUrl(
+  field: 'githubEnterpriseUrl' | 'gitlabEnterpriseUrl',
+  rawUrl: string
+): SettingsStatus {
+  const settings = readSettings()
+  if (!rawUrl.trim()) {
+    delete settings[field]
+    writeSettings(settings)
+    return getSettingsStatus()
+  }
+  settings[field] = normalizeEnterpriseUrl(rawUrl)
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
+export function saveGithubEnterpriseUrl(url: string): SettingsStatus {
+  return saveEnterpriseUrl('githubEnterpriseUrl', url)
+}
+
+export function saveGithubEnterpriseToken(token: string): SettingsStatus {
+  return saveGitToken('githubEnterpriseTokenEnc', token)
+}
+
+export function saveGitlabEnterpriseUrl(url: string): SettingsStatus {
+  return saveEnterpriseUrl('gitlabEnterpriseUrl', url)
+}
+
+export function saveGitlabEnterpriseToken(token: string): SettingsStatus {
+  return saveGitToken('gitlabEnterpriseTokenEnc', token)
 }
 
 export function resolveOverlayClickThrough(): boolean {
@@ -551,6 +623,12 @@ export function getSettingsStatus(): SettingsStatus {
   const bedrockStored = Boolean(stored.bedrockCredsEnc)
   const githubStored = Boolean(readSettings().githubTokenEnc)
   const gitlabStored = Boolean(readSettings().gitlabTokenEnc)
+  const hasGithubEnterpriseEnv = Boolean(
+    process.env.GITHUB_ENTERPRISE_TOKEN?.trim() || process.env.GH_ENTERPRISE_TOKEN?.trim()
+  )
+  const hasGitlabEnterpriseEnv = Boolean(process.env.GITLAB_ENTERPRISE_TOKEN?.trim())
+  const githubEnterpriseStored = Boolean(stored.githubEnterpriseTokenEnc)
+  const gitlabEnterpriseStored = Boolean(stored.gitlabEnterpriseTokenEnc)
   const pgEnv = Boolean(process.env.SMARTIDE_PG_URL?.trim())
   const pgStored = Boolean(readSettings().pgUrlEnc)
   return {
@@ -583,6 +661,18 @@ export function getSettingsStatus(): SettingsStatus {
     openRouterModel: resolveOpenRouterModel(),
     githubTokenSource: hasGithubEnv ? 'env' : githubStored ? 'stored' : 'none',
     gitlabTokenSource: hasGitlabEnv ? 'env' : gitlabStored ? 'stored' : 'none',
+    githubEnterpriseUrl: resolveGithubEnterpriseUrl(),
+    githubEnterpriseTokenSource: hasGithubEnterpriseEnv
+      ? 'env'
+      : githubEnterpriseStored
+        ? 'stored'
+        : 'none',
+    gitlabEnterpriseUrl: resolveGitlabEnterpriseUrl(),
+    gitlabEnterpriseTokenSource: hasGitlabEnterpriseEnv
+      ? 'env'
+      : gitlabEnterpriseStored
+        ? 'stored'
+        : 'none',
     pgUrlSource: pgEnv ? 'env' : pgStored ? 'stored' : 'none',
     runtime: resolveRuntime(),
     wslDistro: resolveWslDistro(),
