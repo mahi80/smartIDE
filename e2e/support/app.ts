@@ -114,6 +114,14 @@ export async function launchSmartIde(fake: FakeAnthropic | null, options: Launch
   const overlay = await waitForWindow(app, '#overlay')
   await ide.waitForSelector('.ide-top')
 
+  const downloadsDir = join(home, 'Downloads')
+  mkdirSync(downloadsDir, { recursive: true })
+  await app.evaluate(({ app: electronApp }, dir) => {
+    const original = electronApp.getPath.bind(electronApp)
+    electronApp.getPath = ((name: string) =>
+      name === 'downloads' ? dir : original(name as Parameters<typeof original>[0])) as typeof electronApp.getPath
+  }, downloadsDir)
+
   const pickOpen = async (paths: string[] | null): Promise<void> => {
     await app.evaluate(({ dialog }, picked) => {
       ;(dialog as any).showOpenDialog = async () =>

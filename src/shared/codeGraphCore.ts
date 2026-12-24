@@ -3,12 +3,18 @@ import type {
   AcceptanceStatus,
   BlastRadius,
   CodeGraph,
+  CodeGraphClass,
   CodeGraphEdge,
+  CodeGraphEntryPoint,
+  CodeGraphMethod,
   CodeGraphNode,
   CodeGraphRequirement,
   CodeLanguage,
   RequirementKind
 } from './types.ts'
+import { analyzeCodeStructure } from './codeGraphSymbols.ts'
+
+export { simulateCodeGraphImpact } from './codeGraphSymbols.ts'
 
 const JS_TS_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']
 const MAX_SYMBOLS = 16
@@ -249,6 +255,9 @@ export interface CodeGraphModel {
   nodes: CodeGraphNode[]
   edges: CodeGraphEdge[]
   requirements: CodeGraphRequirement[]
+  classes: CodeGraphClass[]
+  methods: CodeGraphMethod[]
+  entryPoints: CodeGraphEntryPoint[]
   stats: CodeGraph['stats']
   truncated: boolean
   notes: string[]
@@ -498,15 +507,27 @@ export function assembleCodeGraph(input: AssembleCodeGraphInput): CodeGraphModel
   for (const node of baseNodes) {
     languages[node.language] = (languages[node.language] ?? 0) + 1
   }
+  const structure = analyzeCodeStructure(files, importsMap)
+  const callEdges = new Set<string>()
+  for (const method of structure.methods) {
+    for (const target of method.calls) callEdges.add(`${method.id}->${target}`)
+  }
   return {
     nodes: baseNodes,
     edges,
     requirements: requirementRows,
+    classes: structure.classes,
+    methods: structure.methods,
+    entryPoints: structure.entryPoints,
     stats: {
       files: baseNodes.length,
       edges: edges.length,
       mappedRequirements: requirementRows.filter((req) => req.files.length > 0).length,
-      languages
+      languages,
+      classes: structure.classes.length,
+      methods: structure.methods.length,
+      entryPoints: structure.entryPoints.length,
+      callEdges: callEdges.size
     },
     truncated,
     notes

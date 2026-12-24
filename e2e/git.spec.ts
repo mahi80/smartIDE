@@ -100,12 +100,17 @@ test.describe('Git panel', () => {
     }, name)
 
     const root = makeProject({ 'hello.py': 'print("published")\n' })
+    const nested = join(root, 'testing')
+    mkdirSync(nested)
+    writeFileSync(join(nested, 'sample.txt'), 'sample')
+    gitOut(nested, 'init', '-q', '-b', 'main')
     const sheet = await openGit(smart, root)
     const nameInput = sheet.getByLabel('New repository name')
     await expect(nameInput).toBeVisible()
     await nameInput.fill(name)
     await sheet.getByRole('button', { name: 'Create repo & push' }).click()
     await expect(sheet).toContainText(`Created e2e/${name} on GitHub and pushed main.`)
+    await expect(sheet).toContainText('Skipped nested Git repository: testing.')
     await expect(sheet.locator('.git-branch')).toHaveText('main')
     await expect(sheet.locator('.git-remote')).toContainText(`${name}.git`)
     expect(gitOut(root, 'config', '--get', 'remote.origin.url')).toBe(
@@ -116,7 +121,9 @@ test.describe('Git panel', () => {
     expect(request.url).toBe('https://api.github.com/user/repos')
     expect(request.body).toEqual({ name, private: true, auto_init: false })
     expect(gitOut(mirror, '--git-dir', bare, 'log', '-1', '--pretty=%s')).toBe('Initial commit')
-    expect(gitOut(mirror, '--git-dir', bare, 'ls-tree', '-r', '--name-only', 'HEAD')).toContain('hello.py')
+    const pushed = gitOut(mirror, '--git-dir', bare, 'ls-tree', '-r', '--name-only', 'HEAD')
+    expect(pushed).toContain('hello.py')
+    expect(pushed).not.toContain('testing')
     } finally {
       await smart.close()
     }
@@ -144,6 +151,27 @@ test.describe('Git panel', () => {
     await expect(sheet).toContainText('Working tree clean.')
     expect(gitOut(root, 'log', '-1', '--pretty=%s')).toBe('E2E commit')
     expect(gitOut(root, 'status', '--porcelain')).toBe('')
+  })
+
+  test('commits around a nested Git repository without a commit checked out', async ({ smart }) => {
+    const root = makeProject({ 'a.txt': 'a' }, { git: true })
+    const nested = join(root, 'testing')
+    mkdirSync(nested)
+    writeFileSync(join(nested, 'sample.txt'), 'sample')
+    gitOut(nested, 'init', '-q', '-b', 'main')
+    writeFileSync(join(root, 'b.txt'), 'b')
+
+    const sheet = await openGit(smart, root)
+    await expect(sheet.locator('.git-file')).toContainText(['b.txt', 'testing/'])
+    await sheet.getByPlaceholder('Describe the change').fill('Commit around corpus folder')
+    await sheet.getByRole('button', { name: 'Commit all' }).click()
+    await expect(sheet).toContainText('Committed all changes.')
+    await expect(sheet).toContainText('Skipped nested Git repository: testing.')
+    await expect(sheet.locator('.git-file')).toHaveText(['testing/'])
+    expect(gitOut(root, 'log', '-1', '--pretty=%s')).toBe('Commit around corpus folder')
+    expect(gitOut(root, 'ls-files')).toContain('b.txt')
+    expect(gitOut(root, 'ls-files')).not.toContain('testing')
+    expect(existsSync(join(nested, '.git'))).toBe(true)
   })
 
   test('Refresh picks up changes made outside the app', async ({ smart }) => {

@@ -64,7 +64,8 @@ module.exports = {
     'node_modules/onnxruntime-node/**',
     'node_modules/node-pty/**',
     'node_modules/@llamaindex/**',
-    'node_modules/@img/**'
+    'node_modules/@img/**',
+    'node_modules/@duckdb/**'
   ],
   win: windowsCert
     ? {

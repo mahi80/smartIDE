@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rm, writeFile, readFile, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DuckDBInstance } from '@duckdb/node-api'
 import { CheckpointManager } from '../src/main/checkpoints.ts'
 
 async function tempDir(prefix: string): Promise<string> {
@@ -123,5 +124,74 @@ test('checkpoints require at least one open project folder', async () => {
     assert.match(String(missing.error), /not found/i)
   } finally {
     await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('checkpoints record changes in DuckDB and roll back one assistant change at a time', async () => {
+  const base = await tempDir('cp-duck-base')
+  const root = await tempDir('cp-duck-root')
+  try {
+    await writeFile(join(root, 'app.txt'), 'v0\n', 'utf8')
+    const manager = new CheckpointManager(base)
+
+    const first = await manager.capture([root], 'First assistant edit', 'First edit')
+    await writeFile(join(root, 'app.txt'), 'v1\n', 'utf8')
+    await writeFile(join(root, 'new.txt'), 'added\n', 'utf8')
+    await manager.finalize(first.id)
+
+    const second = await manager.capture([root], 'Second assistant edit', 'Second edit')
+    await writeFile(join(root, 'app.txt'), 'v2\n', 'utf8')
+    await manager.finalize(second.id)
+
+    const clean = await manager.capture([root], 'No-op turn', 'Just a question')
+    await manager.finalize(clean.id)
+
+    const instance = await DuckDBInstance.create(join(base, 'checkpoints.duckdb'))
+    const conn = await instance.connect()
+    try {
+      const checkpointCount = (await conn.runAndReadAll('SELECT COUNT(*) AS n FROM checkpoints')).getRowObjects()[0]
+      assert.equal(Number(checkpointCount.n), 3)
+      const changes = (
+        await conn.runAndReadAll(
+          'SELECT checkpoint_id, path, status FROM checkpoint_changes ORDER BY path'
+        )
+      ).getRowObjects()
+      assert.deepEqual(
+        changes.map((row) => `${row.checkpoint_id === first.id ? 'first' : 'second'}:${row.path}:${row.status}`).sort(),
+        [
+          `first:app.txt:modified`,
+          `first:new.txt:added`,
+          `second:app.txt:modified`
+        ]
+      )
+    } finally {
+      conn.closeSync()
+      instance.closeSync()
+    }
+
+    const one = await manager.rollbackLatest([root])
+    assert.equal(one.ok, true)
+    assert.equal(one.checkpointId, second.id)
+    assert.match(String(one.message), /Rolled back "Second assistant edit"/)
+    assert.equal(await readFile(join(root, 'app.txt'), 'utf8'), 'v1\n')
+    assert.equal(await readFile(join(root, 'new.txt'), 'utf8'), 'added\n')
+
+    const two = await manager.rollbackLatest([root])
+    assert.equal(two.ok, true)
+    assert.equal(two.checkpointId, first.id)
+    assert.equal(await readFile(join(root, 'app.txt'), 'utf8'), 'v0\n')
+    await assert.rejects(stat(join(root, 'new.txt')))
+
+    const three = await manager.rollbackLatest([root])
+    assert.equal(three.ok, false)
+    assert.match(String(three.error), /No assistant change/i)
+
+    const reloaded = new CheckpointManager(base)
+    const listed = await reloaded.list([root])
+    assert.equal(listed.length, 3)
+    assert.equal(listed.every((item) => typeof item.rolledBackAt === 'number'), true)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
   }
 })

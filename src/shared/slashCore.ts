@@ -53,6 +53,24 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   return { name: name as SlashCommandName, args: (match[2] ?? '').trim(), raw: trimmed }
 }
 
+export function parseRollbackRequest(text: string): boolean {
+  const trimmed = String(text ?? '').trim().toLowerCase().replace(/[.!?]+$/, '').replace(/\s+/g, ' ')
+  if (!trimmed) return false
+  let body = trimmed
+  if (trimmed.startsWith('/')) {
+    if (/^\/rollback(?:-one|-last)?$/.test(trimmed)) return true
+    if (!trimmed.startsWith('/rollback ')) return false
+    body = `rollback ${trimmed.slice('/rollback '.length)}`
+  } else {
+    body = body
+      .replace(/^(?:please\s+|(?:can|could|would)\s+you\s+(?:please\s+)?)/, '')
+      .replace(/\s+please$/, '')
+  }
+  const noun = '(?:assistant )?(?:change|edit|turn|step|checkpoint)'
+  const target = `(?:(?:one|1)(?: ${noun})?|(?:last|latest|recent|current)(?: one| ${noun})?|${noun})`
+  return new RegExp(`^(?:roll ?back|revert|undo) (?:the )?${target}(?: one)?$`).test(body)
+}
+
 export interface ParsedScheduleCommand {
   ok: boolean
   error?: string

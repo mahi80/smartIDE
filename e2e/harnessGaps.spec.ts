@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import { editor, expect, makeProject, openProject, test, treeRow, type SmartIde } from './support/app'
+import { editor, expect, makeProject, openProject, test, treeRow, userDataDir, type SmartIde } from './support/app'
 
 function composer(smart: SmartIde) {
   return smart.ide.locator('.chat-compose textarea')
@@ -351,6 +351,67 @@ test.describe('workspace checkpoints', () => {
 
     await sheet.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(sheet).toHaveCount(0)
+  })
+
+  test('rolls back the latest assistant change from chat with "rollback one"', async ({
+    smart,
+    fake
+  }) => {
+    const root = makeProject({
+      'app.txt': 'original\n',
+      'keep.txt': 'stay\n'
+    })
+    await openProject(smart, root)
+    const { ide } = smart
+
+    fake.enqueue(
+      tool('write_file', { path: 'app.txt', content: 'assistant change\n' }),
+      tool('write_file', { path: 'added.txt', content: 'added by assistant\n' }),
+      reply('Assistant edits complete.')
+    )
+    await ask(smart, 'Make edits')
+    await waitTurnDone(smart, 'Assistant edits complete.')
+    expect(readFileSync(join(root, 'app.txt'), 'utf8')).toBe('assistant change\n')
+    expect(existsSync(join(root, 'added.txt'))).toBe(true)
+    await expect
+      .poll(() =>
+        ide.evaluate(
+          (projectRoot) =>
+            window.smartide.checkpoints
+              .list([projectRoot])
+              .then((list) => list.length === 1 && Boolean(list[0]?.finalizedAt)),
+          root
+        )
+      )
+      .toBe(true)
+
+    await treeRow(smart, 'app.txt').click()
+    await expect(editor(smart)).toContainText('assistant change')
+    const modelRequestsBefore = fake.messageRequests.length
+
+    await ask(smart, 'rollback one')
+    await expect
+      .poll(async () => {
+        const text = await ide.locator('.chat-entry.assistant').last().textContent()
+        return text ?? ''
+      }, { timeout: 30_000 })
+      .toContain('Rolled back')
+    await expect(ide.locator('.chat-working')).toHaveCount(0)
+    expect(fake.messageRequests.length).toBe(modelRequestsBefore)
+
+    expect(readFileSync(join(root, 'app.txt'), 'utf8')).toBe('original\n')
+    expect(readFileSync(join(root, 'keep.txt'), 'utf8')).toBe('stay\n')
+    expect(existsSync(join(root, 'added.txt'))).toBe(false)
+    await expect(editor(smart)).toContainText('original')
+    await expect(editor(smart)).not.toContainText('assistant change')
+    expect(existsSync(join(userDataDir(smart.home), 'checkpoints', 'checkpoints.duckdb'))).toBe(true)
+
+    const records = await ide.evaluate(
+      (projectRoot) => window.smartide.checkpoints.list([projectRoot]),
+      root
+    )
+    expect(records).toHaveLength(1)
+    expect(records[0]?.rolledBackAt).toBeTruthy()
   })
 })
 

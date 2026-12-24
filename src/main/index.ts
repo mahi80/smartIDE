@@ -105,7 +105,7 @@ import { sameRoot } from './projectScope'
 import { checkExternalUrl } from '../shared/urlPolicy'
 import { BrowserController } from './browser'
 import { describeSchedule } from '../shared/automationCore'
-import { parseScheduleArgs, parseSlashCommand, SLASH_COMMANDS } from '../shared/slashCore'
+import { parseRollbackRequest, parseScheduleArgs, parseSlashCommand, SLASH_COMMANDS } from '../shared/slashCore'
 import { compatComplete, isCompatProvider, resolveCompatTarget } from './providerCompat'
 import { bedrockText, resolveBedrockConfig } from './bedrock'
 import { loadHooks, saveHooksJson } from './hooks'
@@ -554,6 +554,20 @@ function sendIde(channel: string, ...args: unknown[]): void {
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, ...args)
+  }
+}
+
+async function pushRestoredEditorFiles(paths: string[] | undefined): Promise<void> {
+  for (const filePath of paths ?? []) {
+    try {
+      const info = await stat(filePath)
+      if (!info.isFile() || info.size > 1_000_000) continue
+      const content = await readFile(filePath, 'utf8')
+      if (content.includes('\u0000')) continue
+      sendIde(IPC.editorFileChanged, { path: filePath, content, live: true })
+    } catch {
+      /* deleted or binary file */
+    }
   }
 }
 
@@ -1360,6 +1374,35 @@ function registerIpc(): void {
     }
     let textValue = String(text ?? '')
     let effectiveContext = normalized
+    if (!normalized.btw && !normalized.grill && parseRollbackRequest(textValue)) {
+      const activeChat = chat
+      if (activeChat?.isBusy) {
+        sendIde(IPC.chatError, 'Stop the current run before rolling back an assistant change.')
+        return
+      }
+      if (!checkpointManager) {
+        sendIde(IPC.chatError, 'Checkpoints are not ready yet.')
+        return
+      }
+      try {
+        const outcome = await checkpointManager.rollbackLatest(normalized.roots)
+        if (outcome.ok) {
+          activeChat?.resetBackups()
+          await pushRestoredEditorFiles(outcome.paths)
+          sendIde(IPC.checkpointsChanged)
+          sendIde(IPC.chatDelta, outcome.message ?? 'Rolled back one assistant change.')
+        } else {
+          sendIde(IPC.chatDelta, `Could not roll back: ${outcome.error ?? outcome.message ?? 'Nothing to roll back.'}`)
+        }
+      } catch (error) {
+        sendIde(
+          IPC.chatDelta,
+          `Could not roll back: ${error instanceof Error ? error.message : String(error)}`
+        )
+      }
+      sendIde(IPC.chatDone, { aborted: false })
+      return
+    }
     const slash = parseSlashCommand(textValue)
     if (slash) {
       if (slash.name === 'schedule') {
@@ -1782,17 +1825,7 @@ function registerIpc(): void {
     const result = await checkpointManager.restore(String(id ?? ''), safeRoots)
     if (result.ok) {
       chat?.resetBackups()
-      for (const filePath of result.paths ?? []) {
-        try {
-          const info = await stat(filePath)
-          if (!info.isFile() || info.size > 1_000_000) continue
-          const content = await readFile(filePath, 'utf8')
-          if (content.includes('\u0000')) continue
-          sendIde(IPC.editorFileChanged, { path: filePath, content, live: true })
-        } catch {
-          /* deleted or binary file */
-        }
-      }
+      await pushRestoredEditorFiles(result.paths)
       sendIde(IPC.checkpointsChanged)
     }
     return result

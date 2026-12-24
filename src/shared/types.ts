@@ -758,6 +758,7 @@ export interface WorkspaceCheckpoint {
   prompt: string
   createdAt: number
   finalizedAt: number | null
+  rolledBackAt?: number | null
   complete: boolean
   roots: string[]
   fileCount: number
@@ -771,6 +772,8 @@ export interface CheckpointRestoreResult {
   error?: string
   message?: string
   paths?: string[]
+  checkpointId?: string
+  checkpointLabel?: string
 }
 
 export interface HighlightTarget {
@@ -1346,6 +1349,82 @@ export interface CodeGraphStats {
   edges: number
   mappedRequirements: number
   languages: Record<string, number>
+  classes?: number
+  methods?: number
+  entryPoints?: number
+  callEdges?: number
+}
+
+export type CodeGraphClassKind = 'class' | 'interface' | 'enum' | 'record'
+
+export interface CodeGraphClass {
+  id: string
+  name: string
+  kind: CodeGraphClassKind
+  file: string
+  line: number
+  extends: string[]
+  implements: string[]
+  methods: string[]
+  dependsOn: string[]
+  usedBy: string[]
+}
+
+export interface CodeGraphMethod {
+  id: string
+  name: string
+  file: string
+  className: string | null
+  classId: string | null
+  kind: 'method' | 'function' | 'constructor'
+  line: number
+  isStatic: boolean
+  isAsync: boolean
+  visibility: 'public' | 'protected' | 'private' | null
+  entryPoint: boolean
+  entryKind: CodeGraphEntryKind | null
+  entryDetail: string | null
+  calls: string[]
+  calledBy: string[]
+  usesClasses: string[]
+  reachedByEntryPoints: string[]
+}
+
+export type CodeGraphEntryKind = 'http' | 'cli' | 'main' | 'event' | 'test'
+
+export interface CodeGraphEntryPoint {
+  id: string
+  kind: CodeGraphEntryKind
+  detail: string
+  methodId: string
+  methodName: string
+  className: string | null
+  file: string
+  line: number
+  reaches: string[]
+}
+
+export type CodeGraphChangeKind = 'modify' | 'remove'
+export type CodeGraphImpactTargetKind = 'file' | 'class' | 'method'
+
+export interface CodeGraphImpactTarget {
+  kind: CodeGraphImpactTargetKind
+  id: string
+}
+
+export interface CodeGraphWhatIf {
+  targetKind: CodeGraphImpactTargetKind
+  targetId: string
+  change: CodeGraphChangeKind
+  directCallers: string[]
+  transitiveCallers: string[]
+  impactedMethods: string[]
+  impactedClasses: string[]
+  impactedFiles: string[]
+  entryPoints: string[]
+  requirements: string[]
+  pendingRequirements: string[]
+  summary: string
 }
 
 export interface CodeGraph {
@@ -1358,6 +1437,9 @@ export interface CodeGraph {
   stats: CodeGraphStats
   truncated: boolean
   notes: string[]
+  classes?: CodeGraphClass[]
+  methods?: CodeGraphMethod[]
+  entryPoints?: CodeGraphEntryPoint[]
 }
 
 export interface BlastRadius {

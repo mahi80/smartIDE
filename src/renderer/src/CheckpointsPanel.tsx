@@ -138,6 +138,7 @@ export function CheckpointsDialog({ projects, onClose }: CheckpointsDialogProps)
                       {checkpoint.fileCount === 1 ? '' : 's'}
                       {checkpoint.finalizedAt ? '' : ' · capturing'}
                       {checkpoint.complete ? '' : ' · incomplete snapshot'}
+                      {checkpoint.rolledBackAt ? ' · rolled back' : ''}
                     </span>
                   </div>
                   <div className="checkpoint-row-actions">

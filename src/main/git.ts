@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { delimiter, dirname, resolve } from 'node:path'
+import { readdir } from 'node:fs/promises'
+import { delimiter, dirname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type {
   CloudProvider,
@@ -64,12 +65,87 @@ const WORKTREE_EXCLUDES = [
   ':(exclude,glob)**/.turbo/**'
 ]
 
-async function stageWorktree(dir: string, extraArgs: string[] = []): Promise<void> {
+const NESTED_SCAN_SKIP = new Set([
+  '.git',
+  'node_modules',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.tox',
+  '.nox',
+  '.next',
+  '.nuxt',
+  '.turbo'
+])
+
+async function findNestedRepoDirs(root: string): Promise<string[]> {
+  const found: string[] = []
+  const walk = async (dir: string): Promise<void> => {
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    if (dir !== root && entries.some((entry) => entry.name.toLowerCase() === '.git')) {
+      found.push(relative(root, dir).split(sep).join('/'))
+      return
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue
+      if (NESTED_SCAN_SKIP.has(entry.name.toLowerCase())) continue
+      await walk(join(dir, entry.name))
+    }
+  }
+  await walk(root)
+  return found.sort()
+}
+
+async function trackedGitlinks(root: string): Promise<Set<string>> {
+  const out = await git(root, ['ls-files', '-s', '-z'], READ_TIMEOUT_MS)
+  const links = new Set<string>()
+  for (const line of out.split('\0')) {
+    if (!line.startsWith('160000 ')) continue
+    const tab = line.indexOf('\t')
+    if (tab >= 0) links.add(line.slice(tab + 1))
+  }
+  return links
+}
+
+// Git cannot index a nested repository's files. Exclude those paths so one
+// stray .git folder inside a project or attached corpus does not block staging.
+async function nestedRepoExcludes(root: string): Promise<string[]> {
+  const candidates = await findNestedRepoDirs(root)
+  if (!candidates.length) return []
+  const links = await trackedGitlinks(root).catch(() => new Set<string>())
+  return candidates.filter((path) => !links.has(path))
+}
+
+async function stageWorktree(dir: string, extraArgs: string[] = []): Promise<string[]> {
+  const skipped = await nestedRepoExcludes(dir)
   await git(
     dir,
-    ['add', '-A', ...extraArgs, '--', '.', ...WORKTREE_EXCLUDES],
+    [
+      'add',
+      '-A',
+      ...extraArgs,
+      '--',
+      '.',
+      ...skipped.map((path) => `:(exclude,literal)${path}`),
+      ...WORKTREE_EXCLUDES
+    ],
     120_000
   )
+  return skipped
+}
+
+function skippedReposNote(skipped: string[]): string {
+  if (!skipped.length) return ''
+  const noun = skipped.length === 1 ? 'repository' : 'repositories'
+  return ` Skipped nested Git ${noun}: ${skipped.join(', ')}. Remove the nested .git folder to include those files.`
 }
 
 const FALLBACK_IDENTITY = [
@@ -256,13 +332,20 @@ function safeBranch(name: string): string {
 export async function gitCommit(root: string, message: string): Promise<GitActionResult> {
   const text = message.trim()
   if (!text) throw new Error('Write a commit message first.')
+  let skipped: string[] = []
   try {
-    await stageWorktree(root)
+    skipped = await stageWorktree(root)
+    const staged = await git(root, ['status', '--porcelain', '--untracked-files=no'], READ_TIMEOUT_MS)
+    if (!staged.trim() && skipped.length > 0) {
+      throw new Error(
+        `Nothing to commit outside the nested Git ${skipped.length === 1 ? 'repository' : 'repositories'}: ${skipped.join(', ')}. Remove the nested .git folder to include those files.`
+      )
+    }
     await git(root, [...(await identityArgs(root)), 'commit', '-m', text], 120_000)
   } catch (error) {
     throw new Error(describe(error))
   }
-  return { ok: true, message: 'Committed all changes.' }
+  return { ok: true, message: `Committed all changes.${skippedReposNote(skipped)}` }
 }
 
 export async function gitPush(root: string): Promise<GitActionResult> {
@@ -275,7 +358,10 @@ export async function gitPush(root: string): Promise<GitActionResult> {
   return { ok: true, message: 'Pushed the current branch to origin.' }
 }
 
-async function initRepoWithCommit(root: string, commitMessage: string): Promise<string> {
+async function initRepoWithCommit(
+  root: string,
+  commitMessage: string
+): Promise<{ branch: string; skipped: string[] }> {
   if (!(await gitIsRepo(root))) {
     await git(root, ['init', '-b', 'main'], 120_000)
   }
@@ -286,7 +372,7 @@ async function initRepoWithCommit(root: string, commitMessage: string): Promise<
     throw new Error('Check out a branch before creating a repository from this folder.')
   }
 
-  await stageWorktree(root)
+  const skipped = await stageWorktree(root)
   const staged = await git(root, ['status', '--porcelain', '--untracked-files=no'], 120_000)
   const hasCommits = await gitHasCommits(root)
   if (staged.trim() || !hasCommits) {
@@ -305,15 +391,18 @@ async function initRepoWithCommit(root: string, commitMessage: string): Promise<
       120_000
     )
   }
-  return branch
+  return { branch, skipped }
 }
 
 export async function gitInitProject(
   root: string,
   commitMessage = 'Initial commit'
 ): Promise<GitActionResult> {
-  const branch = await initRepoWithCommit(root, commitMessage)
-  return { ok: true, message: `Initialized Git repository on ${branch}.` }
+  const { branch, skipped } = await initRepoWithCommit(root, commitMessage)
+  return {
+    ok: true,
+    message: `Initialized Git repository on ${branch}.${skippedReposNote(skipped)}`
+  }
 }
 
 export async function gitCreateRepoFromFolder(
@@ -332,7 +421,7 @@ export async function gitCreateRepoFromFolder(
   const existingOrigin = (await git(root, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
   if (existingOrigin) throw new Error('This folder already has an origin remote.')
 
-  const branch = await initRepoWithCommit(root, commitMessage)
+  const { branch, skipped } = await initRepoWithCommit(root, commitMessage)
 
   const repo = await createCloudRepo(provider, name, isPrivate, false)
   await git(root, ['remote', 'add', 'origin', repo.url], READ_TIMEOUT_MS)
@@ -347,7 +436,7 @@ export async function gitCreateRepoFromFolder(
   return {
     ok: true,
     repo,
-    message: `Created ${repo.fullName} on ${provider === 'github' ? 'GitHub' : 'GitLab'} and pushed ${branch}.`
+    message: `Created ${repo.fullName} on ${provider === 'github' ? 'GitHub' : 'GitLab'} and pushed ${branch}.${skippedReposNote(skipped)}`
   }
 }
 

@@ -6,7 +6,8 @@ import {
   codeLanguageOf,
   extractRawImports,
   extractSymbols,
-  normalizePosixPath
+  normalizePosixPath,
+  simulateCodeGraphImpact
 } from '../src/shared/codeGraphCore.ts'
 import type {
   AcceptanceRow,
@@ -283,4 +284,268 @@ test('blastRadius walks direct and transitive dependents and collects pending re
     requirements: [],
     pendingRequirements: []
   })
+})
+
+test('analyzes TypeScript classes, OOP links, routes and what-if impact', () => {
+  const model = assembleCodeGraph({
+    files: [
+      file(
+        'src/server.ts',
+        'typescript',
+        `import { listUsers } from './controllers/UsersController'
+const app = express()
+app.get('/api/users', listUsers)
+app.listen(3000)
+`
+      ),
+      file(
+        'src/controllers/UsersController.ts',
+        'typescript',
+        `import type { Repository } from '../repositories/Repository'
+import { UserRepository } from '../repositories/UserRepository'
+export class UsersController {
+  private repo: Repository
+  constructor() { this.repo = new UserRepository() }
+  listUsers() { return this.repo.findAll() }
+}
+export function listUsers() {
+  const controller = new UsersController()
+  return controller.listUsers()
+}
+`
+      ),
+      file(
+        'src/repositories/Repository.ts',
+        'typescript',
+        'export interface Repository { findAll(): string[] }\n'
+      ),
+      file(
+        'src/repositories/UserRepository.ts',
+        'typescript',
+        `import type { Repository } from './Repository'
+export class UserRepository implements Repository {
+  findAll() { return [] }
+}
+`
+      )
+    ],
+    requirements: [
+      requirement('FR-1', 'functional', 'List users endpoint', 'verified', [
+        'src/controllers/UsersController.ts'
+      ]),
+      requirement('FR-2', 'functional', 'Repository persistence adapter', 'pending', [
+        'src/repositories/UserRepository.ts'
+      ])
+    ],
+    planSteps: [],
+    changedFiles: []
+  })
+
+  assert.equal(model.stats.classes, 3)
+  assert.equal(model.stats.methods, 5)
+  assert.equal(model.stats.entryPoints, 1)
+
+  const repo = model.classes.find((item) => item.id === 'src/repositories/Repository.ts#Repository')!
+  assert.deepEqual(repo.usedBy, ['src/controllers/UsersController.ts#UsersController'])
+  const userRepo = model.classes.find(
+    (item) => item.id === 'src/repositories/UserRepository.ts#UserRepository'
+  )!
+  assert.deepEqual(userRepo.implements, ['src/repositories/Repository.ts#Repository'])
+  const controller = model.classes.find(
+    (item) => item.id === 'src/controllers/UsersController.ts#UsersController'
+  )!
+  assert.ok(controller.dependsOn.includes('src/repositories/Repository.ts#Repository'))
+  assert.ok(controller.dependsOn.includes('src/repositories/UserRepository.ts#UserRepository'))
+
+  const entry = model.entryPoints[0]
+  assert.equal(entry.detail, 'GET /api/users')
+  assert.equal(entry.methodId, 'src/controllers/UsersController.ts#listUsers')
+  assert.ok(entry.reaches.includes('src/repositories/Repository.ts#Repository.findAll'))
+
+  const findAll = model.methods.find(
+    (item) => item.id === 'src/repositories/Repository.ts#Repository.findAll'
+  )!
+  assert.deepEqual(findAll.calledBy, ['src/controllers/UsersController.ts#UsersController.listUsers'])
+  assert.deepEqual(findAll.reachedByEntryPoints, ['src/controllers/UsersController.ts#listUsers'])
+
+  const methodImpact = simulateCodeGraphImpact(
+    model,
+    { kind: 'method', id: 'src/repositories/Repository.ts#Repository.findAll' },
+    'modify'
+  )
+  assert.deepEqual(methodImpact.directCallers, [
+    'src/controllers/UsersController.ts#UsersController.listUsers'
+  ])
+  assert.ok(methodImpact.transitiveCallers.includes('src/controllers/UsersController.ts#listUsers'))
+  assert.deepEqual(methodImpact.entryPoints, ['src/controllers/UsersController.ts#listUsers'])
+  assert.ok(methodImpact.impactedFiles.includes('src/controllers/UsersController.ts'))
+  assert.ok(methodImpact.impactedClasses.includes('src/repositories/UserRepository.ts#UserRepository'))
+  assert.deepEqual(methodImpact.requirements, ['FR-1', 'FR-2'])
+  assert.deepEqual(methodImpact.pendingRequirements, ['FR-2'])
+  assert.match(methodImpact.summary, /Modifying Repository\.findAll affects 3 files/)
+
+  const classImpact = simulateCodeGraphImpact(
+    model,
+    { kind: 'class', id: 'src/repositories/Repository.ts#Repository' },
+    'remove'
+  )
+  assert.ok(classImpact.impactedClasses.includes('src/repositories/Repository.ts#Repository'))
+  assert.ok(classImpact.impactedClasses.includes('src/repositories/UserRepository.ts#UserRepository'))
+  assert.deepEqual(classImpact.entryPoints, ['src/controllers/UsersController.ts#listUsers'])
+  assert.match(classImpact.summary, /^Removing Repository affects/)
+
+  const fileImpact = simulateCodeGraphImpact(
+    model,
+    { kind: 'file', id: 'src/repositories/UserRepository.ts' },
+    'remove'
+  )
+  assert.ok(fileImpact.impactedFiles.includes('src/controllers/UsersController.ts'))
+  assert.ok(fileImpact.impactedFiles.includes('src/server.ts'))
+
+  const missing = simulateCodeGraphImpact(model, { kind: 'method', id: 'missing' }, 'modify')
+  assert.deepEqual(missing.impactedFiles, [])
+  assert.equal(missing.summary, 'Target missing was not found in the code graph.')
+})
+
+test('analyzes Python inheritance, decorated routes and call chains', () => {
+  const model = assembleCodeGraph({
+    files: [
+      file(
+        'app/service.py',
+        'python',
+        `class BaseService:
+    def run(self):
+        return self.execute()
+
+class UserRepo:
+    def fetch(self):
+        return []
+
+class UserService(BaseService):
+    def execute(self):
+        repo = UserRepo()
+        return repo.fetch()
+`
+      ),
+      file(
+        'app/routes.py',
+        'python',
+        `from .service import UserService
+
+@app.get('/users')
+def list_users():
+    service = UserService()
+    return service.run()
+`
+      )
+    ],
+    requirements: [],
+    planSteps: [],
+    changedFiles: []
+  })
+
+  assert.deepEqual(
+    model.classes.map((item) => item.name).sort(),
+    ['BaseService', 'UserRepo', 'UserService']
+  )
+  const service = model.classes.find((item) => item.name === 'UserService')!
+  assert.deepEqual(service.extends, ['app/service.py#BaseService'])
+  const repo = model.classes.find((item) => item.name === 'UserRepo')!
+  assert.deepEqual(repo.usedBy, ['app/service.py#UserService'])
+
+  const entry = model.entryPoints.find((item) => item.kind === 'http')!
+  assert.equal(entry.detail, 'GET /users')
+  assert.equal(entry.methodName, 'list_users')
+  assert.ok(entry.reaches.includes('app/service.py#BaseService.run'))
+  assert.ok(entry.reaches.includes('app/service.py#UserService.execute'))
+  assert.ok(entry.reaches.includes('app/service.py#UserRepo.fetch'))
+
+  const execute = model.methods.find((item) => item.id === 'app/service.py#UserService.execute')!
+  assert.deepEqual(execute.calls, ['app/service.py#UserRepo.fetch'])
+  assert.ok(execute.reachedByEntryPoints.includes('app/routes.py#list_users'))
+
+  const impact = simulateCodeGraphImpact(
+    model,
+    { kind: 'method', id: 'app/service.py#UserRepo.fetch' },
+    'modify'
+  )
+  assert.ok(impact.transitiveCallers.includes('app/service.py#BaseService.run'))
+  assert.ok(impact.entryPoints.includes('app/routes.py#list_users'))
+})
+
+test('analyzes Java Spring routes, inheritance and what-if impact', () => {
+  const model = assembleCodeGraph({
+    files: [
+      file(
+        'src/main/java/com/acme/UserController.java',
+        'java',
+        `package com.acme;
+import com.acme.service.UserService;
+@RestController
+@RequestMapping("/api/users")
+public class UserController {
+  private final UserService userService;
+  public UserController(UserService userService) { this.userService = userService; }
+  @GetMapping("/list")
+  public List<String> list() { return userService.findAll(); }
+}
+`
+      ),
+      file(
+        'src/main/java/com/acme/service/UserService.java',
+        'java',
+        `package com.acme.service;
+public class UserService extends BaseService implements Auditable {
+  @Override
+  public List<String> findAll() { return List.of(); }
+}
+`
+      ),
+      file(
+        'src/main/java/com/acme/service/BaseService.java',
+        'java',
+        `package com.acme.service;
+public abstract class BaseService {
+  public abstract void audit();
+}
+`
+      ),
+      file(
+        'src/main/java/com/acme/service/Auditable.java',
+        'java',
+        `package com.acme.service;
+public interface Auditable {
+  void audit();
+}
+`
+      )
+    ],
+    requirements: [],
+    planSteps: [],
+    changedFiles: []
+  })
+
+  const service = model.classes.find((item) => item.name === 'UserService')!
+  assert.deepEqual(service.extends, ['src/main/java/com/acme/service/BaseService.java#BaseService'])
+  assert.deepEqual(service.implements, ['src/main/java/com/acme/service/Auditable.java#Auditable'])
+  const controller = model.classes.find((item) => item.name === 'UserController')!
+  assert.ok(controller.dependsOn.includes('src/main/java/com/acme/service/UserService.java#UserService'))
+  assert.deepEqual(service.usedBy, ['src/main/java/com/acme/UserController.java#UserController'])
+
+  const entry = model.entryPoints.find((item) => item.kind === 'http')!
+  assert.equal(entry.detail, 'GET /api/users/list')
+  assert.equal(entry.methodName, 'list')
+  assert.ok(entry.reaches.includes('src/main/java/com/acme/service/UserService.java#UserService.findAll'))
+
+  const list = model.methods.find((item) => item.name === 'list' && item.className === 'UserController')!
+  assert.deepEqual(list.calls, ['src/main/java/com/acme/service/UserService.java#UserService.findAll'])
+
+  const impact = simulateCodeGraphImpact(
+    model,
+    { kind: 'method', id: 'src/main/java/com/acme/service/UserService.java#UserService.findAll' },
+    'modify'
+  )
+  assert.deepEqual(impact.directCallers, [list.id])
+  assert.deepEqual(impact.entryPoints, [list.id])
+  assert.ok(impact.impactedClasses.includes(controller.id))
 })

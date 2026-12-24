@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type {
   AcceptanceStatus,
   CodeGraph,
+  CodeGraphClass,
+  CodeGraphChangeKind,
+  CodeGraphEntryPoint,
+  CodeGraphImpactTargetKind,
+  CodeGraphMethod,
   CodeGraphNode,
+  CodeGraphWhatIf,
   RequirementKind
 } from '../../shared/types'
-import { blastRadius } from '../../shared/codeGraphCore'
+import { blastRadius, simulateCodeGraphImpact } from '../../shared/codeGraphCore'
 import { cleanError } from './errors'
 
 interface Props {
@@ -17,6 +23,11 @@ interface Props {
 }
 
 type RequirementFilter = 'all' | 'functional' | 'non-functional' | 'pending'
+
+type SelectedSymbol =
+  | { kind: 'class'; id: string }
+  | { kind: 'method'; id: string }
+  | { kind: 'entry'; id: string }
 
 const NODE_W = 178
 const NODE_H = 38
@@ -119,12 +130,25 @@ function layoutGraph(graph: CodeGraph): GraphLayout {
 }
 
 function edgePath(from: NodePosition, to: NodePosition): string {
-  const x1 = from.x + NODE_W
+  const fromCenter = from.x + NODE_W / 2
+  const toCenter = to.x + NODE_W / 2
+  const forward = toCenter >= fromCenter
+  const x1 = forward ? from.x + NODE_W : from.x
   const y1 = from.y + NODE_H / 2
-  const x2 = to.x
+  const x2 = forward ? to.x : to.x + NODE_W
   const y2 = to.y + NODE_H / 2
   const dx = Math.max(26, Math.abs(x2 - x1) * 0.45)
-  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+  const c1 = forward ? x1 + dx : x1 - dx
+  const c2 = forward ? x2 - dx : x2 + dx
+  return `M ${x1} ${y1} C ${c1} ${y1}, ${c2} ${y2}, ${x2} ${y2}`
+}
+
+function methodLabel(method: CodeGraphMethod): string {
+  return method.className ? `${method.className}.${method.name}` : method.name
+}
+
+function refName(id: string): string {
+  return id.includes('#') ? id.slice(id.indexOf('#') + 1) : id
 }
 
 export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onClose }: Props): ReactElement {
@@ -135,11 +159,16 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
   const [error, setError] = useState<string | null>(null)
   const [refreshNonce, setRefreshNonce] = useState(0)
   const [selectedNode, setSelectedNode] = useState<string | null>(null)
+  const [selectedSymbol, setSelectedSymbol] = useState<SelectedSymbol | null>(null)
   const [selectedReq, setSelectedReq] = useState<string | null>(null)
+  const [simulation, setSimulation] = useState<CodeGraphWhatIf | null>(null)
   const [filter, setFilter] = useState<RequirementFilter>('all')
   const [exporting, setExporting] = useState(false)
   const [exportNotice, setExportNotice] = useState<string | null>(null)
   const [exportFailed, setExportFailed] = useState(false)
+  const [positionOverrides, setPositionOverrides] = useState<Record<string, NodePosition>>({})
+  const [draggingNode, setDraggingNode] = useState<string | null>(null)
+  const svgRef = useRef<SVGSVGElement | null>(null)
 
   useEffect(() => {
     if (!root) {
@@ -151,7 +180,10 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
     setLoading(true)
     setError(null)
     setSelectedNode(null)
+    setSelectedSymbol(null)
     setSelectedReq(null)
+    setSimulation(null)
+    setPositionOverrides({})
     setExportNotice(null)
     setExportFailed(false)
     void window.smartide.codeGraph
@@ -182,6 +214,13 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
   }, [onClose])
 
   const layout = useMemo(() => (graph ? layoutGraph(graph) : null), [graph])
+  const classes = useMemo<CodeGraphClass[]>(() => graph?.classes ?? [], [graph])
+  const methods = useMemo<CodeGraphMethod[]>(() => graph?.methods ?? [], [graph])
+  const entryPoints = useMemo<CodeGraphEntryPoint[]>(() => graph?.entryPoints ?? [], [graph])
+  const classById = useMemo(() => new Map(classes.map((item) => [item.id, item])), [classes])
+  const methodById = useMemo(() => new Map(methods.map((item) => [item.id, item])), [methods])
+  const entryById = useMemo(() => new Map(entryPoints.map((item) => [item.id, item])), [entryPoints])
+
   const blast = useMemo(
     () => (graph && selectedNode ? blastRadius(graph, selectedNode) : null),
     [graph, selectedNode]
@@ -197,10 +236,44 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
         : null,
     [graph, selectedReq]
   )
+  const focusClasses = useMemo(
+    () => (focusNode ? classes.filter((item) => item.file === focusNode.id) : []),
+    [classes, focusNode]
+  )
+  const focusMethods = useMemo(
+    () => (focusNode ? methods.filter((item) => item.file === focusNode.id) : []),
+    [methods, focusNode]
+  )
+  const focusEntryPoints = useMemo(() => {
+    if (!focusNode) return []
+    const nodeMethodIds = new Set(focusMethods.map((item) => item.id))
+    return entryPoints.filter(
+      (entry) => entry.file === focusNode.id || entry.reaches.some((id) => nodeMethodIds.has(id))
+    )
+  }, [entryPoints, focusMethods, focusNode])
+
+  const selectedClass = useMemo(
+    () => (selectedSymbol?.kind === 'class' ? classById.get(selectedSymbol.id) ?? null : null),
+    [selectedSymbol, classById]
+  )
+  const selectedEntry = useMemo(
+    () => (selectedSymbol?.kind === 'entry' ? entryById.get(selectedSymbol.id) ?? null : null),
+    [selectedSymbol, entryById]
+  )
+  const selectedMethod = useMemo(() => {
+    if (!selectedSymbol) return null
+    if (selectedSymbol.kind === 'method') return methodById.get(selectedSymbol.id) ?? null
+    if (selectedSymbol.kind === 'entry') {
+      const entry = entryById.get(selectedSymbol.id)
+      return entry ? methodById.get(entry.methodId) ?? null : null
+    }
+    return null
+  }, [selectedSymbol, methodById, entryById])
 
   const directSet = useMemo(() => new Set(blast?.direct ?? []), [blast])
   const transitiveSet = useMemo(() => new Set(blast?.transitive ?? []), [blast])
   const reqFilesSet = useMemo(() => new Set(focusReq?.files ?? []), [focusReq])
+  const simFilesSet = useMemo(() => new Set(simulation?.impactedFiles ?? []), [simulation])
 
   const requirements = useMemo(() => {
     if (!graph) return []
@@ -221,14 +294,101 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
     [graph]
   )
 
+  const nodePositions = useMemo(() => {
+    const positions = new Map<string, NodePosition>()
+    if (!layout) return positions
+    for (const [id, position] of layout.positions) {
+      positions.set(id, positionOverrides[id] ?? position)
+    }
+    return positions
+  }, [layout, positionOverrides])
+
+  const canvasSize = useMemo(() => {
+    let width = layout?.width ?? 400
+    let height = layout?.height ?? 200
+    if (graph) {
+      for (const node of graph.nodes) {
+        const position = nodePositions.get(node.id)
+        if (!position) continue
+        width = Math.max(width, position.x + NODE_W + PAD)
+        height = Math.max(height, position.y + NODE_H + PAD)
+      }
+    }
+    return { width: Math.max(400, width), height: Math.max(200, height) }
+  }, [graph, layout, nodePositions])
+
+  const closePopup = (): void => {
+    setSelectedNode(null)
+    setSelectedSymbol(null)
+    setSimulation(null)
+  }
+
   const selectNode = (id: string): void => {
     setSelectedReq(null)
+    setSelectedSymbol(null)
+    setSimulation(null)
     setSelectedNode((current) => (current === id ? null : id))
+  }
+
+  const selectSymbol = (symbol: SelectedSymbol, file: string): void => {
+    setSelectedReq(null)
+    setSelectedSymbol(symbol)
+    setSelectedNode(file)
+    setSimulation(null)
   }
 
   const selectRequirement = (id: string): void => {
     setSelectedNode(null)
+    setSelectedSymbol(null)
+    setSimulation(null)
     setSelectedReq((current) => (current === id ? null : id))
+  }
+
+  const runSimulation = (
+    targetKind: CodeGraphImpactTargetKind,
+    targetId: string,
+    change: CodeGraphChangeKind
+  ): void => {
+    if (!graph) return
+    setSimulation(simulateCodeGraphImpact(graph, { kind: targetKind, id: targetId }, change))
+  }
+
+  const beginDrag = (
+    event: ReactPointerEvent<SVGGElement>,
+    nodeId: string,
+    origin: NodePosition
+  ): void => {
+    if (event.button !== 0) return
+    event.stopPropagation()
+    const svg = svgRef.current
+    const rect = svg?.getBoundingClientRect()
+    const scaleX = rect && rect.width > 0 ? canvasSize.width / rect.width : 1
+    const scaleY = rect && rect.height > 0 ? canvasSize.height / rect.height : 1
+    const startX = event.clientX
+    const startY = event.clientY
+    let moved = false
+    setDraggingNode(nodeId)
+    const onMove = (moveEvent: PointerEvent): void => {
+      const dx = (moveEvent.clientX - startX) * scaleX
+      const dy = (moveEvent.clientY - startY) * scaleY
+      if (!moved && Math.hypot(dx, dy) > 3) moved = true
+      if (!moved) return
+      setPositionOverrides((previous) => ({
+        ...previous,
+        [nodeId]: {
+          x: Math.max(0, Math.round(origin.x + dx)),
+          y: Math.max(0, Math.round(origin.y + dy))
+        }
+      }))
+    }
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      setDraggingNode(null)
+      if (!moved) selectNode(nodeId)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
   }
 
   const exportBundle = async (): Promise<void> => {
@@ -249,6 +409,7 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
   }
 
   const nodeIsDim = (node: CodeGraphNode): boolean => {
+    if (simulation) return !simFilesSet.has(node.id)
     if (selectedNode) {
       return (
         node.id !== selectedNode &&
@@ -261,6 +422,7 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
   }
 
   const edgeIsActive = (from: string, to: string): boolean => {
+    if (simulation) return simFilesSet.has(from) && simFilesSet.has(to)
     if (selectedNode) {
       const fromIn =
         from === selectedNode || directSet.has(from) || transitiveSet.has(from)
@@ -269,6 +431,68 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
     }
     if (focusReq) return reqFilesSet.has(from) && reqFilesSet.has(to)
     return false
+  }
+
+  const renderMethodRef = (id: string): ReactElement => {
+    const target = methodById.get(id)
+    if (!target) {
+      return (
+        <span key={id} className="codegraph-chip" title={id}>
+          {short(id, 34)}
+        </span>
+      )
+    }
+    return (
+      <button
+        key={id}
+        type="button"
+        className="codegraph-ref"
+        title={id}
+        onClick={() => selectSymbol({ kind: 'method', id }, target.file)}
+      >
+        {methodLabel(target)}
+      </button>
+    )
+  }
+
+  const renderClassRef = (id: string): ReactElement => {
+    const target = classById.get(id)
+    if (!target) {
+      return (
+        <span key={id} className="codegraph-chip" title={id}>
+          {refName(id)}
+        </span>
+      )
+    }
+    return (
+      <button
+        key={id}
+        type="button"
+        className="codegraph-ref"
+        title={id}
+        onClick={() => selectSymbol({ kind: 'class', id }, target.file)}
+      >
+        {target.name}
+      </button>
+    )
+  }
+
+  const renderEntryRef = (methodId: string): ReactElement => {
+    const entry = entryById.get(methodId)
+    const target = methodById.get(methodId)
+    if (!entry) return renderMethodRef(methodId)
+    return (
+      <button
+        key={methodId}
+        type="button"
+        className="codegraph-ref codegraph-ref-entry"
+        title={methodId}
+        onClick={() => selectSymbol({ kind: 'entry', id: entry.id }, entry.file)}
+      >
+        {entry.detail} → {entry.className ? `${entry.className}.` : ''}
+        {entry.methodName}
+      </button>
+    )
   }
 
   return (
@@ -281,7 +505,7 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
           <div className="codegraph-title">
             <h2>Code graph</h2>
             <span className="hint">
-              Dependencies, blast radius and FR/NFR requirement coverage
+              Dependencies, OOP connections, entry points, blast radius and what-if impact
             </span>
           </div>
           <div className="codegraph-head-actions">
@@ -310,6 +534,14 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
             )}
             <button
               className="ide-mini"
+              onClick={() => setPositionOverrides({})}
+              disabled={loading || Object.keys(positionOverrides).length === 0}
+              title="Reset dragged node positions to the automatic layout"
+            >
+              Reset layout
+            </button>
+            <button
+              className="ide-mini"
               onClick={() => setRefreshNonce((value) => value + 1)}
               disabled={loading}
               title="Re-scan files, plans and requirements"
@@ -333,6 +565,9 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
             <div className="codegraph-stats">
               <span>{graph.stats.files} files</span>
               <span>{graph.stats.edges} import edges</span>
+              <span>{graph.stats.classes ?? 0} classes</span>
+              <span>{graph.stats.methods ?? 0} methods</span>
+              <span>{graph.stats.entryPoints ?? 0} entry points</span>
               <span>
                 {graph.stats.mappedRequirements}/{graph.requirements.length} requirements mapped
               </span>
@@ -359,118 +594,671 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
             </div>
 
             <div className="codegraph-body">
-              <div className="codegraph-canvas">
-                {graph.nodes.length === 0 ? (
-                  <div className="codegraph-empty">
-                    No supported source files (JS, TS, Python, Java) were found in this project.
-                  </div>
-                ) : (
-                  <svg
-                    className="codegraph-svg"
-                    width={layout?.width ?? 400}
-                    height={layout?.height ?? 200}
-                    viewBox={`0 0 ${layout?.width ?? 400} ${layout?.height ?? 200}`}
-                    role="img"
-                    aria-label="Code dependency graph"
-                  >
-                    <defs>
-                      <marker
-                        id="cg-arrow"
-                        viewBox="0 0 10 10"
-                        refX="9"
-                        refY="5"
-                        markerWidth="6"
-                        markerHeight="6"
-                        orient="auto-start-reverse"
-                      >
-                        <path d="M 0 0 L 10 5 L 0 10 z" className="codegraph-arrow" />
-                      </marker>
-                    </defs>
-                    <g className="codegraph-edges">
-                      {graph.edges.map((edge) => {
-                        const from = layout?.positions.get(edge.from)
-                        const to = layout?.positions.get(edge.to)
-                        if (!from || !to) return null
-                        const active = edgeIsActive(edge.from, edge.to)
-                        return (
-                          <path
-                            key={`${edge.from}->${edge.to}`}
-                            d={edgePath(from, to)}
-                            className={`codegraph-edge ${active ? 'active' : ''}`}
-                            markerEnd="url(#cg-arrow)"
-                          />
-                        )
-                      })}
-                    </g>
-                    <g className="codegraph-nodes">
-                      {graph.nodes.map((node) => {
-                        const pos = layout?.positions.get(node.id)
-                        if (!pos) return null
-                        const classes = [
-                          'codegraph-node',
-                          `status-${node.status}`,
-                          node.id === selectedNode ? 'selected' : '',
-                          directSet.has(node.id) ? 'blast-direct' : '',
-                          transitiveSet.has(node.id) && !directSet.has(node.id)
-                            ? 'blast-transitive'
-                            : '',
-                          focusReq && reqFilesSet.has(node.id) ? 'req-hit' : '',
-                          node.changed ? 'changed' : '',
-                          nodeIsDim(node) ? 'dim' : ''
-                        ]
-                          .filter(Boolean)
-                          .join(' ')
-                        const reqKinds = [
-                          ...new Set(
-                            node.requirements
-                              .map((id) => graph.requirements.find((req) => req.id === id)?.kind)
-                              .filter((kind): kind is RequirementKind => Boolean(kind))
+              <div className="codegraph-stage">
+                <div className="codegraph-canvas">
+                  {graph.nodes.length === 0 ? (
+                    <div className="codegraph-empty">
+                      No supported source files (JS, TS, Python, Java) were found in this project.
+                    </div>
+                  ) : (
+                    <svg
+                      ref={svgRef}
+                      className="codegraph-svg"
+                      width={canvasSize.width}
+                      height={canvasSize.height}
+                      viewBox={`0 0 ${canvasSize.width} ${canvasSize.height}`}
+                      role="img"
+                      aria-label="Code dependency graph"
+                    >
+                      <defs>
+                        <marker
+                          id="cg-arrow"
+                          viewBox="0 0 10 10"
+                          refX="9"
+                          refY="5"
+                          markerWidth="6"
+                          markerHeight="6"
+                          orient="auto-start-reverse"
+                        >
+                          <path d="M 0 0 L 10 5 L 0 10 z" className="codegraph-arrow" />
+                        </marker>
+                      </defs>
+                      <g className="codegraph-edges">
+                        {graph.edges.map((edge) => {
+                          const from = nodePositions.get(edge.from)
+                          const to = nodePositions.get(edge.to)
+                          if (!from || !to) return null
+                          const active = edgeIsActive(edge.from, edge.to)
+                          return (
+                            <path
+                              key={`${edge.from}->${edge.to}`}
+                              d={edgePath(from, to)}
+                              className={`codegraph-edge ${active ? 'active' : ''}`}
+                              markerEnd="url(#cg-arrow)"
+                            />
                           )
-                        ]
-                        return (
-                          <g
-                            key={node.id}
-                            className={classes}
-                            transform={`translate(${pos.x}, ${pos.y})`}
-                            onClick={() => selectNode(node.id)}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault()
-                                selectNode(node.id)
-                              }
-                            }}
-                          >
-                            <title>
-                              {`${node.id}\n${node.language} · ${node.loc} lines · ${statusLabel(
-                                node.status
-                              )}${
-                                node.requirements.length
-                                  ? `\nRequirements: ${node.requirements.join(', ')}`
-                                  : ''
-                              }${node.changed ? '\nChanged by runner' : ''}`}
-                            </title>
-                            <rect width={NODE_W} height={NODE_H} rx={7} />
-                            <rect className="codegraph-node-bar" width={4} height={NODE_H - 10} x={3} y={5} rx={2} />
-                            <text className="codegraph-node-label" x={13} y={16}>
-                              {short(node.label, 25)}
-                            </text>
-                            <text className="codegraph-node-meta" x={13} y={29}>
-                              {node.language}
-                              {node.requirements.length ? ` · ${node.requirements.length} req` : ''}
-                              {node.changed ? ' · changed' : ''}
-                            </text>
-                            {reqKinds.length > 0 && (
-                              <text className="codegraph-node-kinds" x={NODE_W - 8} y={16} textAnchor="end">
-                                {reqKinds.map(kindLabel).join(' ')}
+                        })}
+                      </g>
+                      <g className="codegraph-nodes">
+                        {graph.nodes.map((node) => {
+                          const pos = nodePositions.get(node.id)
+                          if (!pos) return null
+                          const nodeClasses = [
+                            'codegraph-node',
+                            `status-${node.status}`,
+                            node.id === selectedNode ? 'selected' : '',
+                            directSet.has(node.id) ? 'blast-direct' : '',
+                            transitiveSet.has(node.id) && !directSet.has(node.id)
+                              ? 'blast-transitive'
+                              : '',
+                            simFilesSet.has(node.id) ? 'sim-impacted' : '',
+                            draggingNode === node.id ? 'dragging' : '',
+                            focusReq && reqFilesSet.has(node.id) ? 'req-hit' : '',
+                            node.changed ? 'changed' : '',
+                            nodeIsDim(node) ? 'dim' : ''
+                          ]
+                            .filter(Boolean)
+                            .join(' ')
+                          const reqKinds = [
+                            ...new Set(
+                              node.requirements
+                                .map((id) => graph.requirements.find((req) => req.id === id)?.kind)
+                                .filter((kind): kind is RequirementKind => Boolean(kind))
+                            )
+                          ]
+                          return (
+                            <g
+                              key={node.id}
+                              className={nodeClasses}
+                              transform={`translate(${pos.x}, ${pos.y})`}
+                              onPointerDown={(event) => beginDrag(event, node.id, pos)}
+                              role="button"
+                              aria-label={`File ${node.label}`}
+                              tabIndex={0}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.preventDefault()
+                                  selectNode(node.id)
+                                }
+                              }}
+                            >
+                              <title>
+                                {`${node.id}\n${node.language} · ${node.loc} lines · ${statusLabel(
+                                  node.status
+                                )}${
+                                  node.requirements.length
+                                    ? `\nRequirements: ${node.requirements.join(', ')}`
+                                    : ''
+                                }${node.changed ? '\nChanged by runner' : ''}\nDrag to move, click for details`}
+                              </title>
+                              <rect width={NODE_W} height={NODE_H} rx={7} />
+                              <rect className="codegraph-node-bar" width={4} height={NODE_H - 10} x={3} y={5} rx={2} />
+                              <text className="codegraph-node-label" x={13} y={16}>
+                                {short(node.label, 25)}
                               </text>
+                              <text className="codegraph-node-meta" x={13} y={29}>
+                                {node.language}
+                                {node.requirements.length ? ` · ${node.requirements.length} req` : ''}
+                                {node.changed ? ' · changed' : ''}
+                              </text>
+                              {reqKinds.length > 0 && (
+                                <text className="codegraph-node-kinds" x={NODE_W - 8} y={16} textAnchor="end">
+                                  {reqKinds.map(kindLabel).join(' ')}
+                                </text>
+                              )}
+                            </g>
+                          )
+                        })}
+                      </g>
+                    </svg>
+                  )}
+                </div>
+
+                {focusNode && (
+                  <div className="codegraph-popup" role="dialog" aria-label="Code graph details">
+                    <div className="codegraph-popup-head">
+                      <div className="codegraph-popup-heading">
+                        <div className="codegraph-meta-row">
+                          <span className={`codegraph-status ${focusNode.status}`}>
+                            {statusLabel(focusNode.status)}
+                          </span>
+                          <span>{focusNode.language}</span>
+                          <span>{focusNode.loc} lines</span>
+                          {focusNode.changed && <span className="codegraph-changed">changed</span>}
+                        </div>
+                        <div className="codegraph-popup-title" title={focusNode.id}>
+                          {focusNode.label}
+                        </div>
+                        <div className="codegraph-popup-sub" title={focusNode.id}>
+                          {focusNode.id}
+                        </div>
+                      </div>
+                      <button
+                        className="ide-mini codegraph-popup-close"
+                        aria-label="Close code graph details"
+                        onClick={closePopup}
+                      >
+                        ×
+                      </button>
+                    </div>
+
+                    <div className="codegraph-popup-body">
+                      {selectedEntry && (
+                        <section className="codegraph-detail-card" aria-label="Selected entry point">
+                          <div className="codegraph-detail-title">
+                            <span className={`codegraph-kind kind-entry-${selectedEntry.kind}`}>
+                              {selectedEntry.kind}
+                            </span>
+                            <span>{selectedEntry.detail}</span>
+                            <span className="hint">
+                              line {selectedEntry.line}
+                            </span>
+                          </div>
+                          <div className="codegraph-oop-line">
+                            <span className="codegraph-oop-label">handler</span>
+                            {renderMethodRef(selectedEntry.methodId)}
+                          </div>
+                          <div className="codegraph-oop-line">
+                            <span className="codegraph-oop-label">entry point reaches</span>
+                            <div className="codegraph-refs">
+                              {selectedEntry.reaches.length ? (
+                                selectedEntry.reaches.map((id) => renderMethodRef(id))
+                              ) : (
+                                <span className="hint">No downstream methods detected.</span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="codegraph-whatif-actions">
+                            <button
+                              type="button"
+                              className="ide-mini"
+                              onClick={() => runSimulation('method', selectedEntry.methodId, 'modify')}
+                            >
+                              What if this entry changes
+                            </button>
+                            <button
+                              type="button"
+                              className="ide-mini"
+                              onClick={() => runSimulation('method', selectedEntry.methodId, 'remove')}
+                            >
+                              What if this entry is removed
+                            </button>
+                          </div>
+                        </section>
+                      )}
+
+                      {selectedClass && (
+                        <section className="codegraph-detail-card" aria-label="Selected class">
+                          <div className="codegraph-detail-title">
+                            <span className={`codegraph-kind kind-${selectedClass.kind}`}>
+                              {selectedClass.kind}
+                            </span>
+                            <span>{selectedClass.name}</span>
+                            <span className="hint">line {selectedClass.line}</span>
+                          </div>
+                          {selectedClass.extends.length > 0 && (
+                            <div className="codegraph-oop-line">
+                              <span className="codegraph-oop-label">extends</span>
+                              <div className="codegraph-refs">
+                                {selectedClass.extends.map((id) => renderClassRef(id))}
+                              </div>
+                            </div>
+                          )}
+                          {selectedClass.implements.length > 0 && (
+                            <div className="codegraph-oop-line">
+                              <span className="codegraph-oop-label">implements</span>
+                              <div className="codegraph-refs">
+                                {selectedClass.implements.map((id) => renderClassRef(id))}
+                              </div>
+                            </div>
+                          )}
+                          {selectedClass.dependsOn.length > 0 && (
+                            <div className="codegraph-oop-line">
+                              <span className="codegraph-oop-label">depends on</span>
+                              <div className="codegraph-refs">
+                                {selectedClass.dependsOn.map((id) => renderClassRef(id))}
+                              </div>
+                            </div>
+                          )}
+                          {selectedClass.usedBy.length > 0 && (
+                            <div className="codegraph-oop-line">
+                              <span className="codegraph-oop-label">used by</span>
+                              <div className="codegraph-refs">
+                                {selectedClass.usedBy.map((id) => renderClassRef(id))}
+                              </div>
+                            </div>
+                          )}
+                          {selectedClass.methods.length > 0 && (
+                            <div className="codegraph-oop-line">
+                              <span className="codegraph-oop-label">methods</span>
+                              <div className="codegraph-refs">
+                                {selectedClass.methods.map((id) => renderMethodRef(id))}
+                              </div>
+                            </div>
+                          )}
+                          {selectedClass.extends.length === 0 &&
+                            selectedClass.implements.length === 0 &&
+                            selectedClass.dependsOn.length === 0 &&
+                            selectedClass.usedBy.length === 0 && (
+                              <div className="hint">No OOP relationships detected for this class.</div>
                             )}
-                          </g>
-                        )
-                      })}
-                    </g>
-                  </svg>
+                          <div className="codegraph-whatif-actions">
+                            <button
+                              type="button"
+                              className="ide-mini"
+                              onClick={() => runSimulation('class', selectedClass.id, 'modify')}
+                            >
+                              What if this class changes
+                            </button>
+                            <button
+                              type="button"
+                              className="ide-mini"
+                              onClick={() => runSimulation('class', selectedClass.id, 'remove')}
+                            >
+                              What if this class is removed
+                            </button>
+                          </div>
+                        </section>
+                      )}
+
+                      {selectedMethod && !selectedEntry && (
+                        <section className="codegraph-detail-card" aria-label="Selected method">
+                          <div className="codegraph-detail-title">
+                            <span className="codegraph-kind">
+                              {selectedMethod.kind === 'constructor'
+                                ? 'ctor'
+                                : selectedMethod.kind}
+                            </span>
+                            <span>{methodLabel(selectedMethod)}</span>
+                            <span className="hint">line {selectedMethod.line}</span>
+                          </div>
+                          <div className="codegraph-meta-row">
+                            {selectedMethod.visibility && <span>{selectedMethod.visibility}</span>}
+                            {selectedMethod.isStatic && <span>static</span>}
+                            {selectedMethod.isAsync && <span>async</span>}
+                            {selectedMethod.entryPoint && (
+                              <span className="codegraph-entry-badge">
+                                entry: {selectedMethod.entryDetail}
+                              </span>
+                            )}
+                          </div>
+                          <div className="codegraph-oop-line">
+                            <span className="codegraph-oop-label">reached by entry points</span>
+                            <div className="codegraph-refs">
+                              {selectedMethod.reachedByEntryPoints.length ? (
+                                selectedMethod.reachedByEntryPoints.map((id) => renderEntryRef(id))
+                              ) : (
+                                <span className="hint">Not reachable from a detected entry point.</span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="codegraph-oop-line">
+                            <span className="codegraph-oop-label">calls</span>
+                            <div className="codegraph-refs">
+                              {selectedMethod.calls.length ? (
+                                selectedMethod.calls.map((id) => renderMethodRef(id))
+                              ) : (
+                                <span className="hint">No internal calls.</span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="codegraph-oop-line">
+                            <span className="codegraph-oop-label">called by</span>
+                            <div className="codegraph-refs">
+                              {selectedMethod.calledBy.length ? (
+                                selectedMethod.calledBy.map((id) => renderMethodRef(id))
+                              ) : (
+                                <span className="hint">No internal callers.</span>
+                              )}
+                            </div>
+                          </div>
+                          {selectedMethod.usesClasses.length > 0 && (
+                            <div className="codegraph-oop-line">
+                              <span className="codegraph-oop-label">uses classes</span>
+                              <div className="codegraph-refs">
+                                {selectedMethod.usesClasses.map((id) => renderClassRef(id))}
+                              </div>
+                            </div>
+                          )}
+                          <div className="codegraph-whatif-actions">
+                            <button
+                              type="button"
+                              className="ide-mini"
+                              onClick={() => runSimulation('method', selectedMethod.id, 'modify')}
+                            >
+                              What if this method changes
+                            </button>
+                            <button
+                              type="button"
+                              className="ide-mini"
+                              onClick={() => runSimulation('method', selectedMethod.id, 'remove')}
+                            >
+                              What if this method is removed
+                            </button>
+                          </div>
+                        </section>
+                      )}
+
+                      <section className="codegraph-popup-section">
+                        <div className="codegraph-block-title">
+                          Entry points
+                          <span className="hint">{focusEntryPoints.length}</span>
+                        </div>
+                        {focusEntryPoints.length ? (
+                          <div className="codegraph-entry-list">
+                            {focusEntryPoints.map((entry) => (
+                              <div key={entry.id} className="codegraph-entry-row">
+                                <button
+                                  type="button"
+                                  className={`codegraph-entry ${
+                                    selectedEntry?.id === entry.id ? 'active' : ''
+                                  }`}
+                                  onClick={() =>
+                                    selectSymbol({ kind: 'entry', id: entry.id }, entry.file)
+                                  }
+                                  title={entry.id}
+                                >
+                                  <span className={`codegraph-kind kind-entry-${entry.kind}`}>
+                                    {entry.kind}
+                                  </span>
+                                  <span className="codegraph-entry-detail">{entry.detail}</span>
+                                  <span className="codegraph-entry-target">
+                                    {entry.className ? `${entry.className}.` : ''}
+                                    {entry.methodName}
+                                  </span>
+                                </button>
+                                {entry.reaches.length > 0 && (
+                                  <div className="hint codegraph-entry-reaches">
+                                    reaches{' '}
+                                    {entry.reaches
+                                      .slice(0, 6)
+                                      .map((id) => {
+                                        const target = methodById.get(id)
+                                        return target ? methodLabel(target) : refName(id)
+                                      })
+                                      .join(' → ')}
+                                    {entry.reaches.length > 6 ? ' …' : ''}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="hint">
+                            No HTTP, CLI, event or main entry points connected to this file.
+                          </div>
+                        )}
+                      </section>
+
+                      <section className="codegraph-popup-section">
+                        <div className="codegraph-block-title">
+                          Classes & OOP
+                          <span className="hint">{focusClasses.length}</span>
+                        </div>
+                        {focusClasses.length ? (
+                          <div className="codegraph-class-list">
+                            {focusClasses.map((cls) => {
+                              const active = selectedClass?.id === cls.id
+                              const hasOop =
+                                cls.extends.length > 0 ||
+                                cls.implements.length > 0 ||
+                                cls.dependsOn.length > 0 ||
+                                cls.usedBy.length > 0
+                              return (
+                                <div
+                                  key={cls.id}
+                                  className={`codegraph-class ${active ? 'active' : ''}`}
+                                >
+                                  <button
+                                    type="button"
+                                    className="codegraph-symbol-btn"
+                                    onClick={() =>
+                                      selectSymbol({ kind: 'class', id: cls.id }, cls.file)
+                                    }
+                                    title={cls.id}
+                                  >
+                                    <span className={`codegraph-kind kind-${cls.kind}`}>
+                                      {cls.kind}
+                                    </span>
+                                    <span>{cls.name}</span>
+                                  </button>
+                                  {hasOop && (
+                                    <div className="codegraph-oop-blocks">
+                                      {cls.extends.length > 0 && (
+                                        <div className="codegraph-oop-line">
+                                          <span className="codegraph-oop-label">extends</span>
+                                          <div className="codegraph-refs">
+                                            {cls.extends.map((id) => renderClassRef(id))}
+                                          </div>
+                                        </div>
+                                      )}
+                                      {cls.implements.length > 0 && (
+                                        <div className="codegraph-oop-line">
+                                          <span className="codegraph-oop-label">implements</span>
+                                          <div className="codegraph-refs">
+                                            {cls.implements.map((id) => renderClassRef(id))}
+                                          </div>
+                                        </div>
+                                      )}
+                                      {cls.dependsOn.length > 0 && (
+                                        <div className="codegraph-oop-line">
+                                          <span className="codegraph-oop-label">uses</span>
+                                          <div className="codegraph-refs">
+                                            {cls.dependsOn.map((id) => renderClassRef(id))}
+                                          </div>
+                                        </div>
+                                      )}
+                                      {cls.usedBy.length > 0 && (
+                                        <div className="codegraph-oop-line">
+                                          <span className="codegraph-oop-label">used by</span>
+                                          <div className="codegraph-refs">
+                                            {cls.usedBy.map((id) => renderClassRef(id))}
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        ) : (
+                          <div className="hint">No classes, interfaces, enums or records in this file.</div>
+                        )}
+                      </section>
+
+                      <section className="codegraph-popup-section">
+                        <div className="codegraph-block-title">
+                          Methods & calls
+                          <span className="hint">{focusMethods.length}</span>
+                        </div>
+                        {focusMethods.length ? (
+                          <div className="codegraph-method-list">
+                            {focusMethods.map((method) => {
+                              const active = selectedMethod?.id === method.id
+                              return (
+                                <div
+                                  key={method.id}
+                                  className={`codegraph-method ${active ? 'active' : ''}`}
+                                >
+                                  <button
+                                    type="button"
+                                    className="codegraph-symbol-btn"
+                                    onClick={() =>
+                                      selectSymbol({ kind: 'method', id: method.id }, method.file)
+                                    }
+                                    title={method.id}
+                                  >
+                                    {method.entryPoint && (
+                                      <span
+                                        className="codegraph-entry-dot"
+                                        title={`Entry point: ${method.entryDetail ?? ''}`}
+                                      />
+                                    )}
+                                    <span>{methodLabel(method)}</span>
+                                    <span className="hint">L{method.line}</span>
+                                    {method.isStatic && <span className="codegraph-flag">static</span>}
+                                    {method.isAsync && <span className="codegraph-flag">async</span>}
+                                    {method.entryPoint && (
+                                      <span className="codegraph-flag codegraph-flag-entry">
+                                        entry
+                                      </span>
+                                    )}
+                                  </button>
+                                  {method.entryDetail && (
+                                    <div className="hint codegraph-method-entry">
+                                      {method.entryDetail}
+                                    </div>
+                                  )}
+                                  <div className="codegraph-method-links">
+                                    {method.calls.length > 0 && (
+                                      <div className="codegraph-oop-line">
+                                        <span className="codegraph-oop-label">calls</span>
+                                        <div className="codegraph-refs">
+                                          {method.calls.slice(0, 8).map((id) => renderMethodRef(id))}
+                                          {method.calls.length > 8 && (
+                                            <span className="hint">+{method.calls.length - 8}</span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
+                                    {method.calledBy.length > 0 && (
+                                      <div className="codegraph-oop-line">
+                                        <span className="codegraph-oop-label">called by</span>
+                                        <div className="codegraph-refs">
+                                          {method.calledBy
+                                            .slice(0, 8)
+                                            .map((id) => renderMethodRef(id))}
+                                          {method.calledBy.length > 8 && (
+                                            <span className="hint">+{method.calledBy.length - 8}</span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        ) : (
+                          <div className="hint">No methods or functions detected in this file.</div>
+                        )}
+                      </section>
+
+                      <section className="codegraph-popup-section codegraph-whatif-card">
+                        <div className="codegraph-block-title">
+                          What-if simulation
+                          <span className="hint">{focusNode.label}</span>
+                        </div>
+                        <div className="codegraph-whatif-actions">
+                          <button
+                            type="button"
+                            className="ide-mini"
+                            onClick={() => runSimulation('file', focusNode.id, 'modify')}
+                          >
+                            What if this file changes
+                          </button>
+                          <button
+                            type="button"
+                            className="ide-mini"
+                            onClick={() => runSimulation('file', focusNode.id, 'remove')}
+                          >
+                            What if this file is removed
+                          </button>
+                        </div>
+                      </section>
+
+                      {simulation && (
+                        <section className="codegraph-sim" role="status" aria-label="What-if result">
+                          <div className="codegraph-block-title">
+                            Simulation result
+                            <button
+                              type="button"
+                              className="ide-mini"
+                              onClick={() => setSimulation(null)}
+                            >
+                              Clear
+                            </button>
+                          </div>
+                          <div className="codegraph-sim-summary">{simulation.summary}</div>
+                          <div className="codegraph-sim-grid">
+                            <div className="codegraph-sim-block">
+                              <span className="codegraph-oop-label">entry points</span>
+                              <div className="codegraph-refs">
+                                {simulation.entryPoints.length ? (
+                                  simulation.entryPoints.map((id) => renderEntryRef(id))
+                                ) : (
+                                  <span className="hint">none</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="codegraph-sim-block">
+                              <span className="codegraph-oop-label">classes</span>
+                              <div className="codegraph-refs">
+                                {simulation.impactedClasses.length ? (
+                                  simulation.impactedClasses.map((id) => renderClassRef(id))
+                                ) : (
+                                  <span className="hint">none</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="codegraph-sim-block">
+                              <span className="codegraph-oop-label">methods</span>
+                              <div className="codegraph-refs">
+                                {simulation.impactedMethods.length ? (
+                                  simulation.impactedMethods.map((id) => renderMethodRef(id))
+                                ) : (
+                                  <span className="hint">none</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="codegraph-sim-block">
+                              <span className="codegraph-oop-label">files</span>
+                              <div className="codegraph-refs">
+                                {simulation.impactedFiles.length ? (
+                                  simulation.impactedFiles.map((id) => (
+                                    <span key={id} className="codegraph-chip" title={id}>
+                                      {short(id, 42)}
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="hint">none</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="codegraph-sim-block">
+                              <span className="codegraph-oop-label">requirements</span>
+                              <div className="codegraph-refs">
+                                {simulation.requirements.length ? (
+                                  simulation.requirements.map((id) => {
+                                    const req = graph.requirements.find((item) => item.id === id)
+                                    return (
+                                      <span
+                                        key={id}
+                                        className={`req-pill kind-${req?.kind ?? 'other'} status-${
+                                          req?.status ?? 'uncovered'
+                                        }`}
+                                        title={req ? `${id}: ${req.text}` : id}
+                                      >
+                                        {id}
+                                      </span>
+                                    )
+                                  })
+                                ) : (
+                                  <span className="hint">none</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          {simulation.pendingRequirements.length > 0 && (
+                            <div className="codegraph-warn">
+                              Pending requirements in impact: {simulation.pendingRequirements.join(', ')}
+                            </div>
+                          )}
+                        </section>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
 
@@ -479,7 +1267,7 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                   <section className="codegraph-card">
                     <div className="codegraph-card-title">
                       <span title={focusNode.id}>{short(focusNode.id, 42)}</span>
-                      <button className="ide-mini" onClick={() => setSelectedNode(null)}>
+                      <button className="ide-mini" onClick={closePopup}>
                         ×
                       </button>
                     </div>
@@ -611,16 +1399,18 @@ export function CodeGraphDialog({ projects, initialRoot, allowExport = true, onC
                   <section className="codegraph-card codegraph-legend">
                     <div className="codegraph-card-title">How to read this</div>
                     <p className="hint">
-                      Arrows point from an importing file to the file it imports. Click any file to
-                      highlight its transitive blast radius (dependents) and the requirements
-                      attached to them. Click a requirement to highlight the files that implement
-                      it.
+                      Arrows point from an importing file to the file it imports. Drag any file node
+                      to rearrange the canvas. Click a file to open its detail popup with entry
+                      points, classes/OOP relationships, methods and calls. Use the what-if buttons
+                      to simulate a modify or remove and highlight the impacted files. Click a
+                      requirement to highlight the files that implement it.
                     </p>
                     <div className="codegraph-legend-row">
                       <span className="codegraph-swatch status-verified" /> verified
                       <span className="codegraph-swatch status-implemented" /> implemented
                       <span className="codegraph-swatch status-pending" /> pending
                       <span className="codegraph-swatch status-failed" /> failed/uncovered
+                      <span className="codegraph-swatch sim-impacted" /> simulated impact
                     </div>
                   </section>
                 )}

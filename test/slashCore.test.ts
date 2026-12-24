@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { SLASH_COMMANDS, parseScheduleArgs, parseSlashCommand } from '../src/shared/slashCore.ts'
+import {
+  SLASH_COMMANDS,
+  parseRollbackRequest,
+  parseScheduleArgs,
+  parseSlashCommand
+} from '../src/shared/slashCore.ts'
 
 test('parseSlashCommand recognises supported commands and trims args', () => {
   assert.deepEqual(parseSlashCommand('  /goal ship the release  '), {
@@ -31,6 +36,32 @@ test('SLASH_COMMANDS exposes all five commands with usage', () => {
   for (const command of SLASH_COMMANDS) {
     assert.match(command.usage, new RegExp(`^/${command.name}`))
     assert.ok(command.summary.length > 10)
+  }
+})
+
+test('parseRollbackRequest recognises conversational rollback requests only', () => {
+  for (const phrase of [
+    'rollback one',
+    'Roll back one please.',
+    'rollback 1',
+    'rollback one change',
+    'rollback the last edit',
+    'revert last assistant change',
+    'undo latest checkpoint',
+    'can you rollback one?',
+    '/rollback',
+    '/rollback one'
+  ]) {
+    assert.equal(parseRollbackRequest(phrase), true, phrase)
+  }
+  for (const phrase of [
+    '',
+    'rollback one test file',
+    'rollback the migration',
+    'undo everything',
+    'explain rollback one'
+  ]) {
+    assert.equal(parseRollbackRequest(phrase), false, phrase)
   }
 })
 
