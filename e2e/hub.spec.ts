@@ -1317,10 +1317,7 @@ test.describe('Design tab in the assistant', () => {
 
     const popupEditor = dialog.getByLabel('Design document editor')
     await expect(popupEditor).toHaveValue(/# Support triage assistant/)
-    await expect(dialog.getByRole('switch', { name: /Web search/ })).toHaveAttribute(
-      'aria-checked',
-      'true'
-    )
+    await expect(dialog.getByRole('checkbox', { name: /Web search/ })).toBeChecked()
     const dockBox = await editor.boundingBox()
     const popupBox = await popupEditor.boundingBox()
     if (!dockBox || !popupBox) throw new Error('Expected design editors to have visible bounds')
@@ -1430,24 +1427,47 @@ test.describe('Design tab in the assistant', () => {
       })
     )
     await dialog.getByRole('button', { name: 'Second opinion' }).click()
-    const popupReview = dialog.locator('.design-editor-review .design-review-panel')
+    const popupReview = smart.ide.locator('.design-review-panel')
     await expect(popupReview).toBeVisible({ timeout: 30_000 })
+    await expect(popupEditor).toBeVisible()
+    await expect(popupReview.locator('.design-review-dragbar')).toContainText('Second opinion')
+    await expect(popupReview.getByRole('checkbox', { name: /Web search/ })).toBeChecked()
     await expect(popupReview.locator('.design-review-meta')).toContainText('Needs changes')
-    await expect(popupReview.locator('.design-review-lens')).toBeVisible()
-    await expect(popupReview.locator('.design-review-lens')).toContainText(
-      'support-operations workflow'
-    )
-    await expect(popupReview.locator('.design-review-strengths')).toBeVisible()
-    await expect(popupReview.locator('.design-review-strengths')).toContainText(
-      'Retry limit is stated.'
-    )
-    await expect(popupReview.locator('[data-review-finding="risks-unvalidated"]')).toContainText(
+    const popupLens = popupReview.getByLabel('Industry / SME lens')
+    await expect(popupLens).toBeVisible()
+    await expect(popupLens).toHaveValue(/support-operations workflow/)
+    await popupLens.fill('Edited SME lens while reviewing.')
+    await expect(popupLens).toHaveValue('Edited SME lens while reviewing.')
+    await expect(popupReview.getByLabel('Strength 1')).toHaveValue('Retry limit is stated.')
+    await expect(popupReview.getByLabel('Finding 1 title')).toHaveValue(
       'Secret redaction has no test'
     )
-    await expect(popupReview.locator('[data-review-check="risks-unvalidated"]')).toContainText(
-      'Add a fixture ticket containing a token'
+    await expect(popupReview.getByLabel('Finding 1 fix')).toHaveValue(
+      'Add a test with a secret-bearing ticket.'
     )
+    await expect(popupReview.getByLabel('Risks and numbers example')).toHaveValue(
+      /Add a fixture ticket containing a token/
+    )
+
+    const dragbar = popupReview.locator('.design-review-dragbar')
+    const dragBox = await dragbar.boundingBox()
+    const beforeDrag = await popupReview.boundingBox()
+    if (!dragBox || !beforeDrag) throw new Error('Expected the review window to have bounds')
+    await smart.ide.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + dragBox.height / 2)
+    await smart.ide.mouse.down()
+    await smart.ide.mouse.move(
+      dragBox.x + dragBox.width / 2 + 48,
+      dragBox.y + dragBox.height / 2 + 56,
+      { steps: 4 }
+    )
+    await smart.ide.mouse.up()
+    const afterDrag = await popupReview.boundingBox()
+    if (!afterDrag) throw new Error('Expected the review window to stay visible after drag')
+    expect(afterDrag.x).toBeGreaterThan(beforeDrag.x + 20)
+    expect(afterDrag.y).toBeGreaterThan(beforeDrag.y + 20)
+
     await popupReview.getByRole('button', { name: 'Back to design' }).click()
+    await expect(popupReview).toBeHidden()
     await expect(popupEditor).toBeVisible()
     await expect(popupEditor).toHaveValue(/Retries failed ticket summaries up to three times/)
 
@@ -1456,7 +1476,7 @@ test.describe('Design tab in the assistant', () => {
     await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
   })
 
-  test('runs a second opinion against the brief and invalidates it after edits', async ({
+  test('keeps a second opinion editable while the design changes and reruns when stale', async ({
     smart,
     fake
   }) => {
@@ -1540,52 +1560,80 @@ test.describe('Design tab in the assistant', () => {
     }
     fake.reply('{"queries":[]}')
     fake.reply(JSON.stringify(needsChanges))
-    const webToggle = dock.getByRole('switch', { name: /Web search/ })
-    await expect(webToggle).toHaveAttribute('aria-checked', 'true')
-    await expect(webToggle).toContainText('ON')
+    const webToggle = dock.getByRole('checkbox', { name: /Web search/ })
+    await expect(webToggle).toBeChecked()
     await webToggle.click()
-    await expect(webToggle).toHaveAttribute('aria-checked', 'false')
-    await expect(webToggle).toContainText('OFF')
+    await expect(webToggle).not.toBeChecked()
     await webToggle.click()
-    await expect(webToggle).toHaveAttribute('aria-checked', 'true')
+    await expect(webToggle).toBeChecked()
     await dock.getByRole('button', { name: 'Second opinion' }).click()
-    const panel = dock.locator('.design-review-panel')
+    const panel = smart.ide.locator('.design-review-panel')
     await expect(panel).toBeVisible({ timeout: 30_000 })
-    await expect(panel.locator('.eval-head')).toContainText('Second opinion')
+    await expect(panel.locator('.design-review-dragbar')).toContainText('Second opinion')
+    await expect(panel.getByRole('checkbox', { name: /Web search/ })).toBeChecked()
+    await expect(editor).toBeVisible()
+    await expect(editor).toBeEditable()
     await expect(panel.locator('.design-review-meta')).toContainText('Needs changes')
     await expect(panel.locator('.design-review-meta')).toContainText('Reviewer:')
-    await expect(panel.locator('.design-review-lens')).toBeVisible()
-    await expect(panel.locator('.design-review-lens')).toContainText(
-      'evidence-verification workflow'
-    )
-    await expect(panel.locator('.design-review-summary')).toContainText(
-      'run steps are still missing'
-    )
+    const lens = panel.getByLabel('Industry / SME lens')
+    await expect(lens).toBeVisible()
+    await expect(lens).toHaveValue(/evidence-verification workflow/)
+    const summary = panel.getByLabel('Review summary')
+    await expect(summary).toHaveValue(/run steps are still missing/)
     await expect(panel.locator('[data-review-check="missing-decisions"]')).toContainText('Concern')
-    await expect(panel.locator('[data-review-check="missing-decisions"]')).toContainText(
-      'Add pip install -r requirements.txt'
+    const checkNote = panel.getByLabel('Missing decisions note')
+    await expect(checkNote).toHaveValue('No exact run command.')
+    const exampleField = panel.getByLabel('Missing decisions example')
+    await expect(exampleField).toHaveValue(/Add pip install -r requirements.txt/)
+    await summary.fill('Edited summary while reviewing.')
+    await lens.fill('Edited SME lens while reviewing.')
+    await checkNote.fill('Edited note while reviewing.')
+    await exampleField.fill(
+      'Add pip install -r requirements.txt and a CLI command over three corpus claims. (edited)'
     )
+    await expect(summary).toHaveValue('Edited summary while reviewing.')
+    await expect(lens).toHaveValue('Edited SME lens while reviewing.')
+    await expect(checkNote).toHaveValue('Edited note while reviewing.')
+    await expect(exampleField).toHaveValue(
+      'Add pip install -r requirements.txt and a CLI command over three corpus claims. (edited)'
+    )
+
     await expect(panel.locator('.design-review-strengths')).toBeVisible()
-    await expect(panel.locator('.design-review-strengths')).toContainText(
-      'Uses the supplied JSONL corpus.'
-    )
+    const strength = panel.getByLabel('Strength 1')
+    await expect(strength).toHaveValue('Uses the supplied JSONL corpus.')
+    await strength.fill('Edited strength while reviewing.')
+    await expect(strength).toHaveValue('Edited strength while reviewing.')
+
     await expect(
       panel.locator('[data-review-check="missing-decisions"] .design-review-example')
     ).toBeVisible()
-    const exampleCopy = panel.locator(
-      '[data-review-check="missing-decisions"] .design-review-example .design-review-copy'
+    const exampleCopy = panel
+      .locator('[data-review-check="missing-decisions"] .design-review-example')
+      .getByRole('checkbox', { name: 'Copy to design document' })
+    await expect(exampleCopy).not.toBeChecked()
+    await exampleCopy.check()
+    await expect(exampleCopy).toBeChecked()
+    await expect(editor).toHaveValue(
+      /Add pip install -r requirements\.txt and a CLI command over three corpus claims\. \(edited\)/
     )
-    await exampleCopy.click()
-    await expect(exampleCopy).toHaveText('Copied')
-    expect(await smart.app.evaluate(({ clipboard }) => clipboard.readText())).toBe(
-      'Add pip install -r requirements.txt and a CLI command over three corpus claims.'
-    )
-    await expect(panel.locator('[data-review-finding="missing-decisions"]')).toContainText(
-      'Missing run command'
-    )
-    await expect(panel.locator('[data-review-finding="missing-decisions"]')).toContainText(
-      'Add the exact pip and CLI commands.'
-    )
+    await expect(dock.locator('.design-state')).toContainText('Unsaved changes')
+    await exampleCopy.uncheck()
+    await expect(exampleCopy).not.toBeChecked()
+    await expect(editor).not.toHaveValue(/\(edited\)/)
+
+    const findingTitle = panel.getByLabel('Finding 1 title')
+    const findingEvidence = panel.getByLabel('Finding 1 evidence')
+    const findingFix = panel.getByLabel('Finding 1 fix')
+    await expect(findingTitle).toHaveValue('Missing run command')
+    await expect(findingEvidence).toHaveValue('Working slice has no install or run step.')
+    await expect(findingFix).toHaveValue('Add the exact pip and CLI commands.')
+    await findingTitle.fill('Edited finding title')
+    await findingEvidence.fill('Edited finding evidence')
+    await findingFix.fill('Edited finding fix')
+    await expect(findingTitle).toHaveValue('Edited finding title')
+    await expect(findingEvidence).toHaveValue('Edited finding evidence')
+    await expect(findingFix).toHaveValue('Edited finding fix')
+
     const reviewRequest = JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})
     expect(reviewRequest).toContain('independent principal architect')
     expect(reviewRequest).toContain('McKinsey, BCG or Kearney')
@@ -1594,7 +1642,6 @@ test.describe('Design tab in the assistant', () => {
     expect(reviewRequest).toContain('data/corpus.jsonl with cited answers')
     expect(reviewRequest).toContain('Reads data/corpus.jsonl with cited answers.')
 
-    await panel.getByRole('button', { name: 'Back to design' }).click()
     await editor.fill(
       [
         '# Claim verifier',
@@ -1605,6 +1652,11 @@ test.describe('Design tab in the assistant', () => {
         ''
       ].join('\n')
     )
+    await expect(panel).toBeVisible()
+    await expect(panel.locator('.design-review-stale')).toBeVisible()
+    await expect(summary).toHaveValue('Edited summary while reviewing.')
+    await panel.getByRole('button', { name: 'Back to design' }).click()
+    await expect(panel).toBeHidden()
     fake.reply('{"queries":[]}')
     fake.reply(
       JSON.stringify({
@@ -1662,7 +1714,7 @@ test.describe('Design tab in the assistant', () => {
     expect(rerunRequest).toContain('Run: pip install -r requirements.txt')
   })
 
-  test('Web search flag OFF skips online query planning', async ({ smart, fake }) => {
+  test('Web search checkbox OFF skips online query planning', async ({ smart, fake }) => {
     const root = makeProject({ 'TASK.md': '# Support triage\n\nSummarize tickets.\n' })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
@@ -1696,12 +1748,14 @@ test.describe('Design tab in the assistant', () => {
         findings: []
       })
     )
-    const toggle = dock.getByRole('switch', { name: /Web search/ })
+    const toggle = dock.getByRole('checkbox', { name: /Web search/ })
+    await expect(toggle).toBeChecked()
     await toggle.click()
-    await expect(toggle).toHaveAttribute('aria-checked', 'false')
+    await expect(toggle).not.toBeChecked()
     const before = fake.messageRequests.length
     await dock.getByRole('button', { name: 'Second opinion' }).click()
-    const panel = dock.locator('.design-review-panel')
+    const panel = smart.ide.locator('.design-review-panel')
+    await expect(panel.getByRole('checkbox', { name: /Web search/ })).not.toBeChecked()
     await expect(panel.locator('.design-review-meta')).toContainText('Needs changes', {
       timeout: 30_000
     })

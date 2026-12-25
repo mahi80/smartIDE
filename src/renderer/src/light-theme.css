@@ -744,10 +744,35 @@ html[data-theme='light'] .sheet,
 html[data-theme='light'] .ide-sheet,
 html[data-theme='light'] .design-sheet,
 html[data-theme='light'] .design-editor-dialog,
+html[data-theme='light'] .design-review-panel.floating,
 html[data-theme='light'] .runs-main,
 html[data-theme='light'] .editor-preview,
 html[data-theme='light'] .editor-mirror {
   background: #ffffff;
+}
+
+html[data-theme='light'] .design-review-edit {
+  background: #f6f8fa;
+  color: #1f2328;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+html[data-theme='light'] .design-review-lens {
+  background: rgba(110, 92, 190, 0.08);
+  border-color: rgba(110, 92, 190, 0.25);
+}
+
+html[data-theme='light'] .design-review-lens .design-review-edit {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+html[data-theme='light'] .design-review-web {
+  background: rgba(241, 245, 250, 0.9);
+}
+
+html[data-theme='light'] .design-review-stale {
+  color: #946200;
+  background: rgba(232, 176, 74, 0.16);
 }
 
 html[data-theme='light'] .scrim,

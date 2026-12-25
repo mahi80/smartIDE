@@ -721,10 +721,28 @@ html[data-theme='blue'] .sheet,
 html[data-theme='blue'] .ide-sheet,
 html[data-theme='blue'] .design-sheet,
 html[data-theme='blue'] .design-editor-dialog,
+html[data-theme='blue'] .design-review-panel.floating,
 html[data-theme='blue'] .runs-main,
 html[data-theme='blue'] .editor-preview,
 html[data-theme='blue'] .editor-mirror {
   background: #10294b;
+}
+
+html[data-theme='blue'] .design-review-edit {
+  background: rgba(7, 25, 48, 0.72);
+  border-color: rgba(179, 212, 255, 0.18);
+}
+
+html[data-theme='blue'] .design-review-lens {
+  background: rgba(110, 92, 190, 0.16);
+}
+
+html[data-theme='blue'] .design-review-lens .design-review-edit {
+  background: rgba(7, 25, 48, 0.5);
+}
+
+html[data-theme='blue'] .design-review-web {
+  background: rgba(13, 35, 64, 0.75);
 }
 
 html[data-theme='blue'] .scrim,

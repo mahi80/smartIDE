@@ -42,18 +42,18 @@ function WebSearchFlag({
   onChange: (enabled: boolean) => void
 }): ReactElement {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={webSearch}
-      className={`design-review-web-toggle${webSearch ? ' on' : ''}`}
-      disabled={disabled}
-      onClick={() => onChange(!webSearch)}
+    <label
+      className={`design-review-web-check${disabled ? ' disabled' : ''}`}
       title="Second opinion: let the reviewer plan targeted web searches for current standards, regulations and industry practice, then cite what it used"
     >
-      <span className="design-review-web-dot" aria-hidden="true" />
-      Web search: {webSearch ? 'ON' : 'OFF'}
-    </button>
+      <input
+        type="checkbox"
+        checked={webSearch}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <span>Web search</span>
+    </label>
   )
 }
 
@@ -329,6 +329,7 @@ export function DesignWorkspace({
   const [designBusy, setDesignBusy] = useState(false)
   const [activityBusy, setActivityBusy] = useState(false)
   const [review, setReview] = useState<DesignReview | null>(null)
+  const [reviewBaseDoc, setReviewBaseDoc] = useState<string | null>(null)
   const [reviewOpen, setReviewOpen] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
   const [reviewRunning, setReviewRunning] = useState(false)
@@ -364,18 +365,21 @@ export function DesignWorkspace({
   const designBusyRef = useRef(false)
   const designDirty = designDoc !== null && designDraft !== designDoc.text
   const designWorking = designBusy || activityBusy || reviewRunning
+  const reviewStale = review !== null && reviewBaseDoc !== null && designDraft !== reviewBaseDoc
   const effectiveChatMode = classifyDesignChatMode(designAsk, designChatMode)
   designDocRef.current = designDoc
   designDraftRef.current = designDraft
   designBusyRef.current = designBusy || activityBusy
   const clearReview = (): void => {
     setReview(null)
+    setReviewBaseDoc(null)
     setReviewOpen(false)
     setReviewError(null)
   }
 
   useEffect(() => {
     setReview(null)
+    setReviewBaseDoc(null)
     setReviewOpen(false)
     setEditorOpen(false)
     setReviewRunning(false)
@@ -477,16 +481,20 @@ export function DesignWorkspace({
   useEffect(() => window.smartide.onDesignBusy((busy: boolean) => setActivityBusy(busy)), [])
 
   useEffect(() => {
-    if (!editorOpen) return
+    if (!editorOpen && !reviewOpen) return
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      if (editorOpen) {
         setEditorOpen(false)
+        setReviewOpen(false)
+      } else if (reviewOpen) {
+        setReviewOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [editorOpen])
+  }, [editorOpen, reviewOpen])
 
   useEffect(() => {
     if (!projectRoot) return
@@ -546,6 +554,7 @@ export function DesignWorkspace({
 
   const selectDesignTab = (tab: 'design' | 'plan' | 'acceptance' | 'eval'): void => {
     setDesignTab(tab)
+    if (tab !== 'design') setReviewOpen(false)
     if (tab === 'acceptance') void loadMatrix()
   }
 
@@ -609,12 +618,36 @@ export function DesignWorkspace({
   }
 
   const updateDesignDraft = (value: string): void => {
+    designDraftRef.current = value
     setDesignDraft(value)
-    if (review) {
-      setReview(null)
-      setReviewOpen(false)
-      setReviewError(null)
-    }
+  }
+
+  const appendDesignSnippet = (text: string): string => {
+    const snippet = text.trim()
+    if (!snippet) return ''
+    const current = designDraftRef.current
+    const separator = current.trim()
+      ? current.endsWith('\n\n')
+        ? ''
+        : current.endsWith('\n')
+          ? '\n'
+          : '\n\n'
+      : ''
+    const addition = `${separator}${snippet}`
+    const next = `${current}${addition}`
+    designDraftRef.current = next
+    setDesignDraft(next)
+    return addition
+  }
+
+  const removeDesignSnippet = (inserted: string): void => {
+    if (!inserted) return
+    const current = designDraftRef.current
+    const index = current.lastIndexOf(inserted)
+    if (index < 0) return
+    const next = current.slice(0, index) + current.slice(index + inserted.length)
+    designDraftRef.current = next
+    setDesignDraft(next)
   }
 
   const reviseDesign = async (): Promise<void> => {
@@ -625,6 +658,7 @@ export function DesignWorkspace({
     setDesignAsk('')
     setDesignBusy(true)
     setReview(null)
+    setReviewBaseDoc(null)
     setReviewOpen(false)
     setReviewError(null)
     designDeltaRef.current = 0
@@ -746,6 +780,7 @@ export function DesignWorkspace({
     setDesignBusy(true)
     setDesignStatus(null)
     setReview(null)
+    setReviewBaseDoc(null)
     setReviewOpen(false)
     setReviewError(null)
     designDeltaRef.current = 0
@@ -813,18 +848,20 @@ export function DesignWorkspace({
       setReviewOpen(true)
       return
     }
+    const submittedDoc = designDraft
     setReviewOpen(true)
     setReviewRunning(true)
     setReviewError(null)
     try {
       const result = await window.smartide.designSecondOpinion({
-        doc: designDraft,
+        doc: submittedDoc,
         prompt: planPrompt,
         root: projectRoot,
         webSearch: reviewWebSearch
       })
       if (result.ok && result.review) {
         setReview(result.review)
+        setReviewBaseDoc(submittedDoc)
       } else if (result.canceled) {
         setReviewError('Stopped. No second opinion was produced.')
       } else {
@@ -838,7 +875,7 @@ export function DesignWorkspace({
   }
 
   const showSecondOpinion = (): void => {
-    if (review && !reviewRunning) {
+    if (review && !reviewRunning && !reviewStale) {
       setReviewOpen(true)
       return
     }
@@ -896,11 +933,13 @@ export function DesignWorkspace({
           >
             Discard
           </button>
-          <WebSearchFlag
-            webSearch={reviewWebSearch}
-            disabled={designWorking || designTab !== 'design'}
-            onChange={setReviewWebSearch}
-          />
+          {!reviewOpen && (
+            <WebSearchFlag
+              webSearch={reviewWebSearch}
+              disabled={designWorking || designTab !== 'design'}
+              onChange={setReviewWebSearch}
+            />
+          )}
           <button
             className="ghost"
             onClick={showSecondOpinion}
@@ -1201,16 +1240,6 @@ export function DesignWorkspace({
           onRun={() => void runEval()}
           onStop={stopEval}
         />
-      ) : designTab === 'design' && reviewOpen ? (
-        <DesignReviewPanel
-          review={review}
-          running={reviewRunning}
-          error={reviewError}
-          webSearch={reviewWebSearch}
-          onRun={() => void runSecondOpinion()}
-          onStop={() => void window.smartide.designReviseCancel()}
-          onClose={() => setReviewOpen(false)}
-        />
       ) : (
         <>
           <div className="design-editor-bar">
@@ -1267,7 +1296,13 @@ export function DesignWorkspace({
       )}
       {editorOpen && designDoc
         ? createPortal(
-            <div className="design-editor-scrim" onMouseDown={() => setEditorOpen(false)}>
+            <div
+              className="design-editor-scrim"
+              onMouseDown={() => {
+                setEditorOpen(false)
+                setReviewOpen(false)
+              }}
+            >
               <section
                 className="design-editor-dialog"
                 role="dialog"
@@ -1308,11 +1343,13 @@ export function DesignWorkspace({
                     >
                       Discard
                     </button>
-                    <WebSearchFlag
-                      webSearch={reviewWebSearch}
-                      disabled={designWorking}
-                      onChange={setReviewWebSearch}
-                    />
+                    {!reviewOpen && (
+                      <WebSearchFlag
+                        webSearch={reviewWebSearch}
+                        disabled={designWorking}
+                        onChange={setReviewWebSearch}
+                      />
+                    )}
                     <button
                       type="button"
                       className="ghost"
@@ -1325,82 +1362,87 @@ export function DesignWorkspace({
                     <button
                       type="button"
                       className="ghost"
-                      onClick={() => setEditorOpen(false)}
+                      onClick={() => {
+                        setEditorOpen(false)
+                        setReviewOpen(false)
+                      }}
                       aria-label="Close editor"
                     >
                       Close
                     </button>
                   </div>
                 </header>
-                <div className={`design-editor-dialog-body${reviewOpen ? ' reviewing' : ''}`}>
-                  {reviewOpen ? (
-                    <div className="design-editor-review">
-                      <DesignReviewPanel
-                        review={review}
-                        running={reviewRunning}
-                        error={reviewError}
-                        webSearch={reviewWebSearch}
-                        onRun={() => void runSecondOpinion()}
-                        onStop={() => void window.smartide.designReviseCancel()}
-                        onClose={() => setReviewOpen(false)}
-                      />
+                <div className="design-editor-dialog-body">
+                  <aside className="design-editor-side" aria-label="Task coverage">
+                    <DesignAskPanels
+                      coverage={askCoverage}
+                      loading={askCoverageLoading}
+                      error={askCoverageError}
+                      allowHide={false}
+                    />
+                  </aside>
+                  <div className="design-editor-main">
+                    <textarea
+                      className="design-doc design-editor design-editor-large"
+                      value={designDraft}
+                      onChange={(event) => updateDesignDraft(event.target.value)}
+                      onKeyDown={onDesignEditorKey}
+                      readOnly={designWorking}
+                      spellCheck={false}
+                      placeholder="The design document is empty."
+                      aria-label="Design document editor"
+                      autoFocus
+                    />
+                    <div className="design-editor-dialog-foot">
+                      <span className="hint">
+                        Changes stay in your draft until saved. Ctrl+S saves; Esc closes.
+                      </span>
+                      <span className="hint">
+                        {designDraft.length.toLocaleString()} characters
+                      </span>
                     </div>
-                  ) : (
-                    <>
-                      <aside className="design-editor-side" aria-label="Task coverage">
-                        <DesignAskPanels
-                          coverage={askCoverage}
-                          loading={askCoverageLoading}
-                          error={askCoverageError}
-                          allowHide={false}
-                        />
-                      </aside>
-                      <div className="design-editor-main">
-                        <textarea
-                          className="design-doc design-editor design-editor-large"
-                          value={designDraft}
-                          onChange={(event) => updateDesignDraft(event.target.value)}
-                          onKeyDown={onDesignEditorKey}
-                          readOnly={designWorking}
-                          spellCheck={false}
-                          placeholder="The design document is empty."
-                          aria-label="Design document editor"
-                          autoFocus
-                        />
-                        <div className="design-editor-dialog-foot">
-                          <span className="hint">
-                            Changes stay in your draft until saved. Ctrl+S saves; Esc closes.
-                          </span>
-                          <span className="hint">
-                            {designDraft.length.toLocaleString()} characters
-                          </span>
-                        </div>
-                        <DesignChatSection
-                          chat={designChat}
-                          progress={designProgress}
-                          ask={designAsk}
-                          onAskChange={setDesignAsk}
-                          mode={designChatMode}
-                          onModeChange={setDesignChatMode}
-                          effectiveMode={effectiveChatMode}
-                          busy={designBusy}
-                          activityBusy={activityBusy}
-                          working={designWorking}
-                          hasDoc={designDoc !== null}
-                          onKeyDown={onDesignAskKey}
-                          onSubmit={() => void reviseDesign()}
-                          onCancel={() => void window.smartide.designReviseCancel()}
-                          large
-                        />
-                      </div>
-                    </>
-                  )}
+                    <DesignChatSection
+                      chat={designChat}
+                      progress={designProgress}
+                      ask={designAsk}
+                      onAskChange={setDesignAsk}
+                      mode={designChatMode}
+                      onModeChange={setDesignChatMode}
+                      effectiveMode={effectiveChatMode}
+                      busy={designBusy}
+                      activityBusy={activityBusy}
+                      working={designWorking}
+                      hasDoc={designDoc !== null}
+                      onKeyDown={onDesignAskKey}
+                      onSubmit={() => void reviseDesign()}
+                      onCancel={() => void window.smartide.designReviseCancel()}
+                      large
+                    />
+                  </div>
                 </div>
               </section>
             </div>,
             document.body
           )
         : null}
+      {(review !== null || reviewRunning || reviewError !== null) &&
+      createPortal(
+        <DesignReviewPanel
+          review={review}
+          visible={reviewOpen}
+          stale={reviewStale}
+          running={reviewRunning}
+          error={reviewError}
+          webSearch={reviewWebSearch}
+          onWebSearchChange={setReviewWebSearch}
+          onRun={() => void runSecondOpinion()}
+          onStop={() => void window.smartide.designReviseCancel()}
+          onClose={() => setReviewOpen(false)}
+          onCopyToDesign={appendDesignSnippet}
+          onRemoveFromDesign={removeDesignSnippet}
+        />,
+        document.body
+      )}
     </div>
   )
 }
