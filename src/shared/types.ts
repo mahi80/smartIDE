@@ -286,6 +286,24 @@ export interface OpenedFile {
   name: string
   content: string
   binaryBase64?: string
+  deferred?: boolean
+}
+
+export interface DataTablePageRequest {
+  path: string
+  offset?: number
+  limit?: number
+}
+
+export interface DataTablePage {
+  format: 'csv' | 'jsonl'
+  columns: string[]
+  header: string[]
+  rows: string[][]
+  offset: number
+  totalRows: number
+  hasMore: boolean
+  skipped: number
 }
 
 export interface SavedFile {
@@ -459,12 +477,16 @@ export interface DesignDoc {
 export interface DesignReviseRequest {
   instruction: string
   doc: string
+  root?: string | null
+  mode?: 'auto' | 'ask' | 'revise'
 }
 
 export interface DesignReviseResult {
   ok: boolean
   doc?: string
   summary?: string
+  answer?: string
+  mode?: 'revise' | 'answer'
   error?: string
   canceled?: boolean
 }
@@ -486,12 +508,162 @@ export interface DesignSourcesResult {
   errors: string[]
 }
 
+export type DesignReviewVerdict = 'sound' | 'needs_changes' | 'major_gaps'
+export type DesignReviewCheckStatus = 'pass' | 'concern' | 'fail'
+export type DesignReviewSeverity = 'high' | 'medium' | 'low'
+export type DesignReviewCategory =
+  | 'brief-fidelity'
+  | 'required-behaviors'
+  | 'over-scope'
+  | 'missing-decisions'
+  | 'contradictions'
+  | 'risks-unvalidated'
+
+export interface DesignReviewCheck {
+  id: DesignReviewCategory
+  title: string
+  status: DesignReviewCheckStatus
+  note: string
+  example?: string
+}
+
+export interface DesignReviewFinding {
+  category: DesignReviewCategory
+  severity: DesignReviewSeverity
+  title: string
+  evidence: string
+  fix: string
+}
+
+export interface DesignReviewWebSource {
+  id: string
+  title: string
+  url: string
+  query?: string
+}
+
+export interface DesignReview {
+  verdict: DesignReviewVerdict
+  summary: string
+  expertLens: string
+  checks: DesignReviewCheck[]
+  strengths: string[]
+  findings: DesignReviewFinding[]
+  webSources: DesignReviewWebSource[]
+  webQueries: string[]
+  reviewer: string
+  createdAt: string
+}
+
+export interface DesignSecondOpinionRequest {
+  doc: string
+  prompt?: string
+  root?: string | null
+  webSearch?: boolean
+}
+
+export interface DesignSecondOpinionResult {
+  ok: boolean
+  review?: DesignReview
+  error?: string
+  canceled?: boolean
+}
+
+export interface DesignAskItem {
+  text: string
+  source: string
+  covered: boolean
+  evidence: string
+}
+
+export interface DesignAskCoverage {
+  sources: string[]
+  keyRequirements: DesignAskItem[]
+  requiredBehaviors: DesignAskItem[]
+}
+
+export interface DesignAskCoverageRequest {
+  doc: string
+  prompt?: string
+  root?: string | null
+}
+
 export interface DesignChangedEvent {
   chars: number
   at: number
 }
 
-export type MayaMood = 'idle' | 'working' | 'happy' | 'alert'
+export type MayaMood = 'idle' | 'working' | 'happy' | 'alert' | 'angry'
+
+export type MayaFindingSeverity = 'critical' | 'high' | 'medium' | 'low'
+
+export interface MayaArchitectFinding {
+  id: string
+  checkKey: string
+  severity: MayaFindingSeverity
+  title: string
+  detail: string
+  recommendation: string
+  status: 'open' | 'resolved'
+  evidence: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+export type MayaArchitectVerdict = 'clear' | 'watch' | 'concern' | 'critical'
+
+export interface MayaArchitectState {
+  verdict: MayaArchitectVerdict
+  summary: string
+  findings: MayaArchitectFinding[]
+  openCount: number
+  lastCheckedAt: number | null
+}
+
+export type MayaEpisodeSeverity = 'info' | 'ok' | 'warn' | 'error' | 'critical'
+
+export interface MayaEpisode {
+  id: string
+  sessionId: string
+  root: string
+  kind: string
+  title: string
+  detail: string
+  severity: MayaEpisodeSeverity
+  refId?: string | null
+  createdAt: number
+}
+
+export interface MayaSemanticMemory {
+  id: string
+  root: string
+  category: string
+  key: string
+  text: string
+  confidence: number
+  hits: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface MayaMemoryStats {
+  episodes: number
+  semantic: number
+  openFindings: number
+  checkpoints: number
+  lastEpisodeAt: number | null
+  lastCheckpointAt: number | null
+  lastCheckpointLabel: string | null
+}
+
+export interface MayaLiveState {
+  root: string | null
+  sessionId: string
+  architect: MayaArchitectState
+  memory: MayaMemoryStats
+  recent: MayaEpisode[]
+  updatedAt: number
+}
 
 export interface MayaGap {
   severity: 'high' | 'medium' | 'low'
@@ -522,6 +694,7 @@ export interface MayaAskRequest {
   question: string
   context?: string
   root?: string | null
+  interview?: boolean
 }
 
 export interface MayaGuideRequest {
@@ -529,6 +702,7 @@ export interface MayaGuideRequest {
   conversation: string
   context?: string
   root?: string | null
+  interview?: boolean
 }
 
 export interface MayaAnswerResult {
@@ -595,6 +769,7 @@ export interface ChatAttachment {
   path?: string
   size?: number
   binary?: boolean
+  pasted?: boolean
 }
 
 export interface ChatContext {
@@ -1683,7 +1858,7 @@ export interface OverlayResizeRequest {
 export interface SmartIdeApi {
   capture(mode: Mode): Promise<unknown>
   prompt(text: string, mode: Mode): Promise<unknown>
-  answerCall(text: string, mode: Mode): Promise<unknown>
+  answerCall(text: string, mode: Mode, interview?: boolean): Promise<unknown>
   cancel(): Promise<unknown>
   hide(): Promise<unknown>
   quit(): Promise<unknown>
@@ -1707,12 +1882,15 @@ export interface SmartIdeApi {
   designSave(text: string, root?: string | null): Promise<DesignDoc>
   designRevise(request: DesignReviseRequest): Promise<DesignReviseResult>
   designPlan(prompt: string, root?: string | null): Promise<DesignReviseResult>
+  designSecondOpinion(request: DesignSecondOpinionRequest): Promise<DesignSecondOpinionResult>
+  designAskCoverage(request: DesignAskCoverageRequest): Promise<DesignAskCoverage>
   designSources(root?: string | null): Promise<DesignSourceInfo[]>
   designAttachSources(root?: string | null): Promise<DesignSourcesResult>
   designRemoveSource(id: string, root?: string | null): Promise<DesignSourceInfo[]>
   designClearSources(root?: string | null): Promise<DesignSourceInfo[]>
   designReviseCancel(): Promise<unknown>
   onDesignReviseDelta(callback: (delta: string) => void): () => void
+  onDesignBusy(callback: (busy: boolean) => void): () => void
   onDesignChanged(callback: (event: DesignChangedEvent) => void): () => void
   maya: {
     ask(request: MayaAskRequest): Promise<MayaAnswerResult>
@@ -1722,6 +1900,10 @@ export interface SmartIdeApi {
     cancelGuide(): Promise<unknown>
     onDelta(callback: (delta: string) => void): () => void
     onShow(callback: () => void): () => void
+    liveState(root?: string | null): Promise<MayaLiveState | null>
+    onLiveState(callback: (state: MayaLiveState) => void): () => void
+    refreshArchitect(root?: string | null): Promise<MayaLiveState | null>
+    memoryCheckpoint(root?: string | null): Promise<MayaLiveState | null>
   }
   mayaAnswers: {
     state(): Promise<MayaAnswersState | null>
@@ -1769,6 +1951,7 @@ export interface SmartIdeApi {
   aiComplete(prefix: string): Promise<string>
   openFile(): Promise<OpenedFile | null>
   readFile(path: string): Promise<OpenedFile | null>
+  dataTablePage(request: DataTablePageRequest): Promise<DataTablePage>
   readFileBase64(path: string): Promise<{ path: string; name: string; base64: string; size: number } | null>
   openFolder(): Promise<ProjectTree | null>
   scanProject(path: string): Promise<ProjectTree | null>

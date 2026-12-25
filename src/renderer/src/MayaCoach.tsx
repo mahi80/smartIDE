@@ -21,6 +21,8 @@ interface Props {
   transcript: TranscriptEntry[]
   ready: boolean
   lastAnswer?: string
+  interviewOn: boolean
+  onToggleInterview: () => void
 }
 
 interface TextualItem {
@@ -126,7 +128,15 @@ function short(text: string, max = 140): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value
 }
 
-export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Props): ReactElement | null {
+export function MayaCoach({
+  mode,
+  listening,
+  transcript,
+  ready,
+  lastAnswer,
+  interviewOn,
+  onToggleInterview
+}: Props): ReactElement | null {
   const enabled = mode === 'explain'
   const initialItemsRef = useRef<CoachItem[] | null>(null)
   if (initialItemsRef.current === null) initialItemsRef.current = readCoachHistory()
@@ -152,6 +162,8 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
 
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
+  const interviewOnRef = useRef(interviewOn)
+  interviewOnRef.current = interviewOn
   const coachOnRef = useRef(coachOn)
   coachOnRef.current = coachOn
   const listeningRef = useRef(listening)
@@ -302,7 +314,8 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
         const result = await window.smartide.maya.guide({
           trigger,
           conversation: formatCoachConversation(transcriptRef.current),
-          context: overlayContext()
+          context: overlayContext(),
+          interview: enabledRef.current && interviewOnRef.current
         })
         if (genRef.current !== gen) return
         if (streamRef.current?.id === id) streamRef.current = null
@@ -352,7 +365,8 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
       try {
         const result = await window.smartide.maya.ask({
           question: text,
-          context: overlayContext()
+          context: overlayContext(),
+          interview: enabledRef.current && interviewOnRef.current
         })
         if (streamRef.current?.id !== id) {
           finishItem(id, { ok: false, canceled: true, stopText: 'Stopped.' })
@@ -390,7 +404,7 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
     queuedRef.current = []
     setThinking(false)
     if (!batch.length) return
-    if (!enabledRef.current) return
+    if (!enabledRef.current || !interviewOnRef.current) return
     void startCoach(batch)
   }, [startCoach])
   flushRef.current = flush
@@ -484,7 +498,7 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
     }
     seenRef.current = maxId
     if (!fresh.length) return
-    if (mode !== 'explain' || !coachOnRef.current) return
+    if (mode !== 'explain' || !coachOnRef.current || !interviewOnRef.current) return
     const worthy = fresh.filter((entry) => isCoachWorthy(entry))
     if (!worthy.length) return
     queuedRef.current = [...queuedRef.current, ...worthy]
@@ -502,6 +516,17 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
   }, [enabled, cancelCoachStream])
 
   useEffect(() => {
+    if (interviewOn) return
+    if (timerRef.current != null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    queuedRef.current = []
+    setThinking(false)
+    cancelCoachStream()
+  }, [interviewOn, cancelCoachStream])
+
+  useEffect(() => {
     return () => {
       if (timerRef.current != null) window.clearTimeout(timerRef.current)
       timerRef.current = null
@@ -513,24 +538,28 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
   }, [])
 
   const busy = thinking || streamKind !== null
-  const mood: MayaMood = busy
-    ? 'working'
-    : lastErrorAt > 0 && now - lastErrorAt < MAYA_ERROR_MS
-      ? 'alert'
-      : lastSuccessAt > 0 && now - lastSuccessAt < MAYA_HAPPY_MS
-        ? 'happy'
-        : 'idle'
+  const mood: MayaMood = !interviewOn
+    ? 'idle'
+    : busy
+      ? 'working'
+      : lastErrorAt > 0 && now - lastErrorAt < MAYA_ERROR_MS
+        ? 'alert'
+        : lastSuccessAt > 0 && now - lastSuccessAt < MAYA_HAPPY_MS
+          ? 'happy'
+          : 'idle'
 
   const palette = MOOD_PALETTE[mood]
-  const headline = busy
-    ? thinking
-      ? 'Heard a new line — thinking…'
-      : 'Writing guidance…'
-    : mood === 'happy'
-      ? 'Guidance ready'
-      : mood === 'alert'
-        ? 'Needs attention'
-        : 'Listening to the interview'
+  const headline = !interviewOn
+    ? 'Interview assistant is off'
+    : busy
+      ? thinking
+        ? 'Heard a new line — thinking…'
+        : 'Writing guidance…'
+      : mood === 'happy'
+        ? 'Guidance ready'
+        : mood === 'alert'
+          ? 'Needs attention'
+          : 'Listening to the interview'
 
   const suggestFromLatest = (): void => {
     if (busy) return
@@ -622,6 +651,21 @@ export function MayaCoach({ mode, listening, transcript, ready, lastAnswer }: Pr
                   Stop
                 </button>
               )}
+              <button
+                type="button"
+                className="ghost maya-coach-mini maya-interview-toggle"
+                data-active={interviewOn ? 'true' : 'false'}
+                onClick={onToggleInterview}
+                aria-label={interviewOn ? 'Turn interview assistant off' : 'Turn interview assistant on'}
+                aria-pressed={interviewOn}
+                title={
+                  interviewOn
+                    ? 'Interview assistant is ON: E listens to the interviewer and answers automatically. Click to turn off listening and auto-answers.'
+                    : 'Interview assistant is OFF: E does not listen or auto-answer. Click to turn on.'
+                }
+              >
+                {interviewOn ? 'Interview ON' : 'Interview OFF'}
+              </button>
               <button
                 type="button"
                 className="ghost maya-coach-mini maya-memory-toggle"

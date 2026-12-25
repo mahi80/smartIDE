@@ -1,6 +1,9 @@
 import type { Provider } from '../shared/types'
 
-export const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS = 6_000
+export const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS = 30_000
+export const DESIGN_FIRST_RESPONSE_TIMEOUT_MS = 45_000
+// Live interview answers swap providers fast so a stalled model does not eat the answer time.
+export const INTERVIEW_FIRST_RESPONSE_TIMEOUT_MS = 6_000
 // CLI providers spend several seconds starting their agent process before the first token.
 export const CLI_FIRST_RESPONSE_TIMEOUT_MS = 30_000
 const DEFAULT_PROVIDER_COOLDOWN_MS = 120_000
@@ -81,12 +84,27 @@ export function answerProviderOrder(input: AnswerProviderAvailability): AnswerPr
   return slots
 }
 
+function positiveTimeoutMs(raw: string | undefined): number | null {
+  const parsed = raw?.trim() ? Number(raw) : Number.NaN
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null
+}
+
 export function firstResponseTimeoutMs(): number {
-  const raw = process.env.SMARTIDE_FALLBACK_TIMEOUT_MS?.trim()
-  const parsed = raw ? Number(raw) : Number.NaN
-  return Number.isFinite(parsed) && parsed > 0
-    ? Math.trunc(parsed)
-    : DEFAULT_FIRST_RESPONSE_TIMEOUT_MS
+  return positiveTimeoutMs(process.env.SMARTIDE_FALLBACK_TIMEOUT_MS) ?? DEFAULT_FIRST_RESPONSE_TIMEOUT_MS
+}
+
+export function designFirstResponseTimeoutMs(): number {
+  return (
+    positiveTimeoutMs(process.env.SMARTIDE_DESIGN_FALLBACK_TIMEOUT_MS) ??
+    DESIGN_FIRST_RESPONSE_TIMEOUT_MS
+  )
+}
+
+export function interviewFirstResponseTimeoutMs(): number {
+  return (
+    positiveTimeoutMs(process.env.SMARTIDE_INTERVIEW_FALLBACK_TIMEOUT_MS) ??
+    INTERVIEW_FIRST_RESPONSE_TIMEOUT_MS
+  )
 }
 
 export class FirstResponseTimeoutError extends Error {
@@ -135,6 +153,8 @@ export class ProviderFallbackError extends Error {
 
 export interface FallbackOptions<T> {
   timeoutMs: number
+  /** Upper bound for provider-specific timeouts (used by the short live-answer timer). */
+  maxAttemptTimeoutMs?: number
   signal: AbortSignal
   isEmpty?: (value: T) => boolean
   onFallback?: (from: string, to: string, error: unknown) => void
@@ -286,9 +306,14 @@ export async function runWithFallback<T>(
     }
     let value: T
     try {
+      const providerTimeoutMs = attempt.timeoutMs ?? options.timeoutMs
+      const attemptTimeoutMs =
+        options.maxAttemptTimeoutMs != null
+          ? Math.min(providerTimeoutMs, options.maxAttemptTimeoutMs)
+          : providerTimeoutMs
       value = await runAttempt(
         attempt.label,
-        canFallBack ? (attempt.timeoutMs ?? options.timeoutMs) : 0,
+        canFallBack ? attemptTimeoutMs : 0,
         options.signal,
         (guard) =>
           attempt.run({

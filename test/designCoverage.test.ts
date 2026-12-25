@@ -205,6 +205,9 @@ function step(id: string, label: string, patch: Partial<PlanStepInfo> = {}): Pla
 
 test('bundled HLD template covers HLD, LLD and inferred requirements without matching the agentic template', () => {
   for (const needle of [
+    'Ask interpretation',
+    'Primary ask (from the plan prompt and referenced task files):',
+    'Template defaults vs. asked scope (assumptions / optional hardening):',
     'Inferred requirements and assumptions',
     'INF-1',
     'High-level architecture (HLD)',
@@ -263,6 +266,8 @@ test('HLD system prompt and plan prompt require inferred requirements and lens c
   assert.match(DESIGN_HLD_SYSTEM, /Keep every heading/)
   assert.match(DESIGN_HLD_SYSTEM, /INF-n:/)
   assert.match(DESIGN_HLD_SYSTEM, /prompt as incomplete/i)
+  assert.match(DESIGN_HLD_SYSTEM, /### Ask interpretation/)
+  assert.match(DESIGN_HLD_SYSTEM, /optional hardening/)
   for (const lens of ARCHITECTURE_LENSES) {
     assert.ok(DESIGN_HLD_SYSTEM.includes(lens.title), `HLD system prompt should include lens ${lens.id}`)
     assert.ok(DESIGN_PLAN_SYSTEM.includes(lens.title), `agentic system prompt should include lens ${lens.id}`)
@@ -298,7 +303,7 @@ test('HLD system prompt and plan prompt require inferred requirements and lens c
   assert.match(withSource, /Attached source documents/)
   assert.ok(withSource.includes('### BRD-card.pdf (30 chars, OCR)'))
   assert.ok(withSource.includes('FR-40 Applicants upload pay stubs.'))
-  assert.ok(withSource.includes('sections 14 and 15'))
+  assert.ok(withSource.includes('sections 15 and 16'))
   assert.ok(withSource.includes('NFR-1..NFR-5'))
   assert.ok(withSource.includes('appending FR-4, FR-5'))
   assert.ok(
@@ -325,7 +330,10 @@ test('revise prompts preserve HLD inference rules and coverage prompts wrap the 
   )
   assert.ok(revised)
   assert.equal(revised.summary, 'Filled concurrency gaps.')
-  assert.ok(DESIGN_REVISE_SYSTEM.includes('search_docs'))
+  assert.match(DESIGN_REVISE_SYSTEM, /supplied prepared corpus/i)
+  assert.match(DESIGN_REVISE_SYSTEM, /working slice/i)
+  assert.match(DESIGN_REVISE_SYSTEM, /optional hardening/i)
+  assert.match(DESIGN_REVISE_SYSTEM, /proposed target/i)
   assert.match(buildDesignRevisePrompt('Add caching', '# Design'), /Current design document/)
 })
 
@@ -402,6 +410,24 @@ test('LLM judge prompt, parser and revise instruction validate coverage strictly
     assert.ok(judgePrompt.includes(`${lens.id} — ${lens.title}`))
   }
   assert.ok(judgePrompt.includes('## 7. Concurrency, transactions and consistency'))
+
+  const judgeWithSource = buildDesignCoverageJudgePrompt(
+    'check TASK.md',
+    FULL_BANKING_DESIGN,
+    [
+      {
+        id: 'task',
+        name: 'TASK.md',
+        text: 'Build a SciFact claim verifier over data/corpus.jsonl.',
+        chars: 55,
+        truncated: false,
+        ocr: false
+      }
+    ]
+  )
+  assert.match(judgeWithSource, /Attached source documents/)
+  assert.ok(judgeWithSource.includes('### TASK.md (55 chars)'))
+  assert.ok(judgeWithSource.includes('data/corpus.jsonl'))
 
   const covered = parseDesignCoverageJudge(
     `Here is my review:\n\`\`\`json\n${parseAllCoveredJudge()}\n\`\`\``

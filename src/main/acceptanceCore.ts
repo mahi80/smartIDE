@@ -105,7 +105,7 @@ function cleanRequirementText(value: string): string {
     .trim()
   if (text.length < 4) return ''
   // Template placeholders such as "- Input guardrails (PII):" have no content yet.
-  if (/^.{1,120}:\s*$/.test(text)) return ''
+  if (/:\s*$/.test(text)) return ''
   return text.slice(0, MAX_TEXT)
 }
 

@@ -1,5 +1,7 @@
 import type {
   BrowserSnapshot,
+  MayaArchitectState,
+  MayaArchitectVerdict,
   MayaGap,
   MayaGapReport,
   MayaMood,
@@ -88,6 +90,7 @@ export interface MayaSnapshot {
   designStreaming: boolean
   now: number
   browser?: MayaBrowserSnapshot | null
+  architect?: MayaArchitectState | null
 }
 
 export interface MayaSignal {
@@ -116,6 +119,8 @@ export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
   if (snapshot.chatStreaming) {
     works.push('The assistant is working on a reply.')
     signals.push({ tone: 'info', text: 'Assistant: working on a reply.' })
+  } else if (snapshot.designStreaming) {
+    signals.push({ tone: 'info', text: 'Assistant: generating the design document.' })
   } else {
     signals.push({ tone: 'info', text: 'Assistant: idle.' })
   }
@@ -181,8 +186,8 @@ export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
   }
 
   if (snapshot.designStreaming) {
-    works.push('The design document is being updated.')
-    signals.push({ tone: 'info', text: 'Design document: updating…' })
+    works.push('The design document is being generated.')
+    signals.push({ tone: 'info', text: 'Design document: generating…' })
   }
   signals.push(
     snapshot.designChars > 0
@@ -236,8 +241,54 @@ export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
     }
   }
 
+  const criticals: string[] = []
+  const architect = snapshot.architect
+  if (architect && architect.lastCheckedAt !== null) {
+    const findings = Array.isArray(architect.findings) ? architect.findings : []
+    const open = findings.filter((finding) => finding.status === 'open')
+    const verdictLabel: Record<MayaArchitectVerdict, string> = {
+      clear: 'clear',
+      watch: 'watch',
+      concern: 'concern',
+      critical: 'critical'
+    }
+    const verdictTone: MayaSignal['tone'] =
+      architect.verdict === 'critical'
+        ? 'error'
+        : architect.verdict === 'concern'
+          ? 'warn'
+          : architect.verdict === 'watch'
+            ? 'warn'
+            : 'ok'
+    signals.push({
+      tone: verdictTone,
+      text: `Tech architect: ${verdictLabel[architect.verdict] ?? architect.verdict}${architect.summary ? ` — ${architect.summary}` : ''}`
+    })
+    for (const finding of open.slice(0, 8)) {
+      const text = `Tech architect (${finding.severity}): ${finding.title}${finding.detail ? ` — ${finding.detail}` : ''}${finding.recommendation ? ` — Fix: ${finding.recommendation}` : ''}`
+      if (finding.severity === 'critical') {
+        criticals.push(finding.title)
+        signals.push({ tone: 'error', text })
+      } else if (finding.severity === 'high') {
+        alerts.push(finding.title)
+        signals.push({ tone: 'error', text })
+      } else if (finding.severity === 'medium') {
+        signals.push({ tone: 'warn', text })
+      } else {
+        signals.push({ tone: 'info', text })
+      }
+    }
+    if (open.length > 8) {
+      signals.push({
+        tone: 'warn',
+        text: `Tech architect: ${open.length - 8} more open finding(s) — open Maya for the full list.`
+      })
+    }
+  }
+
   let mood: MayaMood = 'idle'
-  if (alerts.length) mood = 'alert'
+  if (criticals.length) mood = 'angry'
+  else if (alerts.length) mood = 'alert'
   else if (works.length) mood = 'working'
   else if (done.length) mood = 'happy'
   else if (snapshot.runs.length === 0 && snapshot.plans.length === 0) {
@@ -246,7 +297,10 @@ export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
 
   let headline: string
   let speech: string
-  if (mood === 'alert') {
+  if (mood === 'angry') {
+    headline = 'Critical problem'
+    speech = `I'm angry — fix this now: ${criticals[0]}`
+  } else if (mood === 'alert') {
     headline = 'Needs attention'
     speech = `I need your attention: ${alerts[0]}`
   } else if (mood === 'working') {
@@ -310,6 +364,8 @@ export const MAYA_HELP_TEXT = [
   '- I watch the IDE while you work: the assistant reply, background runs, approvals waiting, the plan prompt and the design document.',
   '- I also watch the Browser panel: open tabs, the active page and its text, console errors and warnings, failed network requests, downloads and walkthrough recording.',
   '- "Check plan & design" reviews the plan prompt, uploaded BRD/notes and saved design document for missing or conflicting requirements.',
+  '- I continuously monitor the workspace as a tech architect: failed runs, failed verification, missing or uncovered requirements, orphan requirements and secret-file risks. Critical risks turn me angry; I stay accountable for what gets built.',
+  '- I keep everything I observe in a DuckDB memory as episodic events and semantic facts, and I save my own memory checkpoints so I can recall what happened and what is risky.',
   '- "What\'s running?" lists active runs, approvals and doc status.',
   '- "Pause everything" stops the current assistant reply, the design rewrite and pauses running agents — only after you approve.',
   '- Every change (pause, resume, add to plan, fix in design) asks for approval first. Open the full assistant for chat and background runs.'
@@ -459,6 +515,7 @@ export const MAYA_CHAT_SYSTEM = `You are Maya, the floating assistant inside the
 You see a live summary of what the IDE is doing (assistant activity, background runs, approvals waiting, plan prompt and design document status) and a brief of the saved design document.
 You also see a live observation of the Browser panel: open tabs, the active tab's title and URL, a short excerpt of the visible page text, console errors and warnings, failed network requests, downloads and walkthrough recording state. When the user asks about the browser, the page, console errors or network activity, answer from those browser lines. Never claim to control the browser; you only observe and suggest.
 You also receive the interviewer transcript so far and recent screenshots of the candidate's screen (web IDE, shared screen, editor and browser), oldest first with the last image being the current screen; treat them together as your continuous memory of what the interviewer asked and what was shown.
+You also receive your DuckDB memory context: episodic events, semantic facts and open tech-architect findings saved across the session. Use it to stay accountable as a tech architect: point out risks, failed work, uncovered requirements and anything going wrong in what is being built.
 Rules:
 - Always answer as a bullet list: 2 to 6 "- " bullets, one clear point per bullet. Lead with the direct answer, then include the key terms and a detailed explanation a layman can follow.
 - Include a bullet that starts with "Key terms: " naming the essential terms of the answer, each with a short plain-language meaning in parentheses, for example "Key terms: cache (a fast copy of data), latency (wait time for a reply)".
@@ -495,12 +552,15 @@ export function buildMayaChatPrompt(input: {
   designBrief: string
   transcript?: string
   screenMemoryNote?: string
+  memoryContext?: string
 }): string {
   const context = String(input.context ?? '').trim() || '- No live status was provided.'
   const brief = String(input.designBrief ?? '').trim()
   const transcript = String(input.transcript ?? '').trim()
   const screenNote = String(input.screenMemoryNote ?? '').trim()
+  const memory = String(input.memoryContext ?? '').trim()
   const parts = [`What Maya currently sees in the IDE:\n${context}`]
+  if (memory) parts.push(`DuckDB memory (episodic events, semantic facts, open tech-architect findings, checkpoints):\n${memory}`)
   if (transcript) parts.push(`Interviewer transcript so far, oldest first:\n${transcript}`)
   if (screenNote) parts.push(screenNote)
   parts.push(

@@ -34,9 +34,15 @@ import type {
   MeetStateUpdate,
   MeetStatus,
   DesignDoc,
+  DataTablePage,
+  DataTablePageRequest,
+  DesignAskCoverage,
+  DesignAskCoverageRequest,
   DesignChangedEvent,
   DesignReviseRequest,
   DesignReviseResult,
+  DesignSecondOpinionRequest,
+  DesignSecondOpinionResult,
   DesignSourceInfo,
   DesignSourcesResult,
   EditorFileChanged,
@@ -65,6 +71,7 @@ import type {
   MayaGapRequest,
   MayaGapResult,
   MayaGuideRequest,
+  MayaLiveState,
   Mode,
   ModelListResult,
   OpenRouterModelListResult,
@@ -141,7 +148,8 @@ function subscribe<T extends unknown[]>(
 contextBridge.exposeInMainWorld('smartide', {
   capture: (mode: Mode) => ipcRenderer.invoke(IPC.agentCapture, mode),
   prompt: (text: string, mode: Mode) => ipcRenderer.invoke(IPC.agentPrompt, text, mode),
-  answerCall: (text: string, mode: Mode) => ipcRenderer.invoke(IPC.agentCall, text, mode),
+  answerCall: (text: string, mode: Mode, interview?: boolean) =>
+    ipcRenderer.invoke(IPC.agentCall, text, mode, interview === true),
   cancel: () => ipcRenderer.invoke(IPC.agentCancel),
   hide: () => ipcRenderer.invoke(IPC.windowHide),
   quit: () => ipcRenderer.invoke(IPC.windowQuit),
@@ -191,6 +199,10 @@ contextBridge.exposeInMainWorld('smartide', {
     ipcRenderer.invoke(IPC.designRevise, request) as Promise<DesignReviseResult>,
   designPlan: (prompt: string, root?: string | null) =>
     ipcRenderer.invoke(IPC.designPlan, prompt, root ?? null) as Promise<DesignReviseResult>,
+  designSecondOpinion: (request: DesignSecondOpinionRequest) =>
+    ipcRenderer.invoke(IPC.designSecondOpinion, request) as Promise<DesignSecondOpinionResult>,
+  designAskCoverage: (request: DesignAskCoverageRequest) =>
+    ipcRenderer.invoke(IPC.designAskCoverage, request) as Promise<DesignAskCoverage>,
   designSources: (root?: string | null) =>
     ipcRenderer.invoke(IPC.designSourcesList, root ?? null) as Promise<DesignSourceInfo[]>,
   designAttachSources: (root?: string | null) =>
@@ -202,6 +214,7 @@ contextBridge.exposeInMainWorld('smartide', {
   designReviseCancel: () => ipcRenderer.invoke(IPC.designReviseCancel),
   onDesignReviseDelta: (callback: (delta: string) => void) =>
     subscribe(IPC.designReviseDelta, callback),
+  onDesignBusy: (callback: (busy: boolean) => void) => subscribe(IPC.designBusy, callback),
   onDesignChanged: (callback: (event: DesignChangedEvent) => void) =>
     subscribe(IPC.designChanged, callback),
   maya: {
@@ -214,7 +227,15 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.mayaGuide, request) as Promise<MayaAnswerResult>,
     cancelGuide: () => ipcRenderer.invoke(IPC.mayaGuideCancel),
     onDelta: (callback: (delta: string) => void) => subscribe(IPC.mayaDelta, callback),
-    onShow: (callback: () => void) => subscribe(IPC.mayaShow, callback)
+    onShow: (callback: () => void) => subscribe(IPC.mayaShow, callback),
+    liveState: (root?: string | null) =>
+      ipcRenderer.invoke(IPC.mayaLiveStateGet, root ?? null) as Promise<MayaLiveState | null>,
+    onLiveState: (callback: (state: MayaLiveState) => void) =>
+      subscribe(IPC.mayaLiveState, callback),
+    refreshArchitect: (root?: string | null) =>
+      ipcRenderer.invoke(IPC.mayaArchitectRefresh, root ?? null) as Promise<MayaLiveState | null>,
+    memoryCheckpoint: (root?: string | null) =>
+      ipcRenderer.invoke(IPC.mayaMemoryCheckpoint, root ?? null) as Promise<MayaLiveState | null>
   },
   mayaAnswers: {
     state: () => ipcRenderer.invoke(IPC.mayaAnswersStateGet) as Promise<MayaAnswersState | null>,
@@ -284,6 +305,8 @@ contextBridge.exposeInMainWorld('smartide', {
   },
   openFile: () => ipcRenderer.invoke(IPC.fileOpen) as Promise<OpenedFile | null>,
   readFile: (path: string) => ipcRenderer.invoke(IPC.fileRead, path) as Promise<OpenedFile | null>,
+  dataTablePage: (request: DataTablePageRequest) =>
+    ipcRenderer.invoke(IPC.dataTablePage, request) as Promise<DataTablePage>,
   readFileBase64: (path: string) =>
     ipcRenderer.invoke(IPC.fileReadBase64, path) as Promise<{ path: string; name: string; base64: string; size: number } | null>,
   openFolder: () => ipcRenderer.invoke(IPC.projectOpen) as Promise<ProjectTree | null>,

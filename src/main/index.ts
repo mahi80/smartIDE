@@ -73,7 +73,16 @@ import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
 import { RemoteInput } from './collab/remoteInput'
 import { safeArchiveName } from './collab/zip'
-import { cancelDesignRevise, generateDesignFromPlan, reviseDesignDocument } from './designChat'
+import {
+  answerDesignQuestion,
+  cancelDesignRevise,
+  generateDesignFromPlan,
+  reviewDesignDocument,
+  reviseDesignDocument
+} from './designChat'
+import { buildCodebaseContext } from './codebaseContext'
+import { readDataTablePage, tableKind } from './dataTableCore'
+import { classifyDesignChatMode } from '../shared/designChatIntent'
 import {
   askMaya,
   cancelMaya,
@@ -84,15 +93,19 @@ import {
 import {
   attachDesignSources,
   clearDesignSources,
-  designSourceTexts,
+  designContextSources,
   listDesignSources,
   removeDesignSource
 } from './designSources'
 import { buildAcceptanceMatrix, formatAcceptanceSummary } from './acceptanceCore'
+import { buildDesignAskCoverage } from './designAskCore'
 import { exportAcceptancePdf } from './acceptance'
 import { pickChatAttachments } from './chatAttachments'
 import { imageDataUrlForPath, listArtifacts } from './artifacts'
 import { CheckpointManager } from './checkpoints'
+import { MayaMemoryStore } from './mayaMemory'
+import { MayaMonitor } from './mayaMonitor'
+import { summarizeBrowserSnapshot } from '../shared/mayaCore'
 import { listProjectMemory, rememberProject, removeProjectMemory } from './projectKnowledge'
 import { exportDiagnosticsBundle } from './diagnostics'
 import { recordChatUsage } from './telemetry'
@@ -158,7 +171,15 @@ import {
 } from './models'
 import { listClaudeCliModels } from './claudeCli'
 import { PhoneBridge } from './phone/bridge'
-import { backupDesignDoc, ensurePrep, readDesignDoc, readPrepDoc, saveDesignDoc } from './prep'
+import {
+  activeDesignRoot,
+  backupDesignDoc,
+  ensurePrep,
+  readDesignDoc,
+  readPrepDoc,
+  rememberDesignRoot,
+  saveDesignDoc
+} from './prep'
 import { runInterviewEval } from './interviewEval'
 import { scanProject } from './project'
 import { createProjectOnDisk } from './projectCreate'
@@ -261,6 +282,8 @@ import { getWslStatus, wslExecArgs, WSL_EXE } from './wsl'
 let mainWindow: BrowserWindow | null = null
 let browserController: BrowserController | null = null
 let checkpointManager: CheckpointManager | null = null
+let mayaMemory: MayaMemoryStore | null = null
+let mayaMonitor: MayaMonitor | null = null
 let projectMemoryDir = ''
 let overlayWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -459,7 +482,8 @@ if (!gotLock) {
           () => ''
         )
         return { frames, transcript }
-      }
+      },
+      beginDesignActivity
     )
     appVerifier = new AppVerifier()
     const verifier = appVerifier
@@ -507,6 +531,28 @@ if (!gotLock) {
         sendRuns(channel, ...args)
       })
     }
+    mayaMemory = new MayaMemoryStore(join(app.getPath('userData'), 'maya-memory'))
+    mayaMonitor = new MayaMonitor({
+      memory: mayaMemory,
+      getRoot: () => activeDesignRoot(),
+      getDesign: async (root) => {
+        const doc = await readDesignDoc(root).catch(() => ({ path: '', text: '' }))
+        return doc.text
+      },
+      getPlans: async (root) => {
+        const plans = planManager ? await planManager.list() : []
+        return plans.filter((plan) => sameRoot(plan.root, root))
+      },
+      getRuns: (root) => {
+        const runs = runManager ? runManager.list() : []
+        return runs.filter((run) => sameRoot(run.root, root))
+      },
+      getWalkthroughs: (root) => (browserController ? browserController.listWalkthroughs(root) : []),
+      getBrowser: () =>
+        browserController ? summarizeBrowserSnapshot(browserController.snapshot()) : null,
+      emit: (state) => sendIde(IPC.mayaLiveState, state)
+    })
+    mayaMonitor.start()
     registerIpc()
     registerShortcuts()
     initUpdater((next) => {
@@ -531,6 +577,8 @@ if (!gotLock) {
     pythonKernel.dispose()
     disposeTerminals()
     chat?.cancel()
+    mayaMonitor?.dispose()
+    mayaMonitor = null
     qaManager?.dispose()
     qaManager = null
     runManager?.dispose()
@@ -558,8 +606,32 @@ function sendIde(channel: string, ...args: unknown[]): void {
   if (channel === IPC.chatUsage && args[0]) {
     recordChatUsage(args[0] as ChatUsageInfo, typeof args[1] === 'number' ? args[1] : undefined)
   }
+  try {
+    mayaMonitor?.observeIdeEvent(channel, args)
+  } catch {
+    // Maya monitoring must never block IDE events
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, ...args)
+  }
+}
+
+let designRequestsInFlight = 0
+
+function sendDesignBusy(busy: boolean): void {
+  sendOverlay(IPC.designBusy, busy)
+  sendIde(IPC.designBusy, busy)
+}
+
+function beginDesignActivity(): () => void {
+  designRequestsInFlight += 1
+  if (designRequestsInFlight === 1) sendDesignBusy(true)
+  let ended = false
+  return () => {
+    if (ended) return
+    ended = true
+    designRequestsInFlight = Math.max(0, designRequestsInFlight - 1)
+    if (designRequestsInFlight === 0) sendDesignBusy(false)
   }
 }
 
@@ -712,7 +784,12 @@ function configureMenu(): void {
 }
 
 const MAX_EDITOR_FILE_BYTES = 25_000_000
+const DEFERRED_DATA_FILE_BYTES = 2_000_000
 const MAX_WATCH_BYTES = MAX_EDITOR_FILE_BYTES
+
+function shouldDeferDataFile(path: string, size: number): boolean {
+  return Boolean(tableKind(path)) && size > DEFERRED_DATA_FILE_BYTES
+}
 
 function watchEditorFile(path: string | null): void {
   if (path === watchedEditorPath) return
@@ -721,9 +798,12 @@ function watchEditorFile(path: string | null): void {
   if (!path) return
   watchFile(path, { interval: 800, persistent: false }, (current) => {
     if (!current.mtimeMs) return
-    readFile(path, 'utf8')
-      .then((content) => {
-        if (content.length > MAX_WATCH_BYTES) return
+    void stat(path)
+      .then(async (info) => {
+        if (!info.isFile() || info.size > MAX_WATCH_BYTES) return
+        if (shouldDeferDataFile(path, info.size)) return
+        const content = await readFile(path, 'utf8')
+        if (Buffer.byteLength(content, 'utf8') > MAX_WATCH_BYTES) return
         sendIde(IPC.editorFileChanged, { path, content })
       })
       .catch(() => {
@@ -1348,14 +1428,18 @@ function registerIpc(): void {
     void runner?.prompt(String(text ?? ''), isMode(requestedMode) ? requestedMode : mode)
   })
 
-  ipcMain.handle(IPC.agentCall, (_event, text: string, requestedMode: Mode) => {
+  ipcMain.handle(IPC.agentCall, (_event, text: string, requestedMode: Mode, interview: unknown) => {
     if (collabGuest?.isActive) throw new Error('The overlay assistant is host-only in a shared session.')
     const blocked = blockedMessage()
     if (blocked) {
       sendOverlay(IPC.agentError, blocked)
       return
     }
-    void runner?.answerCall(String(text ?? ''), isMode(requestedMode) ? requestedMode : mode)
+    void runner?.answerCall(
+      String(text ?? ''),
+      isMode(requestedMode) ? requestedMode : mode,
+      interview === true
+    )
   })
 
   ipcMain.handle(IPC.agentCancel, () => {
@@ -1457,9 +1541,17 @@ function registerIpc(): void {
       else if (slash.name === 'browser') effectiveContext = { ...normalized, browser: true }
       else if (slash.name === 'btw') effectiveContext = { ...normalized, btw: true }
     }
-    const { plans, runs } = await scopedPlansAndRuns(
-      effectiveContext.activeRoot ?? effectiveContext.roots[0]
-    )
+    const chatRoot = effectiveContext.activeRoot ?? effectiveContext.roots[0] ?? null
+    if (chatRoot) {
+      rememberDesignRoot(chatRoot)
+      void mayaMonitor?.recordRequest(
+        textValue.replace(/^\/\w+\s*/, ''),
+        chatRoot,
+        'Chat request',
+        'chat'
+      )
+    }
+    const { plans, runs } = await scopedPlansAndRuns(chatRoot)
     const memory = buildRunMemory(plans, runs)
     const activeChat = chat
     if (!activeChat) return
@@ -2843,6 +2935,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.designSave, async (_event, text: unknown, root: unknown) => {
     if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
+    const scope = scopeArg(root) ?? activeDesignRoot()
+    if (scope) rememberDesignRoot(scope)
     const saved = await saveDesignDoc(String(text ?? ''), scopeArg(root))
     sendIde(IPC.designChanged, { chars: saved.text.length, at: Date.now() })
     return saved
@@ -2853,25 +2947,118 @@ function registerIpc(): void {
     sendIde(IPC.designReviseDelta, delta)
   }
 
-  ipcMain.handle(IPC.designRevise, (_event, request: unknown) => {
+  ipcMain.handle(IPC.designRevise, async (_event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
-    const input = (request ?? {}) as { instruction?: unknown; doc?: unknown }
-    return reviseDesignDocument(
-      { instruction: String(input.instruction ?? ''), doc: String(input.doc ?? '') },
-      sendDesignDelta
-    )
+    const input = (request ?? {}) as {
+      instruction?: unknown
+      doc?: unknown
+      root?: unknown
+      mode?: unknown
+    }
+    const instruction = String(input.instruction ?? '')
+    const doc = String(input.doc ?? '')
+    const requested =
+      input.mode === 'ask' || input.mode === 'revise' || input.mode === 'auto'
+        ? input.mode
+        : 'auto'
+    const mode = classifyDesignChatMode(instruction, requested)
+    const scope = scopeArg(input.root) ?? activeDesignRoot()
+    if (scope) {
+      rememberDesignRoot(scope)
+      void mayaMonitor?.recordRequest(
+        instruction,
+        scope,
+        mode === 'answer' ? 'Design question' : 'Design revision request',
+        'design'
+      )
+    }
+    const endDesignActivity = beginDesignActivity()
+    try {
+      if (mode === 'answer') {
+        const codebase = await buildCodebaseContext(scope, instruction)
+        return await answerDesignQuestion(instruction, codebase.prompt, doc, sendDesignDelta)
+      }
+      return await reviseDesignDocument(
+        { instruction, doc },
+        sendDesignDelta,
+        await designContextSources(scope, instruction)
+      )
+    } finally {
+      endDesignActivity()
+    }
   })
 
   ipcMain.handle(IPC.designPlan, async (_event, prompt: unknown, root: unknown) => {
     if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
     const scope = scopeArg(root)
-    const result = await generateDesignFromPlan(
-      String(prompt ?? ''),
-      sendDesignDelta,
-      await designSourceTexts(scope)
-    )
-    if (result.ok) await backupDesignDoc(scope)
-    return result
+    if (scope) {
+      rememberDesignRoot(scope)
+      void mayaMonitor?.recordRequest(
+        String(prompt ?? ''),
+        scope,
+        'Design generation request',
+        'design'
+      )
+    }
+    const endDesignActivity = beginDesignActivity()
+    try {
+      const result = await generateDesignFromPlan(
+        String(prompt ?? ''),
+        sendDesignDelta,
+        await designContextSources(scope, String(prompt ?? ''))
+      )
+      if (result.ok) await backupDesignDoc(scope)
+      return result
+    } finally {
+      endDesignActivity()
+    }
+  })
+
+  ipcMain.handle(IPC.designSecondOpinion, async (_event, request: unknown) => {
+    if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
+    const input = (request ?? {}) as { doc?: unknown; prompt?: unknown; root?: unknown; webSearch?: unknown }
+    const doc = String(input.doc ?? '')
+    const prompt = String(input.prompt ?? '')
+    const webSearch = input.webSearch !== false
+    const scope = scopeArg(input.root) ?? activeDesignRoot()
+    if (scope) {
+      rememberDesignRoot(scope)
+      void mayaMonitor?.recordRequest(
+        prompt || 'Review the design document',
+        scope,
+        'Second opinion request',
+        'design'
+      )
+    }
+    const endDesignActivity = beginDesignActivity()
+    try {
+      return await reviewDesignDocument(
+        { doc, prompt, webSearch },
+        await designContextSources(scope, prompt)
+      )
+    } finally {
+      endDesignActivity()
+    }
+  })
+
+  ipcMain.handle(IPC.designAskCoverage, async (_event, request: unknown) => {
+    if (collabGuest?.isActive) {
+      return { sources: [], keyRequirements: [], requiredBehaviors: [] }
+    }
+    const input = (request ?? {}) as { doc?: unknown; prompt?: unknown; root?: unknown }
+    const doc = String(input.doc ?? '')
+    const prompt = String(input.prompt ?? '')
+    const scope = scopeArg(input.root) ?? activeDesignRoot()
+    if (scope) {
+      rememberDesignRoot(scope)
+      void mayaMonitor?.recordRequest(
+        prompt || 'Check design coverage',
+        scope,
+        'Coverage check request',
+        'design'
+      )
+    }
+    return buildDesignAskCoverage(doc, prompt, await designContextSources(scope, prompt))
   })
 
   ipcMain.handle(IPC.designSourcesList, (_event, root: unknown) =>
@@ -2951,16 +3138,56 @@ function registerIpc(): void {
   ipcMain.handle(IPC.mayaAsk, async (event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
     const input = (request ?? {}) as MayaAskRequest
-    const [context, screens] = await Promise.all([
+    const scope = input.root ?? activeDesignRoot()
+    if (scope) rememberDesignRoot(scope)
+    const [context, screens, memoryContext] = await Promise.all([
       withBrowserObservation(input.context),
-      captureMayaScreens()
+      captureMayaScreens(),
+      mayaMonitor ? mayaMonitor.context(scope, 3_200) : Promise.resolve('')
     ])
-    return askMaya({ ...input, context }, deltaTo(event.sender), screens)
+    void mayaMonitor?.recordRequest(input.question, scope, 'Maya question', 'question')
+    const result = await askMaya({ ...input, context }, deltaTo(event.sender), screens, memoryContext)
+    if (!result.ok && !result.canceled) {
+      void mayaMonitor?.recordEpisode({
+        root: scope,
+        kind: 'maya',
+        title: 'Maya could not answer',
+        detail: result.error || 'Unknown error',
+        severity: 'error'
+      })
+    }
+    return result
   })
 
-  ipcMain.handle(IPC.mayaCheckGaps, (event, request: unknown) => {
+  ipcMain.handle(IPC.mayaCheckGaps, async (event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
-    return checkMayaGaps((request ?? {}) as MayaGapRequest, deltaTo(event.sender))
+    const input = (request ?? {}) as MayaGapRequest
+    const scope = input.root ?? activeDesignRoot()
+    if (scope) {
+      rememberDesignRoot(scope)
+      void mayaMonitor?.recordRequest(
+        input.planPrompt ? 'Check plan and design for gaps' : 'Check design for gaps',
+        scope,
+        'Gap check request',
+        'design'
+      )
+    }
+    const result = await checkMayaGaps(input, deltaTo(event.sender))
+    if (result.ok && result.report) {
+      const gaps = result.report.gaps
+      void mayaMonitor?.recordEpisode({
+        root: scope,
+        kind: 'gaps',
+        title: gaps.length ? `Gap check found ${gaps.length} gap(s)` : 'Gap check found no gaps',
+        detail: result.report.summary,
+        severity: gaps.some((gap) => gap.severity === 'high')
+          ? 'warn'
+          : gaps.length
+            ? 'info'
+            : 'ok'
+      })
+    }
+    return result
   })
 
   ipcMain.handle(IPC.mayaCancel, () => {
@@ -2981,6 +3208,33 @@ function registerIpc(): void {
   ipcMain.handle(IPC.mayaGuideCancel, () => {
     if (collabGuest?.isActive) return
     cancelMayaGuide()
+  })
+
+  const mayaScope = (root: unknown): string | null => {
+    const value = scopeArg(root)
+    if (value) rememberDesignRoot(value)
+    return value ?? activeDesignRoot()
+  }
+
+  ipcMain.handle(IPC.mayaLiveStateGet, async (_event, root: unknown) => {
+    if (collabGuest?.isActive) return null
+    const scope = mayaScope(root)
+    if (!mayaMonitor) return null
+    return mayaMonitor.refresh('panel', scope)
+  })
+
+  ipcMain.handle(IPC.mayaArchitectRefresh, async (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
+    const scope = mayaScope(root)
+    if (!mayaMonitor) return null
+    return mayaMonitor.refresh('manual-audit', scope)
+  })
+
+  ipcMain.handle(IPC.mayaMemoryCheckpoint, async (_event, root: unknown) => {
+    if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
+    const scope = mayaScope(root)
+    if (!mayaMonitor) return null
+    return mayaMonitor.checkpoint('manual', scope)
   })
 
   const scopedPlansAndRuns = async (root?: string) => {
@@ -3211,6 +3465,16 @@ function registerIpc(): void {
       if (buffer.length > 40 * 1024 * 1024) throw new Error('PDF is larger than 40 MB.')
       return { path, name: basename(path), content: '', binaryBase64: buffer.toString('base64') }
     }
+    const info = await stat(path).catch(() => null)
+    if (info?.isFile() && shouldDeferDataFile(path, info.size)) {
+      return { path, name: basename(path), content: '', deferred: true }
+    }
+    if (tableKind(path) && info?.isFile()) {
+      return { path, name: basename(path), content: await readFile(path, 'utf8') }
+    }
+    if (info?.isFile() && info.size > MAX_EDITOR_FILE_BYTES) {
+      throw new Error(`File is larger than ${Math.round(MAX_EDITOR_FILE_BYTES / 1_000_000)} MB.`)
+    }
     return { path, name: basename(path), content: await readFile(path, 'utf8') }
   })
 
@@ -3236,12 +3500,37 @@ function registerIpc(): void {
   ipcMain.handle(IPC.fileRead, async (_event, filePath: unknown): Promise<OpenedFile | null> => {
     if (typeof filePath !== 'string' || !filePath) return null
     if (collabGuest?.isActive) return collabGuest.readFile(filePath)
-    const buffer = await readFile(filePath)
-    if (buffer.length > MAX_EDITOR_FILE_BYTES) {
+    const info = await stat(filePath).catch(() => null)
+    if (!info?.isFile()) throw new Error('The file was not found.')
+    if (shouldDeferDataFile(filePath, info.size)) {
+      return { path: filePath, name: basename(filePath), content: '', deferred: true }
+    }
+    if (info.size > MAX_EDITOR_FILE_BYTES) {
       throw new Error(`File is larger than ${Math.round(MAX_EDITOR_FILE_BYTES / 1_000_000)} MB.`)
     }
+    const buffer = await readFile(filePath)
     if (buffer.includes(0)) throw new Error('Binary files cannot be opened in the editor.')
     return { path: filePath, name: basename(filePath), content: buffer.toString('utf8') }
+  })
+
+  ipcMain.handle(IPC.dataTablePage, async (_event, request: unknown) => {
+    if (collabGuest?.isActive) {
+      throw new Error('Paged data tables are host-only in a shared session.')
+    }
+    const input = (request ?? {}) as { path?: unknown; offset?: unknown; limit?: unknown }
+    if (typeof input.path !== 'string' || !input.path) {
+      throw new Error('A data file path is required.')
+    }
+    const info = await stat(input.path).catch(() => null)
+    if (!info?.isFile()) throw new Error('The data file was not found.')
+    if (!tableKind(input.path)) {
+      throw new Error('Paged table view supports CSV, TSV, JSONL and NDJSON files.')
+    }
+    return readDataTablePage(input.path, {
+      indexDir: join(app.getPath('userData'), 'table-index'),
+      offset: typeof input.offset === 'number' ? input.offset : undefined,
+      limit: typeof input.limit === 'number' ? input.limit : undefined
+    })
   })
 
   ipcMain.handle(IPC.projectOpen, async (): Promise<ProjectTree | null> => {
@@ -3256,7 +3545,12 @@ function registerIpc(): void {
     })
     const root = picked.filePaths[0]
     if (picked.canceled || !root) return null
-    return scanProject(root)
+    const tree = await scanProject(root)
+    if (tree) {
+      rememberDesignRoot(root)
+      void mayaMonitor?.refresh('project-open', root).catch(() => undefined)
+    }
+    return tree
   })
 
   ipcMain.handle(IPC.projectScan, async (_event, root: unknown): Promise<ProjectTree | null> => {
@@ -3268,7 +3562,12 @@ function registerIpc(): void {
     } catch {
       return null
     }
-    return scanProject(root)
+    const tree = await scanProject(root)
+    if (tree) {
+      rememberDesignRoot(root)
+      void mayaMonitor?.refresh('project-scan', root).catch(() => undefined)
+    }
+    return tree
   })
 
   ipcMain.handle(

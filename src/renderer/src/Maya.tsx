@@ -5,7 +5,7 @@ import type {
   ReactElement
 } from 'react'
 import { createPortal } from 'react-dom'
-import type { MayaGap, PlanInfo, RunInfo } from '../../shared/types'
+import type { MayaGap, MayaLiveState, PlanInfo, RunInfo } from '../../shared/types'
 import { MarkdownLite } from './MarkdownLite'
 import { MayaGirl, MOOD_PALETTE } from './MayaAvatar'
 import { readPlanPrompt, sameProjectRoot, writePlanPrompt } from './designScope'
@@ -178,6 +178,18 @@ function reportText(text: string): string {
     .slice(0, 200)
 }
 
+function formatClock(stamp: number | null): string {
+  if (!stamp) return 'not yet'
+  const date = new Date(stamp)
+  const age = Math.max(0, Date.now() - stamp)
+  if (age < 60_000) return 'just now'
+  if (age < 3_600_000) return `${Math.round(age / 60_000)}m ago`
+  if (age < 86_400_000) {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  }
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
+
 function SignalList({ signals }: { signals: MayaSignal[] }): ReactElement {
   return (
     <ul className="maya-signals">
@@ -212,6 +224,8 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
   )
   const [designStreaming, setDesignStreaming] = useState(false)
   const [browserState, setBrowserState] = useState<MayaBrowserSnapshot | null>(null)
+  const [live, setLive] = useState<MayaLiveState | null>(null)
+  const [liveBusy, setLiveBusy] = useState<'audit' | 'checkpoint' | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [items, setItems] = useState<MayaItem[]>([])
   const [draft, setDraft] = useState('')
@@ -298,7 +312,8 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
         planPromptChars,
         designStreaming,
         now,
-        browser: browserState
+        browser: browserState,
+        architect: live?.architect ?? null
       }),
     [
       chatStreaming,
@@ -310,7 +325,8 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
       planPromptChars,
       designStreaming,
       now,
-      browserState
+      browserState,
+      live
     ]
   )
   const statusRef = useRef(status)
@@ -366,6 +382,46 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
   useEffect(() => window.smartide.maya.onShow(() => setHidden(false)), [])
 
   useEffect(() => {
+    const api = window.smartide.maya
+    const accept = (state: MayaLiveState | null): void => {
+      if (!state) return
+      if (projectRoot && state.root && !sameProjectRoot(state.root, projectRoot)) return
+      setLive(state)
+    }
+    const off = api.onLiveState(accept)
+    setLive(null)
+    void api
+      .liveState(projectRoot ?? undefined)
+      .then(accept)
+      .catch(() => undefined)
+    return off
+  }, [projectRoot])
+
+  const auditArchitect = useCallback((): void => {
+    const api = window.smartide.maya
+    setLiveBusy('audit')
+    void api
+      .refreshArchitect(projectRoot ?? undefined)
+      .then((state) => {
+        if (state) setLive(state)
+      })
+      .catch(() => undefined)
+      .finally(() => setLiveBusy(null))
+  }, [projectRoot])
+
+  const checkpointMemory = useCallback((): void => {
+    const api = window.smartide.maya
+    setLiveBusy('checkpoint')
+    void api
+      .memoryCheckpoint(projectRoot ?? undefined)
+      .then((state) => {
+        if (state) setLive(state)
+      })
+      .catch(() => undefined)
+      .finally(() => setLiveBusy(null))
+  }, [projectRoot])
+
+  useEffect(() => {
     const api = window.smartide.browser
     const off = api.onEvent((event) => {
       if (event.type === 'state') setBrowserState(summarizeBrowserSnapshot(event.snapshot))
@@ -379,13 +435,26 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
 
   useEffect(() => {
     let timer: number | undefined
-    const off = window.smartide.onDesignReviseDelta(() => {
+    let explicitBusy = false
+    const offBusy = window.smartide.onDesignBusy((busy) => {
+      explicitBusy = busy
+      if (busy && timer !== undefined) {
+        window.clearTimeout(timer)
+        timer = undefined
+      }
+      setDesignStreaming(busy)
+    })
+    const offDelta = window.smartide.onDesignReviseDelta(() => {
+      if (explicitBusy) return
       setDesignStreaming(true)
       if (timer !== undefined) window.clearTimeout(timer)
-      timer = window.setTimeout(() => setDesignStreaming(false), 1800)
+      timer = window.setTimeout(() => {
+        if (!explicitBusy) setDesignStreaming(false)
+      }, 1800)
     })
     return () => {
-      off()
+      offBusy()
+      offDelta()
       if (timer !== undefined) window.clearTimeout(timer)
     }
   }, [])
@@ -817,7 +886,8 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
         const doc = await window.smartide.designDoc(projectRoot ?? undefined)
         const revise = await window.smartide.designRevise({
           instruction: gapFixInstruction(gap),
-          doc: doc.text
+          doc: doc.text,
+          root: projectRoot
         })
         if (revise.ok && revise.doc) {
           const saved = await window.smartide.designSave(revise.doc, projectRoot ?? undefined)
@@ -1222,6 +1292,74 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
             <section className="maya-see" aria-label="What Maya sees">
               <div className="maya-see-title">What I see</div>
               <SignalList signals={status.signals} />
+            </section>
+            <section className="maya-architect" aria-label="Tech architect review">
+              <div className="maya-arch-head">
+                <span className="maya-arch-title">Tech architect</span>
+                <span
+                  className={`maya-arch-verdict verdict-${live?.architect.verdict ?? 'idle'}`}
+                >
+                  {live?.architect.verdict ?? 'checking'}
+                </span>
+              </div>
+              <p className="maya-arch-summary">
+                {live?.architect.summary ?? 'Watching the build and auditing it as it changes.'}
+              </p>
+              {live && live.architect.findings.length > 0 && (
+                <ul className="maya-arch-findings">
+                  {live.architect.findings.slice(0, 5).map((finding) => (
+                    <li key={finding.id} className={`maya-arch-finding sev-${finding.severity}`}>
+                      <span className={`maya-sev sev-${finding.severity}`}>
+                        {finding.severity}
+                      </span>
+                      <div>
+                        <strong>{finding.title}</strong>
+                        <span className="maya-arch-detail">{finding.detail}</span>
+                        <em>Fix: {finding.recommendation}</em>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {live && live.architect.findings.length > 5 && (
+                <span className="maya-arch-more">
+                  +{live.architect.findings.length - 5} more open finding(s)
+                </span>
+              )}
+              {live && (
+                <div className="maya-arch-memory">
+                  DuckDB memory: {live.memory.episodes} episodes · {live.memory.semantic}{' '}
+                  semantic · {live.memory.checkpoints} checkpoints · last checkpoint{' '}
+                  {formatClock(live.memory.lastCheckpointAt)}
+                </div>
+              )}
+              <div className="maya-arch-actions">
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={liveBusy !== null}
+                  onClick={auditArchitect}
+                >
+                  {liveBusy === 'audit' ? 'Auditing…' : 'Audit now'}
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={liveBusy !== null}
+                  onClick={checkpointMemory}
+                >
+                  {liveBusy === 'checkpoint' ? 'Saving…' : 'Checkpoint memory'}
+                </button>
+              </div>
+              {live && live.recent.length > 0 && (
+                <ul className="maya-arch-recent" aria-label="Recent memory events">
+                  {live.recent.slice(0, 4).map((episode) => (
+                    <li key={episode.id} className={`sev-${episode.severity}`}>
+                      {formatClock(episode.createdAt)} · {episode.title}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
             <div className="maya-quick">
               <button

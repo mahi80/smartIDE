@@ -29,6 +29,7 @@ import {
   ProviderFallbackError,
   answerProviderOrder,
   firstResponseTimeoutMs,
+  interviewFirstResponseTimeoutMs,
   runWithFallback,
   type AttemptGuard,
   type FallbackAttempt
@@ -74,7 +75,11 @@ const LOCAL_FIRST_RESPONSE_TIMEOUT_MS = 300_000
 interface OpenRouterChunk {
   error?: { message?: string }
   choices?: Array<{
-    delta?: { content?: string | null }
+    delta?: {
+      content?: string | null
+      reasoning?: string | null
+      reasoning_content?: string | null
+    }
     error?: { message?: string }
   }>
 }
@@ -220,7 +225,7 @@ export class AgentRunner {
     }
   }
 
-  async answerCall(text: string, mode: Mode): Promise<void> {
+  async answerCall(text: string, mode: Mode, interview = false): Promise<void> {
     if (!this.begin()) return
     this.requestMode = mode
     try {
@@ -275,7 +280,8 @@ export class AgentRunner {
         content,
         imageData: current?.data ?? null,
         screens: current ? [...earlier, current].map((frame) => ({ data: frame.data })) : [],
-        includePrep: true
+        includePrep: true,
+        interview
       })
     } catch (error) {
       this.send(IPC.agentError, friendlyError(error))
@@ -481,6 +487,7 @@ export class AgentRunner {
     imageData: string | null
     screens?: ReadonlyArray<{ data: string }>
     includePrep: boolean
+    interview?: boolean
   }): Promise<void> {
     if (this.cancelRequested) {
       this.send(IPC.agentFinal, { aborted: true })
@@ -502,7 +509,8 @@ export class AgentRunner {
       const attempts = this.turnAttempts({ ...request, system, fullPrompt, emit })
       if (!attempts.length) throw new Error(NO_KEY)
       const { value: text } = await runWithFallback(attempts, {
-        timeoutMs: firstResponseTimeoutMs(),
+        timeoutMs: request.interview ? interviewFirstResponseTimeoutMs() : firstResponseTimeoutMs(),
+        maxAttemptTimeoutMs: request.interview ? interviewFirstResponseTimeoutMs() : undefined,
         signal: outer.signal,
         isEmpty: (value) => !value.trim(),
         onFallback: (from, to, error) => {
@@ -536,8 +544,10 @@ export class AgentRunner {
     system: string
     fullPrompt: string
     emit: (delta: string) => void
+    interview?: boolean
   }): FallbackAttempt<string>[] {
     const { provider, imageData, system, fullPrompt, emit } = params
+    const activityKeepsAlive = !params.interview
     const screens = params.screens ?? []
     const apiKey = resolveApiKey()
     const openRouterKey = resolveOpenRouterKey()
@@ -607,7 +617,10 @@ export class AgentRunner {
             imagePath: imagePaths[0] ?? null,
             imagePaths,
             mcpServers: resolveClaudeMcpServers(),
-            onText: (delta) => relay(guard, delta)
+            onText: (delta) => relay(guard, delta),
+            onActivity: () => {
+              if (activityKeepsAlive) guard.responded()
+            }
           })
           guard.onAbort(() => run.cancel())
           return await run.done
@@ -626,7 +639,15 @@ export class AgentRunner {
           { role: 'system', content: system },
           ...toOpenRouterMessages(this.history)
         ]
-        return readTargetStream(target, messages, guard.signal, (delta) => relay(guard, delta))
+        return readTargetStream(
+          target,
+          messages,
+          guard.signal,
+          (delta) => relay(guard, delta),
+          () => {
+            if (activityKeepsAlive) guard.responded()
+          }
+        )
       }
     })
 
@@ -702,8 +723,14 @@ export class AgentRunner {
           { role: 'system', content: system },
           ...toOpenRouterMessages(this.history)
         ]
-        return readOpenRouterStream(openRouterKey, messages, guard.signal, (delta) =>
-          relay(guard, delta)
+        return readOpenRouterStream(
+          openRouterKey,
+          messages,
+          guard.signal,
+          (delta) => relay(guard, delta),
+          () => {
+            if (activityKeepsAlive) guard.responded()
+          }
         )
       }
     })
@@ -823,7 +850,8 @@ async function readOpenRouterStream(
   key: string,
   messages: OpenRouterMessage[],
   signal: AbortSignal,
-  emit: (delta: string) => void
+  emit: (delta: string) => void,
+  onActivity?: () => void
 ): Promise<string> {
   return readCompatStream(
     {
@@ -840,7 +868,8 @@ async function readOpenRouterStream(
     },
     messages,
     signal,
-    emit
+    emit,
+    onActivity
   )
 }
 
@@ -848,7 +877,8 @@ async function readTargetStream(
   target: CompatTarget,
   messages: OpenRouterMessage[],
   signal: AbortSignal,
-  emit: (delta: string) => void
+  emit: (delta: string) => void,
+  onActivity?: () => void
 ): Promise<string> {
   return readCompatStream(
     {
@@ -863,7 +893,8 @@ async function readTargetStream(
     },
     messages,
     signal,
-    emit
+    emit,
+    onActivity
   )
 }
 
@@ -892,7 +923,8 @@ async function readCompatStream(
   },
   messages: OpenRouterMessage[],
   signal: AbortSignal,
-  emit: (delta: string) => void
+  emit: (delta: string) => void,
+  onActivity?: () => void
 ): Promise<string> {
   let response: Awaited<ReturnType<typeof net.fetch>>
   try {
@@ -946,10 +978,14 @@ async function readCompatStream(
       if (chunkError) {
         throw new Error(chunkError.message ?? `${target.label} returned an error.`)
       }
-      const delta = chunk.choices?.[0]?.delta?.content
+      const choice = chunk.choices?.[0]
+      const delta = choice?.delta?.content
       if (delta) {
         text += delta
+        onActivity?.()
         emit(delta)
+      } else if (choice?.delta?.reasoning || choice?.delta?.reasoning_content) {
+        onActivity?.()
       }
     }
   }

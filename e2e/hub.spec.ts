@@ -35,7 +35,10 @@ async function openHubTab(smart: SmartIde, label: string) {
 }
 
 async function closeHub(smart: SmartIde): Promise<void> {
-  await smart.ide.locator('.hub-sheet .sheet-head').getByRole('button', { name: 'Close', exact: true }).click()
+  await smart.ide
+    .locator('.hub-sheet .sheet-head')
+    .getByRole('button', { name: 'Close', exact: true })
+    .click()
   await expect(smart.ide.locator('.hub-sheet')).toHaveCount(0)
 }
 
@@ -51,24 +54,37 @@ async function ask(smart: SmartIde, text: string): Promise<void> {
 async function openSettings(smart: SmartIde) {
   await smart.overlay.locator('.titlebar').getByRole('button', { name: 'Settings' }).click()
   await expect(smart.overlay.getByRole('heading', { name: 'Settings' })).toBeVisible()
-  return smart.overlay.locator('.sheet').filter({ has: smart.overlay.getByRole('heading', { name: 'Settings' }) }).first()
+  return smart.overlay
+    .locator('.sheet')
+    .filter({ has: smart.overlay.getByRole('heading', { name: 'Settings' }) })
+    .first()
 }
 
-async function choosePreset(smart: SmartIde, label: 'Read-only' | 'Workspace' | 'Unrestricted'): Promise<void> {
+async function choosePreset(
+  smart: SmartIde,
+  label: 'Read-only' | 'Workspace' | 'Unrestricted'
+): Promise<void> {
   const panel = await openSettings(smart)
   const group = panel.getByRole('group', { name: 'Permission preset' })
   await group.getByRole('button', { name: label, exact: true }).click()
-  await expect(group.getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(group.getByRole('button', { name: label, exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
   await panel.getByRole('button', { name: 'Close settings' }).click()
   await expect(smart.overlay.getByRole('heading', { name: 'Settings' })).toHaveCount(0)
 }
 
 test.describe('Hub — subagents', () => {
-  test('opens with five tabs and creates, edits and deletes a custom subagent', async ({ smart }) => {
+  test('opens with five tabs and creates, edits and deletes a custom subagent', async ({
+    smart
+  }) => {
     const hub = await openHub(smart)
     await expect(hub.getByRole('heading', { name: 'Hub' })).toBeVisible()
     for (const tab of ['Agents', 'Workflows', 'Automations', 'Plugins', 'Remote']) {
-      await expect(hub.locator('.hub-tabs').getByRole('button', { name: tab, exact: true })).toBeVisible()
+      await expect(
+        hub.locator('.hub-tabs').getByRole('button', { name: tab, exact: true })
+      ).toBeVisible()
     }
 
     // Built-in roles load and are read-only.
@@ -84,12 +100,14 @@ test.describe('Hub — subagents', () => {
     await expect(hub.locator('.hub-tab-body > .hint.warn')).toContainText('at least 10 characters')
 
     // Create with provider and model overrides.
-    await hub.getByPlaceholder('Short summary shown in pickers').fill('Writes release notes from merged changes')
+    await hub
+      .getByPlaceholder('Short summary shown in pickers')
+      .fill('Writes release notes from merged changes')
     await hub.locator('.hub-section select').selectOption('anthropic')
     await hub.getByPlaceholder('e.g. claude-sonnet-4-5 or provider:model').fill('claude-test-small')
-    await hub.locator('textarea[placeholder^="Describe how this specialist"]').fill(
-      'Write concise release notes grouped by change type and cite affected modules.'
-    )
+    await hub
+      .locator('textarea[placeholder^="Describe how this specialist"]')
+      .fill('Write concise release notes grouped by change type and cite affected modules.')
     await hub.getByRole('button', { name: 'Add subagent' }).click()
 
     const card = hub.locator('.hub-card').filter({ hasText: 'Release Scribe' })
@@ -97,11 +115,16 @@ test.describe('Hub — subagents', () => {
     await expect(card).toContainText('release-scribe')
     await expect(card).toContainText('custom')
     await expect(card).toContainText('anthropic:claude-test-small')
-    await expect.poll(() =>
-      readJsonFile<any[]>(smart, 'subagents.json').some(
-        (agent) => agent.name === 'Release Scribe' && agent.provider === 'anthropic' && agent.model === 'claude-test-small'
+    await expect
+      .poll(() =>
+        readJsonFile<any[]>(smart, 'subagents.json').some(
+          (agent) =>
+            agent.name === 'Release Scribe' &&
+            agent.provider === 'anthropic' &&
+            agent.model === 'claude-test-small'
+        )
       )
-    ).toBe(true)
+      .toBe(true)
 
     // Survives a tab remount (loaded from disk).
     await hub.locator('.hub-tabs').getByRole('button', { name: 'Plugins', exact: true }).click()
@@ -112,13 +135,21 @@ test.describe('Hub — subagents', () => {
 
     // Edit keeps the id and updates storage.
     await reloaded.getByRole('button', { name: 'Edit' }).click()
-    await hub.getByPlaceholder('Short summary shown in pickers').fill('Edited summary for release notes')
+    await hub
+      .getByPlaceholder('Short summary shown in pickers')
+      .fill('Edited summary for release notes')
     await hub.getByRole('button', { name: 'Save changes' }).click()
-    await expect(hub.locator('.hub-card').filter({ hasText: 'Release Scribe' })).toContainText('Edited summary for release notes')
+    await expect(hub.locator('.hub-card').filter({ hasText: 'Release Scribe' })).toContainText(
+      'Edited summary for release notes'
+    )
     await expect.poll(() => readJsonFile<any[]>(smart, 'subagents.json').length).toBe(1)
 
     // Delete removes it from the list and from disk.
-    await hub.locator('.hub-card').filter({ hasText: 'Release Scribe' }).getByRole('button', { name: 'Delete' }).click()
+    await hub
+      .locator('.hub-card')
+      .filter({ hasText: 'Release Scribe' })
+      .getByRole('button', { name: 'Delete' })
+      .click()
     await expect(hub.locator('.hub-card').filter({ hasText: 'Release Scribe' })).toHaveCount(0)
     await expect(hub.locator('.hub-card')).toHaveCount(5)
     await expect.poll(() => readJsonFile<any[]>(smart, 'subagents.json').length).toBe(0)
@@ -126,11 +157,16 @@ test.describe('Hub — subagents', () => {
 })
 
 test.describe('Hub — plugins marketplace', () => {
-  test('installs, injects skills into chat, disables, re-enables and uninstalls', async ({ smart, fake }) => {
+  test('installs, injects skills into chat, disables, re-enables and uninstalls', async ({
+    smart,
+    fake
+  }) => {
     const root = makeProject({ 'a.py': 'print(1)\n' })
     await openProject(smart, root)
     const hub = await openHubTab(smart, 'Plugins')
-    await expect(hub.locator('.hub-tab-body > .hint').filter({ hasText: 'Source:' })).toContainText('built-in catalog')
+    await expect(hub.locator('.hub-tab-body > .hint').filter({ hasText: 'Source:' })).toContainText(
+      'built-in catalog'
+    )
     await expect(hub.locator('.hub-card')).toHaveCount(3)
 
     // Search filters the catalog.
@@ -153,14 +189,18 @@ test.describe('Hub — plugins marketplace', () => {
     const skillFile = join(pluginDir, 'skills', 'changelog', 'SKILL.md')
     expect(existsSync(skillFile)).toBe(true)
     expect(readFileSync(skillFile, 'utf8')).toContain('name: changelog')
-    expect(readJsonFile<any>(smart, join('plugins', 'registry.json')).installedAt['changelog-writer']).toBeGreaterThan(0)
+    expect(
+      readJsonFile<any>(smart, join('plugins', 'registry.json')).installedAt['changelog-writer']
+    ).toBeGreaterThan(0)
 
     await closeHub(smart)
 
     // Installed + enabled plugin skill is attached to the chat system prompt.
     fake.reply('Updated the changelog.')
     await ask(smart, 'Update the changelog for this release')
-    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Updated the changelog.')
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText(
+      'Updated the changelog.'
+    )
     const withSkill = fake.messageRequests.at(-1)!.body
     expect(JSON.stringify(withSkill.system)).toContain('### Skill: changelog')
 
@@ -169,12 +209,16 @@ test.describe('Hub — plugins marketplace', () => {
     const card2 = hub2.locator('.hub-card').filter({ hasText: 'Changelog Writer' })
     await card2.getByRole('button', { name: 'Disable' }).click()
     await expect(card2.locator('.hub-pill')).toHaveText('disabled')
-    expect(readJsonFile<any>(smart, join('plugins', 'registry.json')).enabled['changelog-writer']).toBe(false)
+    expect(
+      readJsonFile<any>(smart, join('plugins', 'registry.json')).enabled['changelog-writer']
+    ).toBe(false)
     await closeHub(smart)
 
     fake.reply('No changelog skill this time.')
     await ask(smart, 'Update the changelog for the release')
-    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('No changelog skill this time.')
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText(
+      'No changelog skill this time.'
+    )
     const withoutSkill = fake.messageRequests.at(-1)!.body
     expect(JSON.stringify(withoutSkill.system)).not.toContain('### Skill: changelog')
 
@@ -190,7 +234,9 @@ test.describe('Hub — plugins marketplace', () => {
     expect(readJsonFile<any>(smart, join('plugins', 'registry.json')).installedAt).toEqual({})
   })
 
-  test('rejects insecure or private registry URLs and keeps the bundled catalog', async ({ smart }) => {
+  test('rejects insecure or private registry URLs and keeps the bundled catalog', async ({
+    smart
+  }) => {
     const hub = await openHubTab(smart, 'Plugins')
     const registry = hub.getByPlaceholder('https://example.com/smartide-plugins.json')
     const warning = hub.locator('.hub-tab-body > .hint.warn')
@@ -203,7 +249,9 @@ test.describe('Hub — plugins marketplace', () => {
 
     await registry.fill('https://127.0.0.1/catalog.json')
     await hub.getByRole('button', { name: 'Refresh catalog' }).click()
-    await expect(warning).toContainText('Plugin catalog URLs must not point at local or private network hosts.')
+    await expect(warning).toContainText(
+      'Plugin catalog URLs must not point at local or private network hosts.'
+    )
     await expect(cards).toHaveCount(3)
 
     await registry.fill('https://user:secret@example.com/catalog.json')
@@ -212,7 +260,9 @@ test.describe('Hub — plugins marketplace', () => {
     await expect(cards).toHaveCount(3)
   })
 
-  test('replaces an installed plugin cleanly and rolls back when the registry cannot be written', async ({ smart }) => {
+  test('replaces an installed plugin cleanly and rolls back when the registry cannot be written', async ({
+    smart
+  }) => {
     const manifest = (version: string, skill: string, body: string) => ({
       id: 'atomic-demo',
       name: 'Atomic Demo',
@@ -228,14 +278,21 @@ test.describe('Hub — plugins marketplace', () => {
 
     const root = join(userDataDir(smart.home), 'plugins')
     const target = join(root, 'atomic-demo')
-    const leftovers = () => readdirSync(root).filter((entry) => entry.startsWith('.staging-') || entry.startsWith('.backup-'))
+    const leftovers = () =>
+      readdirSync(root).filter(
+        (entry) => entry.startsWith('.staging-') || entry.startsWith('.backup-')
+      )
 
     await install(manifest('1.0.0', 'alpha', 'Alpha skill instructions for the first version.'))
-    expect(readJsonFile<any>(smart, join('plugins', 'atomic-demo', 'plugin.json')).version).toBe('1.0.0')
+    expect(readJsonFile<any>(smart, join('plugins', 'atomic-demo', 'plugin.json')).version).toBe(
+      '1.0.0'
+    )
     expect(existsSync(join(target, 'skills', 'alpha', 'SKILL.md'))).toBe(true)
 
     await install(manifest('1.1.0', 'beta', 'Beta skill instructions for the upgraded version.'))
-    expect(readJsonFile<any>(smart, join('plugins', 'atomic-demo', 'plugin.json')).version).toBe('1.1.0')
+    expect(readJsonFile<any>(smart, join('plugins', 'atomic-demo', 'plugin.json')).version).toBe(
+      '1.1.0'
+    )
     expect(existsSync(join(target, 'skills', 'beta', 'SKILL.md'))).toBe(true)
     expect(existsSync(join(target, 'skills', 'alpha'))).toBe(false)
     expect(leftovers()).toEqual([])
@@ -246,7 +303,9 @@ test.describe('Hub — plugins marketplace', () => {
     rmSync(registryFile, { force: true })
     mkdirSync(registryFile)
     try {
-      const failed = await install(manifest('1.2.0', 'gamma', 'Gamma skill instructions for the broken version.'))
+      const failed = await install(
+        manifest('1.2.0', 'gamma', 'Gamma skill instructions for the broken version.')
+      )
         .then(() => false)
         .catch(() => true)
       expect(failed).toBe(true)
@@ -254,7 +313,9 @@ test.describe('Hub — plugins marketplace', () => {
       rmSync(registryFile, { recursive: true, force: true })
       writeFileSync(registryFile, savedRegistry, 'utf8')
     }
-    expect(readJsonFile<any>(smart, join('plugins', 'atomic-demo', 'plugin.json')).version).toBe('1.1.0')
+    expect(readJsonFile<any>(smart, join('plugins', 'atomic-demo', 'plugin.json')).version).toBe(
+      '1.1.0'
+    )
     expect(existsSync(join(target, 'skills', 'beta', 'SKILL.md'))).toBe(true)
     expect(existsSync(join(target, 'skills', 'gamma'))).toBe(false)
     expect(leftovers()).toEqual([])
@@ -262,15 +323,22 @@ test.describe('Hub — plugins marketplace', () => {
 
   test('rejects a non-http registry URL', async ({ smart }) => {
     const hub = await openHubTab(smart, 'Plugins')
-    await hub.getByPlaceholder('https://example.com/smartide-plugins.json').fill('file:///etc/passwd')
+    await hub
+      .getByPlaceholder('https://example.com/smartide-plugins.json')
+      .fill('file:///etc/passwd')
     await hub.getByRole('button', { name: 'Refresh catalog' }).click()
-    await expect(hub.locator('.hub-tab-body > .hint.warn')).toContainText('Plugin catalog URLs must use https://.')
+    await expect(hub.locator('.hub-tab-body > .hint.warn')).toContainText(
+      'Plugin catalog URLs must use https://.'
+    )
     await expect(hub.locator('.hub-card')).toHaveCount(3)
   })
 })
 
 test.describe('Hub — workflows', () => {
-  test('creates a two-step workflow, runs it with per-step model and subagent overrides', async ({ smart, fake }) => {
+  test('creates a two-step workflow, runs it with per-step model and subagent overrides', async ({
+    smart,
+    fake
+  }) => {
     const root = makeProject({ 'app.py': 'print("app")\n' }, { git: true })
     await openProject(smart, root)
 
@@ -280,15 +348,33 @@ test.describe('Hub — workflows', () => {
       seen.push(body)
       const last = body.messages.at(-1)
       const toolResult =
-        Array.isArray(last?.content) && last.content.some((block: any) => block.type === 'tool_result')
+        Array.isArray(last?.content) &&
+        last.content.some((block: any) => block.type === 'tool_result')
       if (toolResult) return { blocks: [{ type: 'text', text: 'Step finished.' }] }
       const first = body.messages?.[0]
-      const task = typeof first?.content === 'string' ? first.content : JSON.stringify(first?.content ?? '')
+      const task =
+        typeof first?.content === 'string' ? first.content : JSON.stringify(first?.content ?? '')
       if (task.includes('alpha.txt')) {
-        return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'alpha.txt', content: 'alpha\n' } }] }
+        return {
+          blocks: [
+            {
+              type: 'tool_use',
+              name: 'write_file',
+              input: { path: 'alpha.txt', content: 'alpha\n' }
+            }
+          ]
+        }
       }
       if (task.includes('beta.txt')) {
-        return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'beta.txt', content: 'beta\n' } }] }
+        return {
+          blocks: [
+            {
+              type: 'tool_use',
+              name: 'write_file',
+              input: { path: 'beta.txt', content: 'beta\n' }
+            }
+          ]
+        }
       }
       return { blocks: [{ type: 'text', text: 'Nothing matched.' }] }
     }
@@ -301,25 +387,33 @@ test.describe('Hub — workflows', () => {
     await expect(hub.locator('.hub-tab-body > .hint.warn')).toContainText('Name the workflow')
 
     await hub.getByPlaceholder('Ship feature with review').fill('Ship feature pipeline')
-    await hub.getByPlaceholder('Optional summary').fill('Two-step workflow with a per-step model override')
+    await hub
+      .getByPlaceholder('Optional summary')
+      .fill('Two-step workflow with a per-step model override')
 
     const step1 = hub.locator('.hub-step-card').nth(0)
     await step1.locator('input[placeholder="Implement feature"]').fill('Alpha step')
     await step1.locator('select').selectOption('test-engineer')
     await step1.locator('input[placeholder^="e.g. gemini"]').fill('claude-test-small')
-    await step1.locator('textarea[placeholder="What should this step deliver?"]').fill('Create alpha.txt with alpha content')
+    await step1
+      .locator('textarea[placeholder="What should this step deliver?"]')
+      .fill('Create alpha.txt with alpha content')
 
     await hub.getByRole('button', { name: 'Add step' }).click()
     await expect(hub.locator('.hub-step-card')).toHaveCount(2)
     const step2 = hub.locator('.hub-step-card').nth(1)
     await step2.locator('input[placeholder="Implement feature"]').fill('Beta step')
-    await step2.locator('textarea[placeholder="What should this step deliver?"]').fill('Create beta.txt with beta content')
+    await step2
+      .locator('textarea[placeholder="What should this step deliver?"]')
+      .fill('Create beta.txt with beta content')
     await step2.locator('.hub-deps input[type="checkbox"]').check()
 
     await hub.getByRole('button', { name: 'Create workflow' }).click()
 
     const workflowsSection = hub.locator('.hub-section').filter({ hasText: /^Workflows/ })
-    const workflowCard = workflowsSection.locator('.hub-card').filter({ hasText: 'Ship feature pipeline' })
+    const workflowCard = workflowsSection
+      .locator('.hub-card')
+      .filter({ hasText: 'Ship feature pipeline' })
     await expect(workflowCard).toBeVisible()
     await expect(workflowCard.locator('.hub-tag').first()).toHaveText('2 steps')
     await expect(workflowCard.locator('.hub-step-chip')).toHaveText([
@@ -327,23 +421,43 @@ test.describe('Hub — workflows', () => {
       '2. Beta step · after step-1'
     ])
     await expect.poll(() => readJsonFileOrNull<any[]>(smart, 'workflows.json')?.length ?? 0).toBe(1)
-    await expect.poll(() => readJsonFileOrNull<any[]>(smart, 'workflows.json')?.[0]?.steps?.length ?? 0).toBe(2)
+    await expect
+      .poll(() => readJsonFileOrNull<any[]>(smart, 'workflows.json')?.[0]?.steps?.length ?? 0)
+      .toBe(2)
     const stored = readJsonFile<any[]>(smart, 'workflows.json')[0]
-    expect(stored.steps[0]).toMatchObject({ title: 'Alpha step', subagent: 'test-engineer', model: 'claude-test-small', dependsOn: [] })
-    expect(stored.steps[1]).toMatchObject({ title: 'Beta step', subagent: null, model: null, dependsOn: ['step-1'] })
+    expect(stored.steps[0]).toMatchObject({
+      title: 'Alpha step',
+      subagent: 'test-engineer',
+      model: 'claude-test-small',
+      dependsOn: []
+    })
+    expect(stored.steps[1]).toMatchObject({
+      title: 'Beta step',
+      subagent: null,
+      model: null,
+      dependsOn: ['step-1']
+    })
 
     // Run the workflow: step 1 gets claude-test-small + Test Engineer, step 2 runs after it with the default model.
     await workflowCard.getByRole('button', { name: 'Run', exact: true }).click()
     const runsSection = hub.locator('.hub-section').filter({ hasText: /^Runs/ })
     const runCard = runsSection.locator('.hub-card').filter({ hasText: 'Ship feature pipeline' })
-    await expect(runCard.locator('.hub-card-head > div > .hub-pill')).toHaveText('done', { timeout: 60_000 })
+    await expect(runCard.locator('.hub-card-head > div > .hub-pill')).toHaveText('done', {
+      timeout: 60_000
+    })
     await expect(runCard.locator('.hub-run-step')).toHaveCount(2)
     await expect(runCard.locator('.hub-run-step .hub-pill')).toHaveText(['done', 'done'])
-    await expect(runCard.locator('.hub-run-step').nth(0)).toContainText('Alpha step · test-engineer · claude-test-small')
+    await expect(runCard.locator('.hub-run-step').nth(0)).toContainText(
+      'Alpha step · test-engineer · claude-test-small'
+    )
     await expect(runCard.locator('.hub-run-step').nth(1)).toContainText('Beta step')
 
-    const alphaRequests = seen.filter((body) => JSON.stringify(body.messages?.[0] ?? '').includes('alpha.txt'))
-    const betaRequests = seen.filter((body) => JSON.stringify(body.messages?.[0] ?? '').includes('beta.txt'))
+    const alphaRequests = seen.filter((body) =>
+      JSON.stringify(body.messages?.[0] ?? '').includes('alpha.txt')
+    )
+    const betaRequests = seen.filter((body) =>
+      JSON.stringify(body.messages?.[0] ?? '').includes('beta.txt')
+    )
     expect(alphaRequests.length).toBeGreaterThan(0)
     expect(betaRequests.length).toBeGreaterThan(0)
     expect(alphaRequests[0].model).toBe('claude-test-small')
@@ -358,7 +472,9 @@ test.describe('Hub — workflows', () => {
     await hub.getByPlaceholder('Optional summary').fill('Updated summary after the run')
     await hub.getByRole('button', { name: 'Save workflow' }).click()
     await expect(workflowCard).toContainText('Updated summary after the run')
-    await expect.poll(() => readJsonFile<any[]>(smart, 'workflows.json')[0].description).toBe('Updated summary after the run')
+    await expect
+      .poll(() => readJsonFile<any[]>(smart, 'workflows.json')[0].description)
+      .toBe('Updated summary after the run')
   })
 
   test('a failing workflow step blocks its dependents', async ({ smart, fake }) => {
@@ -372,33 +488,48 @@ test.describe('Hub — workflows', () => {
     await hub.getByPlaceholder('Ship feature with review').fill('Broken pipeline')
     const step1 = hub.locator('.hub-step-card').nth(0)
     await step1.locator('input[placeholder="Implement feature"]').fill('First step')
-    await step1.locator('textarea[placeholder="What should this step deliver?"]').fill('Create first.txt with content')
+    await step1
+      .locator('textarea[placeholder="What should this step deliver?"]')
+      .fill('Create first.txt with content')
     await hub.getByRole('button', { name: 'Add step' }).click()
     const step2 = hub.locator('.hub-step-card').nth(1)
     await step2.locator('input[placeholder="Implement feature"]').fill('Second step')
-    await step2.locator('textarea[placeholder="What should this step deliver?"]').fill('Create second.txt with content')
+    await step2
+      .locator('textarea[placeholder="What should this step deliver?"]')
+      .fill('Create second.txt with content')
     await step2.locator('.hub-deps input[type="checkbox"]').check()
     await hub.getByRole('button', { name: 'Create workflow' }).click()
 
     const workflowsSection = hub.locator('.hub-section').filter({ hasText: /^Workflows/ })
-    await workflowsSection.locator('.hub-card').filter({ hasText: 'Broken pipeline' }).getByRole('button', { name: 'Run', exact: true }).click()
+    await workflowsSection
+      .locator('.hub-card')
+      .filter({ hasText: 'Broken pipeline' })
+      .getByRole('button', { name: 'Run', exact: true })
+      .click()
     const runsSection = hub.locator('.hub-section').filter({ hasText: /^Runs/ })
     const runCard = runsSection.locator('.hub-card').filter({ hasText: 'Broken pipeline' })
-    await expect(runCard.locator('.hub-card-head > div > .hub-pill')).toHaveText('failed', { timeout: 60_000 })
+    await expect(runCard.locator('.hub-card-head > div > .hub-pill')).toHaveText('failed', {
+      timeout: 60_000
+    })
     await expect(runCard.locator('.hub-run-step .hub-pill')).toHaveText(['failed', 'blocked'])
     await expect(runCard).toContainText('Prerequisite step')
   })
 })
 
 test.describe('Hub — scheduled automations', () => {
-  test('creates a schedule, pauses, runs now with model/subagent, edits and deletes', async ({ smart, fake }) => {
+  test('creates a schedule, pauses, runs now with model/subagent, edits and deletes', async ({
+    smart,
+    fake
+  }) => {
     const root = makeProject({ 'package.json': '{"name":"demo"}\n' })
     await openProject(smart, root)
 
     const seen: any[] = []
     fake.responder = (body) => {
       seen.push(body)
-      return { blocks: [{ type: 'text', text: 'Automated audit complete: no issues.' }] }
+      return {
+        blocks: [{ type: 'text', text: 'Automated audit complete: no issues.' }]
+      }
     }
 
     const hub = await openHubTab(smart, 'Automations')
@@ -419,9 +550,11 @@ test.describe('Hub — scheduled automations', () => {
     await hub.getByPlaceholder('Nightly dependency audit').fill('Nightly audit')
     await hub.getByLabel('Subagent').selectOption('code-reviewer')
     await hub.getByPlaceholder('e.g. anthropic:claude-sonnet-4-5').fill('claude-test-small')
-    await hub.getByPlaceholder('Audit package.json for outdated or vulnerable dependencies and report findings…').fill(
-      'Audit the project files and report findings.'
-    )
+    await hub
+      .getByPlaceholder(
+        'Audit package.json for outdated or vulnerable dependencies and report findings…'
+      )
+      .fill('Audit the project files and report findings.')
     await hub.getByRole('button', { name: 'Schedule automation' }).click()
 
     const section = hub.locator('.hub-section').filter({ hasText: /^Automations/ })
@@ -433,8 +566,12 @@ test.describe('Hub — scheduled automations', () => {
     await expect(card).toContainText('code-reviewer')
     await expect(card).toContainText('claude-test-small')
     await expect(card.getByRole('button', { name: 'Run now' })).toBeDisabled()
-    await expect.poll(() => readJsonFileOrNull<any[]>(smart, 'automations.json')?.length ?? 0).toBe(1)
-    await expect.poll(() => readJsonFileOrNull<any[]>(smart, 'automations.json')?.[0]?.subagent ?? '').toBe('code-reviewer')
+    await expect
+      .poll(() => readJsonFileOrNull<any[]>(smart, 'automations.json')?.length ?? 0)
+      .toBe(1)
+    await expect
+      .poll(() => readJsonFileOrNull<any[]>(smart, 'automations.json')?.[0]?.subagent ?? '')
+      .toBe('code-reviewer')
     const first = readJsonFile<any[]>(smart, 'automations.json')[0]
     expect(first).toMatchObject({
       name: 'Nightly audit',
@@ -453,7 +590,10 @@ test.describe('Hub — scheduled automations', () => {
 
     // Run once now against the fake Anthropic API.
     await card.getByRole('button', { name: 'Run now' }).click()
-    await expect(card.locator('pre.hub-output')).toContainText('Automated audit complete: no issues.', { timeout: 30_000 })
+    await expect(card.locator('pre.hub-output')).toContainText(
+      'Automated audit complete: no issues.',
+      { timeout: 30_000 }
+    )
     await expect(card).toContainText('(ok)')
     await expect(card).toContainText('Runs: 1')
     expect(seen.length).toBeGreaterThan(0)
@@ -468,13 +608,20 @@ test.describe('Hub — scheduled automations', () => {
     await card.getByRole('button', { name: 'Enable', exact: true }).click()
     await expect(card.locator('.hub-pill')).toHaveText('enabled')
     await card.getByRole('button', { name: 'Edit' }).click()
-    await expect(hub.locator('.hub-section').filter({ hasText: /^Edit automation/ }).getByRole('heading', { name: 'Edit automation' })).toBeVisible()
+    await expect(
+      hub
+        .locator('.hub-section')
+        .filter({ hasText: /^Edit automation/ })
+        .getByRole('heading', { name: 'Edit automation' })
+    ).toBeVisible()
     await hub.getByPlaceholder('Nightly dependency audit').fill('Nightly audit v2')
     await hub.getByRole('button', { name: 'Save automation' }).click()
     await expect(hub.getByRole('heading', { name: 'New automation' })).toBeVisible()
     const renamed = section.locator('.hub-card').filter({ hasText: 'Nightly audit v2' })
     await expect(renamed).toBeVisible()
-    await expect.poll(() => readJsonFile<any[]>(smart, 'automations.json')[0].name).toBe('Nightly audit v2')
+    await expect
+      .poll(() => readJsonFile<any[]>(smart, 'automations.json')[0].name)
+      .toBe('Nightly audit v2')
     await renamed.getByRole('button', { name: 'Delete' }).click()
     await expect(section.locator('.hub-card')).toHaveCount(0)
     await expect(section).toContainText('No automations yet.')
@@ -489,7 +636,9 @@ test.describe('Hub — remote SSH hosts', () => {
 
     // Validation: host and user are required.
     await hub.getByRole('button', { name: 'Add host' }).click()
-    await expect(hub.locator('.hub-tab-body > .hint.warn')).toContainText('Host must be a hostname or IP address')
+    await expect(hub.locator('.hub-tab-body > .hint.warn')).toContainText(
+      'Host must be a hostname or IP address'
+    )
     await hub.getByPlaceholder('192.168.1.20 or build.example.com').fill('127.0.0.1')
     await hub.getByRole('button', { name: 'Add host' }).click()
     await expect(hub.locator('.hub-tab-body > .hint.warn')).toContainText('SSH user is required')
@@ -520,7 +669,9 @@ test.describe('Hub — remote SSH hosts', () => {
     await expect(output).toContainText(/SSH could not connect|OpenSSH client/)
 
     // Running a remote command reports the same clean failure.
-    await card.getByPlaceholder('Run a command on the host (e.g. ls -la, uname -a)…').fill('echo hello')
+    await card
+      .getByPlaceholder('Run a command on the host (e.g. ls -la, uname -a)…')
+      .fill('echo hello')
     await card.locator('.hub-remote-run').getByRole('button', { name: 'Run', exact: true }).click()
     await expect(output).toContainText('Failed ·', { timeout: 30_000 })
 
@@ -538,7 +689,9 @@ test.describe('Hub — remote SSH hosts', () => {
     await hub.getByRole('button', { name: 'Save host' }).click()
     const renamed = hub.locator('.hub-card').filter({ hasText: 'Renamed box' })
     await expect(renamed).toBeVisible()
-    await expect.poll(() => readJsonFile<any[]>(smart, 'remoteHosts.json')[0].name).toBe('Renamed box')
+    await expect
+      .poll(() => readJsonFile<any[]>(smart, 'remoteHosts.json')[0].name)
+      .toBe('Renamed box')
 
     // Remove.
     await renamed.getByRole('button', { name: 'Remove' }).click()
@@ -549,46 +702,85 @@ test.describe('Hub — remote SSH hosts', () => {
 })
 
 test.describe('permission presets', () => {
-  test('read-only blocks agent edits, commands and terminal input; workspace allows writes again', async ({ smart, fake }) => {
+  test('read-only blocks agent edits, commands and terminal input; workspace allows writes again', async ({
+    smart,
+    fake
+  }) => {
     const root = makeProject({ 'a.py': 'print(1)\n' })
     await openProject(smart, root)
 
     // Switch to read-only in the Settings dialog of the overlay window.
     const panel = await openSettings(smart)
     const group = panel.getByRole('group', { name: 'Permission preset' })
-    await expect(group.getByRole('button', { name: 'Workspace', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(group.getByRole('button', { name: 'Workspace', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
     await group.getByRole('button', { name: 'Read-only', exact: true }).click()
-    await expect(group.getByRole('button', { name: 'Read-only', exact: true })).toHaveAttribute('aria-pressed', 'true')
-    await expect(panel).toContainText('Agents can read, search and draft plans, but file edits and commands that change anything are blocked')
-    await expect.poll(() => {
-      try {
-        return readJsonFile<any>(smart, 'settings.json').permissionPreset
-      } catch {
-        return undefined
-      }
-    }).toBe('read-only')
+    await expect(group.getByRole('button', { name: 'Read-only', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+    await expect(panel).toContainText(
+      'Agents can read, search and draft plans, but file edits and commands that change anything are blocked'
+    )
+    await expect
+      .poll(() => {
+        try {
+          return readJsonFile<any>(smart, 'settings.json').permissionPreset
+        } catch {
+          return undefined
+        }
+      })
+      .toBe('read-only')
     await panel.getByRole('button', { name: 'Close settings' }).click()
 
     // Chat: write_file is denied and the model is told why.
     fake.enqueue(
-      { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'blocked.txt', content: 'nope' } }] },
+      {
+        blocks: [
+          {
+            type: 'tool_use',
+            name: 'write_file',
+            input: { path: 'blocked.txt', content: 'nope' }
+          }
+        ]
+      },
       { blocks: [{ type: 'text', text: 'Write blocked as expected.' }] }
     )
     await ask(smart, 'Create blocked.txt')
-    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Write blocked as expected.', { timeout: 30_000 })
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText(
+      'Write blocked as expected.',
+      { timeout: 30_000 }
+    )
     expect(existsSync(join(root, 'blocked.txt'))).toBe(false)
-    expect(JSON.stringify(fake.messageRequests.at(-1)!.body.messages.at(-1))).toContain('read-only permission preset blocks file edits')
+    expect(JSON.stringify(fake.messageRequests.at(-1)!.body.messages.at(-1))).toContain(
+      'read-only permission preset blocks file edits'
+    )
 
     // Chat: run_command is denied outright, without an approval card.
     fake.enqueue(
-      { blocks: [{ type: 'tool_use', name: 'run_command', input: { command: 'echo hi > blocked-cmd.txt' } }] },
+      {
+        blocks: [
+          {
+            type: 'tool_use',
+            name: 'run_command',
+            input: { command: 'echo hi > blocked-cmd.txt' }
+          }
+        ]
+      },
       { blocks: [{ type: 'text', text: 'Command blocked as expected.' }] }
     )
     await ask(smart, 'Run the command')
-    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Command blocked as expected.', { timeout: 30_000 })
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText(
+      'Command blocked as expected.',
+      { timeout: 30_000 }
+    )
     await expect(smart.ide.locator('.chat-approval')).toHaveCount(0)
     expect(existsSync(join(root, 'blocked-cmd.txt'))).toBe(false)
-    expect(JSON.stringify(fake.messageRequests.at(-1)!.body.messages.at(-1))).toContain('read-only permission preset blocks')
+    expect(JSON.stringify(fake.messageRequests.at(-1)!.body.messages.at(-1))).toContain(
+      'read-only permission preset blocks'
+    )
 
     // Terminal: write commands are blocked, read-only commands still run.
     const term = smart.ide.locator('.dock-terminal .xterm')
@@ -596,34 +788,59 @@ test.describe('permission presets', () => {
     await term.click()
     const rows = smart.ide.locator('.dock-terminal .xterm-rows')
     await smart.ide.keyboard.type('echo BLOCKED > blocked-term.txt\n')
-    await expect(rows).toContainText('[read-only permission preset] blocked: echo BLOCKED > blocked-term.txt', { timeout: 20_000 })
+    await expect(rows).toContainText(
+      '[read-only permission preset] blocked: echo BLOCKED > blocked-term.txt',
+      { timeout: 20_000 }
+    )
     expect(existsSync(join(root, 'blocked-term.txt'))).toBe(false)
     await smart.ide.keyboard.type('echo READONLY_OK\n')
     await expect(rows).toContainText('READONLY_OK', { timeout: 20_000 })
 
     // Workspace preset: the write goes through again.
     await choosePreset(smart, 'Workspace')
-    await expect.poll(() => readJsonFile<any>(smart, 'settings.json').permissionPreset ?? 'workspace').toBe('workspace')
+    await expect
+      .poll(() => readJsonFile<any>(smart, 'settings.json').permissionPreset ?? 'workspace')
+      .toBe('workspace')
     fake.enqueue(
-      { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'ok.txt', content: 'written\n' } }] },
+      {
+        blocks: [
+          {
+            type: 'tool_use',
+            name: 'write_file',
+            input: { path: 'ok.txt', content: 'written\n' }
+          }
+        ]
+      },
       { blocks: [{ type: 'text', text: 'Wrote ok.txt.' }] }
     )
     await ask(smart, 'Create ok.txt')
-    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Wrote ok.txt.', { timeout: 30_000 })
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Wrote ok.txt.', {
+      timeout: 30_000
+    })
     expect(readFileSync(join(root, 'ok.txt'), 'utf8')).toBe('written\n')
-    expect(JSON.stringify(fake.messageRequests.at(-1)!.body.messages.at(-1))).not.toContain('read-only permission preset blocks')
+    expect(JSON.stringify(fake.messageRequests.at(-1)!.body.messages.at(-1))).not.toContain(
+      'read-only permission preset blocks'
+    )
 
     // Unrestricted preset persists too.
     await choosePreset(smart, 'Unrestricted')
-    await expect.poll(() => readJsonFile<any>(smart, 'settings.json').permissionPreset).toBe('unrestricted')
+    await expect
+      .poll(() => readJsonFile<any>(smart, 'settings.json').permissionPreset)
+      .toBe('unrestricted')
     const panel2 = await openSettings(smart)
-    await expect(panel2.getByRole('group', { name: 'Permission preset' }).getByRole('button', { name: 'Unrestricted', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(
+      panel2
+        .getByRole('group', { name: 'Permission preset' })
+        .getByRole('button', { name: 'Unrestricted', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true')
     await expect(panel2).toContainText('without asking for approval')
   })
 
   test('a saved preset survives an app restart', async ({ smart }) => {
     await choosePreset(smart, 'Read-only')
-    await expect.poll(() => readJsonFile<any>(smart, 'settings.json').permissionPreset).toBe('read-only')
+    await expect
+      .poll(() => readJsonFile<any>(smart, 'settings.json').permissionPreset)
+      .toBe('read-only')
     // Same profile, fresh launch: the Settings dialog shows the stored preset.
     await smart.app.close().catch(() => undefined)
     const { launchSmartIde } = await import('./support/app')
@@ -631,7 +848,9 @@ test.describe('permission presets', () => {
     try {
       const panel = await openSettings(second)
       await expect(
-        panel.getByRole('group', { name: 'Permission preset' }).getByRole('button', { name: 'Read-only', exact: true })
+        panel
+          .getByRole('group', { name: 'Permission preset' })
+          .getByRole('button', { name: 'Read-only', exact: true })
       ).toHaveAttribute('aria-pressed', 'true')
     } finally {
       await second.app.close().catch(() => undefined)
@@ -641,33 +860,73 @@ test.describe('permission presets', () => {
 })
 
 test.describe('Hub — per-step model choice for plans', () => {
-  test('pending plan steps use the chosen provider, model and subagent', async ({ smart, fake }) => {
+  test('pending plan steps use the chosen provider, model and subagent', async ({
+    smart,
+    fake
+  }) => {
     const root = makeProject({ 'app.py': 'print("app")\n' }, { git: true })
     await openProject(smart, root)
     const plan = {
       title: 'Add one and two modules',
       steps: [
-        { id: 'first', title: 'First module', task: 'Create one.py with value one', requirements: [], dependsOn: [] },
-        { id: 'second', title: 'Second module', task: 'Create two.py with value two', requirements: [], dependsOn: ['first'] }
+        {
+          id: 'first',
+          title: 'First module',
+          task: 'Create one.py with value one',
+          requirements: [],
+          dependsOn: []
+        },
+        {
+          id: 'second',
+          title: 'Second module',
+          task: 'Create two.py with value two',
+          requirements: [],
+          dependsOn: ['first']
+        }
       ]
     }
     const seen: any[] = []
     fake.responder = (body) => {
       if (!body.stream) {
-        return { blocks: [{ type: 'text', text: '```json\n' + JSON.stringify(plan) + '\n```' }] }
+        return {
+          blocks: [
+            {
+              type: 'text',
+              text: '```json\n' + JSON.stringify(plan) + '\n```'
+            }
+          ]
+        }
       }
       seen.push(body)
       const last = body.messages.at(-1)
       const toolResult =
-        Array.isArray(last?.content) && last.content.some((block: any) => block.type === 'tool_result')
+        Array.isArray(last?.content) &&
+        last.content.some((block: any) => block.type === 'tool_result')
       if (toolResult) return { blocks: [{ type: 'text', text: 'Step complete.' }] }
       const first = body.messages?.[0]
-      const task = typeof first?.content === 'string' ? first.content : JSON.stringify(first?.content ?? '')
+      const task =
+        typeof first?.content === 'string' ? first.content : JSON.stringify(first?.content ?? '')
       if (task.includes('one.py')) {
-        return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'one.py', content: 'ONE = 1\n' } }] }
+        return {
+          blocks: [
+            {
+              type: 'tool_use',
+              name: 'write_file',
+              input: { path: 'one.py', content: 'ONE = 1\n' }
+            }
+          ]
+        }
       }
       if (task.includes('two.py')) {
-        return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'two.py', content: 'TWO = 2\n' } }] }
+        return {
+          blocks: [
+            {
+              type: 'tool_use',
+              name: 'write_file',
+              input: { path: 'two.py', content: 'TWO = 2\n' }
+            }
+          ]
+        }
       }
       return { blocks: [{ type: 'text', text: 'Step complete.' }] }
     }
@@ -675,11 +934,16 @@ test.describe('Hub — per-step model choice for plans', () => {
     await smart.ide.locator('.ide-actions').getByRole('button', { name: /^Runs/ }).click()
     const panel = smart.ide.locator('.ide-runs')
     await expect(panel).not.toHaveClass(/closed/)
-    await panel.getByRole('group', { name: 'Composer mode' }).getByRole('button', { name: 'Plan' }).click()
+    await panel
+      .getByRole('group', { name: 'Composer mode' })
+      .getByRole('button', { name: 'Plan' })
+      .click()
     await panel.locator('.runs-compose textarea').fill('Add one and two helper modules')
     await panel.getByRole('button', { name: 'Make plan' }).click()
 
-    await expect(panel.locator('.runs-plan-name')).toHaveText('Add one and two modules', { timeout: 30_000 })
+    await expect(panel.locator('.runs-plan-name')).toHaveText('Add one and two modules', {
+      timeout: 30_000
+    })
     await expect(panel.locator('.runs-plan .runs-status')).toHaveText('draft')
     await expect(panel.locator('.plan-card-title')).toHaveText(['First module', 'Second module'])
     await expect(panel.locator('.plan-step-model-row')).toHaveCount(0)
@@ -699,14 +963,24 @@ test.describe('Hub — per-step model choice for plans', () => {
     // The saved options are reflected in the persisted plan.
     const storedPlans = readJsonFile<any[]>(smart, join('checkpoints', 'plan-checkpoints.json'))
     const storedStep = storedPlans[0].steps.find((step: any) => step.id === 'first')
-    expect(storedStep).toMatchObject({ provider: 'anthropic', model: 'claude-test-small', subagent: 'test-engineer' })
+    expect(storedStep).toMatchObject({
+      provider: 'anthropic',
+      model: 'claude-test-small',
+      subagent: 'test-engineer'
+    })
 
     await panel.getByRole('button', { name: 'Run plan' }).click()
-    await expect(panel.locator('.runs-plan .runs-status')).toHaveText('done', { timeout: 60_000 })
+    await expect(panel.locator('.runs-plan .runs-status')).toHaveText('done', {
+      timeout: 60_000
+    })
     await expect(panel.locator('.runs-plan-progress')).toHaveText('2/2')
 
-    const oneRequests = seen.filter((body) => JSON.stringify(body.messages?.[0] ?? '').includes('one.py'))
-    const twoRequests = seen.filter((body) => JSON.stringify(body.messages?.[0] ?? '').includes('two.py'))
+    const oneRequests = seen.filter((body) =>
+      JSON.stringify(body.messages?.[0] ?? '').includes('one.py')
+    )
+    const twoRequests = seen.filter((body) =>
+      JSON.stringify(body.messages?.[0] ?? '').includes('two.py')
+    )
     expect(oneRequests.length).toBeGreaterThan(0)
     expect(twoRequests.length).toBeGreaterThan(0)
     expect(oneRequests[0].model).toBe('claude-test-small')
@@ -717,7 +991,9 @@ test.describe('Hub — per-step model choice for plans', () => {
 })
 
 test.describe('voice mode', () => {
-  test('shows a notice when the microphone is unavailable and can be dismissed', async ({ smart }) => {
+  test('shows a notice when the microphone is unavailable and can be dismissed', async ({
+    smart
+  }) => {
     await openProject(smart, makeProject({ 'a.py': '' }))
     await smart.ide.evaluate(() => {
       Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
@@ -776,7 +1052,10 @@ test.describe('voice mode', () => {
 
     // A typed message still works while voice is on; the reply is read aloud.
     await ask(smart, 'Say hello')
-    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Voice reply is ready.', { timeout: 30_000 })
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText(
+      'Voice reply is ready.',
+      { timeout: 30_000 }
+    )
     await expect(button).toHaveText('Speaking', { timeout: 10_000 })
     await expect(bar).toContainText('Speaking reply — microphone paused')
     await expect(button).toHaveText('Listening', { timeout: 10_000 })
@@ -793,15 +1072,24 @@ test.describe('voice mode', () => {
 })
 
 test.describe('Design tab in the assistant', () => {
-  test('opens beside Chat, saves the design document, shows Acceptance and generates from Plan', async ({ smart, fake }) => {
+  test('opens beside Chat, saves the design document, shows Acceptance and generates from Plan', async ({
+    smart,
+    fake
+  }) => {
     const root = makeProject({ 'a.py': '' })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
     const viewTabs = dock.getByRole('tablist', { name: 'Assistant view' })
     await expect(viewTabs.getByRole('tab')).toHaveText(['Design', 'Chat'])
-    await expect(viewTabs.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await expect(viewTabs.getByRole('tab', { name: 'Chat' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
     await viewTabs.getByRole('tab', { name: 'Design' }).click()
-    await expect(viewTabs.getByRole('tab', { name: 'Design' })).toHaveAttribute('aria-selected', 'true')
+    await expect(viewTabs.getByRole('tab', { name: 'Design' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
     await expect(dock.locator('.chat-compose')).toHaveCount(0)
 
     // Plan is the first tab and the default; Design comes next.
@@ -820,16 +1108,23 @@ test.describe('Design tab in the assistant', () => {
     const saved = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
     expect(saved.text).toContain('FR-1 Users can create tasks.')
 
-    await dock.locator('.design-tabs').getByRole('button', { name: 'Acceptance', exact: true }).click()
+    await dock
+      .locator('.design-tabs')
+      .getByRole('button', { name: 'Acceptance', exact: true })
+      .click()
     const row = dock.locator('.acceptance-row[data-requirement="FR-1"]')
     await expect(row).toBeVisible()
     await expect(row).toContainText('Users can create tasks.')
 
-    fake.reply('# Task Tracker\n\n## 1. Requirements\n- FR-1 Users can create tasks.\n- FR-2 Users can complete tasks.\n')
+    fake.reply(
+      '# Task Tracker\n\n## 1. Requirements\n- FR-1 Users can create tasks.\n- FR-2 Users can complete tasks.\n'
+    )
     await dock.locator('.design-tabs').getByRole('button', { name: 'Plan', exact: true }).click()
     await dock.getByLabel('Plan prompt').fill('A small task tracker used by one team.')
     await dock.getByRole('button', { name: 'Generate design' }).click()
-    await expect(dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 })
+    await expect(
+      dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 })
     await expect(dock.getByLabel('Design document')).toHaveValue(/# Task Tracker/)
     await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
 
@@ -838,10 +1133,588 @@ test.describe('Design tab in the assistant', () => {
 
     await viewTabs.getByRole('tab', { name: 'Chat' }).click()
     await expect(dock.locator('.chat-compose textarea')).toBeVisible()
-    await expect(viewTabs.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await expect(viewTabs.getByRole('tab', { name: 'Chat' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
   })
 
-  test('uploads BRD, email and notes files into the Plan tab and generates from them', async ({ smart, fake }) => {
+  test('reads a referenced workspace task file and shows Maya working while generating', async ({
+    smart,
+    fake
+  }) => {
+    const root = makeProject({
+      'TASK.md':
+        '# Scientific Evidence Investigator\n\nBuild an LLM system that retrieves evidence and cites abstracts.\n'
+    })
+    await openProject(smart, root)
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByRole('tab', { name: 'Design' }).click()
+    await dock.getByLabel('Plan prompt').fill('can u check task.md from current')
+    fake.enqueue({
+      blocks: [
+        {
+          type: 'text',
+          text: '# Design Document — Scientific Evidence Investigator\n\n> Summary: Investigates claims with cited evidence.\n\n## 1. Plan prompt (verbatim)\ncan u check task.md from current\n\n## 2. Functional requirements\n- FR-1 Retrieve evidence and cite abstracts.\n'
+        }
+      ],
+      delayMs: 8_000
+    })
+    await dock.getByRole('button', { name: 'Generate design' }).click()
+
+    const avatar = smart.ide.getByRole('button', { name: 'Maya assistant' })
+    await expect(avatar).toHaveAttribute('data-mood', 'working')
+    await avatar.click()
+    const panel = smart.ide.getByRole('dialog', { name: 'Maya' })
+    await expect(panel.locator('.maya-speech')).toContainText(/design document is being generated/i)
+    await expect(panel.locator('.maya-see')).toContainText(
+      'Assistant: generating the design document.'
+    )
+    await expect(panel.locator('.maya-see')).not.toContainText('Assistant: idle.')
+    await expect(panel.locator('.maya-see')).not.toContainText('Nothing is running right now.')
+
+    await expect(
+      dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 })
+    await expect(dock.getByLabel('Design document')).toHaveValue(
+      /# Design Document — Scientific Evidence Investigator/
+    )
+    const sent = JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})
+    expect(sent).toContain('### TASK.md')
+    expect(sent).toContain('retrieves evidence and cites abstracts')
+    expect(sent).toContain('do not design a utility that merely reads or checks the file')
+    expect(sent).toContain('### Ask interpretation')
+    expect(sent).toContain('Primary ask')
+    expect(sent).toContain('optional hardening')
+    await panel.getByRole('button', { name: 'Close Maya' }).click()
+  })
+
+  test('shows key requirements and required behaviors with live design coverage', async ({
+    smart
+  }) => {
+    const task = [
+      '# Support triage assistant',
+      '',
+      '## Requirements',
+      '- Ingest tickets from data/tickets.jsonl.',
+      '- Summarize each ticket in one sentence.',
+      '- Never expose customer secrets.',
+      '',
+      '## Required behaviors and outcomes',
+      '- A support agent opens a ticket and sees a one-sentence summary with a citation.',
+      ''
+    ].join('\n')
+    const root = makeProject({ 'TASK.md': task })
+    await openProject(smart, root)
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByRole('tab', { name: 'Design' }).click()
+    await dock.getByLabel('Plan prompt').fill('check TASK.md')
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    const editor = dock.getByLabel('Design document')
+    const ask = dock.locator('.design-ask')
+    await expect(ask).toBeVisible()
+    await expect(ask.locator('.design-ask-from')).toContainText('TASK.md')
+    const keyPanel = ask.locator('[data-ask-panel="key-requirements"]')
+    const behaviorPanel = ask.locator('[data-ask-panel="required-behaviors"]')
+    await expect(keyPanel).toContainText('Key requirements')
+    await expect(behaviorPanel).toContainText('Required behaviors and outcomes')
+
+    const baseDesign = [
+      '# Support triage assistant',
+      '',
+      '## 1. Plan prompt (verbatim)',
+      task,
+      '',
+      '### Ask interpretation',
+      '- Required behaviors and outcomes: Ingest data/tickets.jsonl, summarize each ticket, never expose customer secrets, show a citation.',
+      '',
+      '## 2. Working slice',
+      '- Reads data/tickets.jsonl and summarizes each ticket in one sentence.',
+      '- A support agent opens a ticket and sees a one-sentence summary with citation links.',
+      ''
+    ].join('\n')
+    await editor.fill(baseDesign)
+    await expect(keyPanel.locator('li[data-coverage]')).toHaveCount(3)
+    await expect(behaviorPanel.locator('li[data-coverage]')).toHaveCount(1)
+    await expect(
+      keyPanel.locator('li[data-coverage]', {
+        hasText: 'Ingest tickets from data/tickets.jsonl.'
+      })
+    ).toHaveAttribute('data-coverage', 'covered')
+    await expect(
+      keyPanel.locator('li[data-coverage]', {
+        hasText: 'Summarize each ticket in one sentence.'
+      })
+    ).toHaveAttribute('data-coverage', 'covered')
+    const secretRow = keyPanel.locator('li[data-coverage]', {
+      hasText: 'Never expose customer secrets.'
+    })
+    await expect(secretRow).toHaveAttribute('data-coverage', 'missing')
+    await expect(secretRow).toContainText('Not covered')
+    await expect(behaviorPanel.locator('li[data-coverage]')).toHaveAttribute(
+      'data-coverage',
+      'covered'
+    )
+    await expect(behaviorPanel.locator('.design-ask-evidence')).toContainText('Design:')
+    await expect(ask.locator('[data-ask-total]')).toHaveText('3/4 covered')
+
+    await ask.getByRole('button', { name: 'Hide' }).click()
+    await expect(keyPanel).toHaveCount(0)
+    await ask.getByRole('button', { name: 'Show' }).click()
+    await expect(keyPanel).toBeVisible()
+
+    await editor.fill(`${baseDesign}- Never expose customer secrets.\n`)
+    await expect(secretRow).toHaveAttribute('data-coverage', 'covered', {
+      timeout: 10_000
+    })
+    await expect(ask.locator('[data-ask-total]')).toHaveText('4/4 covered')
+  })
+
+  test('opens a large design editor popup with coverage panels and design chat beside the document', async ({
+    smart,
+    fake
+  }) => {
+    const task = [
+      '# Support triage assistant',
+      '',
+      '## Requirements',
+      '- Ingest tickets from data/tickets.jsonl.',
+      '- Summarize each ticket in one sentence.',
+      '- Never expose customer secrets.',
+      '',
+      '## Required behaviors and outcomes',
+      '- A support agent opens a ticket and sees a one-sentence summary with a citation.',
+      ''
+    ].join('\n')
+    const root = makeProject({ 'TASK.md': task })
+    await openProject(smart, root)
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByRole('tab', { name: 'Design' }).click()
+    await dock.getByLabel('Plan prompt').fill('check TASK.md')
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    const editor = dock.getByLabel('Design document')
+    const baseDesign = [
+      '# Support triage assistant',
+      '',
+      '## 1. Working slice',
+      '- Reads data/tickets.jsonl and summarizes each ticket in one sentence with a citation.',
+      ''
+    ].join('\n')
+    await editor.fill(baseDesign)
+    await dock.getByRole('button', { name: 'Open editor' }).click()
+
+    const dialog = smart.ide.getByRole('dialog', {
+      name: 'Edit design document'
+    })
+    await expect(dialog).toBeVisible()
+    const keyPanel = dialog.locator('[data-ask-panel="key-requirements"]')
+    const behaviorPanel = dialog.locator('[data-ask-panel="required-behaviors"]')
+    await expect(keyPanel).toContainText('Key requirements')
+    await expect(behaviorPanel).toContainText('Required behaviors and outcomes')
+    await expect(keyPanel.locator('li[data-coverage]')).toHaveCount(3)
+    await expect(behaviorPanel.locator('li[data-coverage]')).toHaveCount(1)
+    await expect(dialog.getByRole('button', { name: 'Hide' })).toHaveCount(0)
+
+    const popupEditor = dialog.getByLabel('Design document editor')
+    await expect(popupEditor).toHaveValue(/# Support triage assistant/)
+    await expect(dialog.getByRole('switch', { name: /Web search/ })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
+    const dockBox = await editor.boundingBox()
+    const popupBox = await popupEditor.boundingBox()
+    if (!dockBox || !popupBox) throw new Error('Expected design editors to have visible bounds')
+    expect(popupBox.width).toBeGreaterThan(600)
+    expect(popupBox.height).toBeGreaterThan(250)
+    expect(popupBox.width).toBeGreaterThan(dockBox.width)
+    expect(popupBox.height).toBeGreaterThan(dockBox.height)
+
+    const chat = dialog.locator('.design-chat')
+    await expect(chat).toBeVisible()
+    const chatBox = await chat.boundingBox()
+    if (!chatBox) throw new Error('Expected the popup design chat to have visible bounds')
+    expect(chatBox.y).toBeGreaterThanOrEqual(popupBox.y + popupBox.height - 1)
+    expect(chatBox.height).toBeGreaterThan(80)
+
+    await popupEditor.fill(`${baseDesign}- Never expose customer secrets.\n`)
+    await expect(
+      keyPanel.locator('li[data-coverage]', {
+        hasText: 'Never expose customer secrets.'
+      })
+    ).toHaveAttribute('data-coverage', 'covered', { timeout: 10_000 })
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dialog.locator('.design-state')).toHaveText(/^Saved /)
+    const saved = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
+    expect(saved.text).toContain('Never expose customer secrets.')
+
+    fake.reply(
+      [
+        '# Support triage assistant',
+        '',
+        '## 1. Working slice',
+        '- Reads data/tickets.jsonl and summarizes each ticket in one sentence with a citation.',
+        '- Never expose customer secrets.',
+        '- Retries failed ticket summaries up to three times.',
+        ''
+      ].join('\n')
+    )
+    const chatInput = chat.getByLabel('Design change request')
+    await chatInput.fill('Add a retry limit of three attempts for failed ticket summaries.')
+    await expect(chat.getByRole('button', { name: 'Update', exact: true })).toBeVisible()
+    await chat.getByRole('button', { name: 'Update', exact: true }).click()
+    await expect(popupEditor).toHaveValue(/Retries failed ticket summaries up to three times/, {
+      timeout: 30_000
+    })
+    await expect(chat.locator('.design-chat-msg.assistant').last()).toContainText('Saved', {
+      timeout: 30_000
+    })
+    await expect(dialog.locator('.design-state')).toHaveText(/^Saved /)
+    const revised = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
+    expect(revised.text).toContain('Retries failed ticket summaries up to three times.')
+
+    fake.reply('{"queries":[]}')
+    fake.reply(
+      JSON.stringify({
+        verdict: 'needs_changes',
+        summary: 'Summary flow is defined, but secrets handling is not tested.',
+        expertLens:
+          'This is a support-operations workflow handling customer tickets, so an SME expects ticket summarisation to preserve customer context, redact credentials and keep an auditable retry path. Current practice treats PII and secret handling as a release gate, not an implementation detail, because a summary can leak sensitive fields into downstream systems. Confirm the applicable privacy and retention requirements, and make redaction an explicit tested control in the working slice.',
+        checks: [
+          {
+            id: 'brief-fidelity',
+            status: 'pass',
+            note: 'Matches TASK.md ticket-summary requirements.',
+            example: 'Keep ticket subject/body fields mapped to the summary input.'
+          },
+          {
+            id: 'required-behaviors',
+            status: 'pass',
+            note: 'Covers ticketed summaries with retry behavior.',
+            example: 'Summarize a sample ticket and retry failed ticket summaries up to three times.'
+          },
+          {
+            id: 'over-scope',
+            status: 'pass',
+            note: 'Stays within the brief.',
+            example: 'Keep optional notifications out of the working slice.'
+          },
+          {
+            id: 'missing-decisions',
+            status: 'pass',
+            note: 'Retry limit is explicit.',
+            example: 'State the three-attempt limit and what happens after the final failed summary.'
+          },
+          {
+            id: 'contradictions',
+            status: 'pass',
+            note: 'Consistent steps.',
+            example: 'Use the same ticket schema in ingestion, summary and retry sections.'
+          },
+          {
+            id: 'risks-unvalidated',
+            status: 'concern',
+            note: 'Secret redaction is untested.',
+            example: 'Add a fixture ticket containing a token and assert it never appears in the summary.'
+          }
+        ],
+        strengths: ['Retry limit is stated.'],
+        findings: [
+          {
+            category: 'risks-unvalidated',
+            severity: 'high',
+            title: 'Secret redaction has no test',
+            evidence: 'No check proves secrets never reach the summary.',
+            fix: 'Add a test with a secret-bearing ticket.'
+          }
+        ]
+      })
+    )
+    await dialog.getByRole('button', { name: 'Second opinion' }).click()
+    const popupReview = dialog.locator('.design-editor-review .design-review-panel')
+    await expect(popupReview).toBeVisible({ timeout: 30_000 })
+    await expect(popupReview.locator('.design-review-meta')).toContainText('Needs changes')
+    await expect(popupReview.locator('.design-review-lens')).toBeVisible()
+    await expect(popupReview.locator('.design-review-lens')).toContainText(
+      'support-operations workflow'
+    )
+    await expect(popupReview.locator('.design-review-strengths')).toBeVisible()
+    await expect(popupReview.locator('.design-review-strengths')).toContainText(
+      'Retry limit is stated.'
+    )
+    await expect(popupReview.locator('[data-review-finding="risks-unvalidated"]')).toContainText(
+      'Secret redaction has no test'
+    )
+    await expect(popupReview.locator('[data-review-check="risks-unvalidated"]')).toContainText(
+      'Add a fixture ticket containing a token'
+    )
+    await popupReview.getByRole('button', { name: 'Back to design' }).click()
+    await expect(popupEditor).toBeVisible()
+    await expect(popupEditor).toHaveValue(/Retries failed ticket summaries up to three times/)
+
+    await smart.ide.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
+  })
+
+  test('runs a second opinion against the brief and invalidates it after edits', async ({
+    smart,
+    fake
+  }) => {
+    const root = makeProject({
+      'TASK.md': [
+        '# Claim verifier',
+        '',
+        'Build a verifier over data/corpus.jsonl with cited answers.',
+        ''
+      ].join('\n')
+    })
+    await openProject(smart, root)
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByRole('tab', { name: 'Design' }).click()
+    await dock.getByLabel('Plan prompt').fill('check TASK.md')
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    const editor = dock.getByLabel('Design document')
+    await editor.fill(
+      [
+        '# Claim verifier',
+        '',
+        '## 1. Working slice',
+        '- Reads data/corpus.jsonl with cited answers.',
+        ''
+      ].join('\n')
+    )
+
+    const needsChanges = {
+      verdict: 'needs_changes',
+      summary: 'Core slice is right, but the run steps are still missing.',
+      expertLens:
+        'This is an evidence-verification workflow for scientific claims, so an SME judges it on source provenance, reproducibility, review ownership and an explicit insufficient-evidence outcome. Current practice keeps corpus lineage and human review traceable, and treats agreement against a small expert-labelled set as the minimum quality check. The design names citations but needs run steps and references to source version and validation data before the result is decision-grade.',
+      checks: [
+        {
+          id: 'brief-fidelity',
+          status: 'pass',
+          note: 'Matches TASK.md claim verifier.',
+          example: 'Keep data/corpus.jsonl claim verification as the primary flow.'
+        },
+        {
+          id: 'required-behaviors',
+          status: 'pass',
+          note: 'Covers citations.',
+          example: 'Return cited corpus row ids and quotes for each claim verdict.'
+        },
+        {
+          id: 'over-scope',
+          status: 'pass',
+          note: 'No mandatory cloud platform.',
+          example: 'Keep enterprise monitoring out of the local verifier slice.'
+        },
+        {
+          id: 'missing-decisions',
+          status: 'concern',
+          note: 'No exact run command.',
+          example: 'Add pip install -r requirements.txt and a CLI command over three corpus claims.'
+        },
+        {
+          id: 'contradictions',
+          status: 'pass',
+          note: 'JSONL is consistent.',
+          example: 'Use corpus.jsonl fields in both retrieval and citation output.'
+        },
+        {
+          id: 'risks-unvalidated',
+          status: 'pass',
+          note: 'No invented targets.',
+          example: 'Label any accuracy target as a proposed goal to measure on sample claims.'
+        }
+      ],
+      strengths: ['Uses the supplied JSONL corpus.'],
+      findings: [
+        {
+          category: 'missing-decisions',
+          severity: 'medium',
+          title: 'Missing run command',
+          evidence: 'Working slice has no install or run step.',
+          fix: 'Add the exact pip and CLI commands.'
+        }
+      ]
+    }
+    fake.reply('{"queries":[]}')
+    fake.reply(JSON.stringify(needsChanges))
+    const webToggle = dock.getByRole('switch', { name: /Web search/ })
+    await expect(webToggle).toHaveAttribute('aria-checked', 'true')
+    await expect(webToggle).toContainText('ON')
+    await webToggle.click()
+    await expect(webToggle).toHaveAttribute('aria-checked', 'false')
+    await expect(webToggle).toContainText('OFF')
+    await webToggle.click()
+    await expect(webToggle).toHaveAttribute('aria-checked', 'true')
+    await dock.getByRole('button', { name: 'Second opinion' }).click()
+    const panel = dock.locator('.design-review-panel')
+    await expect(panel).toBeVisible({ timeout: 30_000 })
+    await expect(panel.locator('.eval-head')).toContainText('Second opinion')
+    await expect(panel.locator('.design-review-meta')).toContainText('Needs changes')
+    await expect(panel.locator('.design-review-meta')).toContainText('Reviewer:')
+    await expect(panel.locator('.design-review-lens')).toBeVisible()
+    await expect(panel.locator('.design-review-lens')).toContainText(
+      'evidence-verification workflow'
+    )
+    await expect(panel.locator('.design-review-summary')).toContainText(
+      'run steps are still missing'
+    )
+    await expect(panel.locator('[data-review-check="missing-decisions"]')).toContainText('Concern')
+    await expect(panel.locator('[data-review-check="missing-decisions"]')).toContainText(
+      'Add pip install -r requirements.txt'
+    )
+    await expect(panel.locator('.design-review-strengths')).toBeVisible()
+    await expect(panel.locator('.design-review-strengths')).toContainText(
+      'Uses the supplied JSONL corpus.'
+    )
+    await expect(
+      panel.locator('[data-review-check="missing-decisions"] .design-review-example')
+    ).toBeVisible()
+    const exampleCopy = panel.locator(
+      '[data-review-check="missing-decisions"] .design-review-example .design-review-copy'
+    )
+    await exampleCopy.click()
+    await expect(exampleCopy).toHaveText('Copied')
+    expect(await smart.app.evaluate(({ clipboard }) => clipboard.readText())).toBe(
+      'Add pip install -r requirements.txt and a CLI command over three corpus claims.'
+    )
+    await expect(panel.locator('[data-review-finding="missing-decisions"]')).toContainText(
+      'Missing run command'
+    )
+    await expect(panel.locator('[data-review-finding="missing-decisions"]')).toContainText(
+      'Add the exact pip and CLI commands.'
+    )
+    const reviewRequest = JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})
+    expect(reviewRequest).toContain('independent principal architect')
+    expect(reviewRequest).toContain('McKinsey, BCG or Kearney')
+    expect(reviewRequest).toContain('senior industry subject-matter expert')
+    expect(reviewRequest).toContain('### TASK.md')
+    expect(reviewRequest).toContain('data/corpus.jsonl with cited answers')
+    expect(reviewRequest).toContain('Reads data/corpus.jsonl with cited answers.')
+
+    await panel.getByRole('button', { name: 'Back to design' }).click()
+    await editor.fill(
+      [
+        '# Claim verifier',
+        '',
+        '## 1. Working slice',
+        '- Reads data/corpus.jsonl.',
+        '- Run: pip install -r requirements.txt',
+        ''
+      ].join('\n')
+    )
+    fake.reply('{"queries":[]}')
+    fake.reply(
+      JSON.stringify({
+        verdict: 'sound',
+        summary: 'The working slice is complete and matches the brief.',
+        expertLens:
+          'This is an evidence-verification workflow for scientific claims, so an SME expects a reproducible run path, cited corpus rows and a clear insufficient-evidence outcome. With the install and run commands now defined, the working slice is credible for a local pilot, provided any accuracy claim is measured on an expert-labelled sample before broader use.',
+        checks: [
+          {
+            id: 'brief-fidelity',
+            status: 'pass',
+            note: 'Matches TASK.md claim verifier.',
+            example: 'Keep data/corpus.jsonl claim verification as the primary flow.'
+          },
+          {
+            id: 'required-behaviors',
+            status: 'pass',
+            note: 'Covers citations.',
+            example: 'Return cited corpus row ids and quotes for each claim verdict.'
+          },
+          {
+            id: 'over-scope',
+            status: 'pass',
+            note: 'Scoped to the brief.',
+            example: 'Keep enterprise monitoring out of the local verifier slice.'
+          },
+          {
+            id: 'missing-decisions',
+            status: 'pass',
+            note: 'Run command included.',
+            example: 'Run the three-claim smoke test with the documented CLI command.'
+          },
+          {
+            id: 'contradictions',
+            status: 'pass',
+            note: 'JSONL is consistent.',
+            example: 'Use corpus.jsonl fields in both retrieval and citation output.'
+          },
+          {
+            id: 'risks-unvalidated',
+            status: 'pass',
+            note: 'No invented targets.',
+            example: 'Label any accuracy target as a proposed goal to measure on sample claims.'
+          }
+        ],
+        strengths: ['Uses the supplied JSONL corpus.', 'Exact run command present.'],
+        findings: []
+      })
+    )
+    await dock.getByRole('button', { name: 'Second opinion' }).click()
+    await expect(panel.locator('.design-review-meta')).toContainText('Sound', {
+      timeout: 30_000
+    })
+    const rerunRequest = JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})
+    expect(rerunRequest).toContain('Run: pip install -r requirements.txt')
+  })
+
+  test('Web search flag OFF skips online query planning', async ({ smart, fake }) => {
+    const root = makeProject({ 'TASK.md': '# Support triage\n\nSummarize tickets.\n' })
+    await openProject(smart, root)
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByRole('tab', { name: 'Design' }).click()
+    await dock.getByLabel('Plan prompt').fill('check TASK.md')
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    await dock
+      .getByLabel('Design document')
+      .fill('# Support triage\n\n## 1. Working slice\n- Summarizes each ticket with a citation.\n')
+    const checks = [
+      'brief-fidelity',
+      'required-behaviors',
+      'over-scope',
+      'missing-decisions',
+      'contradictions',
+      'risks-unvalidated'
+    ].map((id) => ({
+      id,
+      status: 'pass',
+      note: `The working slice covers ${id} with a concrete ticket summary flow and cited output.`,
+      example: `Add a smoke test that checks ${id} against a sample ticket summary.`
+    }))
+    fake.reply(
+      JSON.stringify({
+        verdict: 'needs_changes',
+        summary: 'Working slice is defined and ready for a local smoke test.',
+        expertLens:
+          'This is a support-triage workflow, so an SME expects ticket summaries to preserve context and cite the source ticket. The design is credible for a local pilot once the summary contract is tested against sample tickets.',
+        checks,
+        strengths: ['Summarizes each ticket with a citation.'],
+        findings: []
+      })
+    )
+    const toggle = dock.getByRole('switch', { name: /Web search/ })
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-checked', 'false')
+    const before = fake.messageRequests.length
+    await dock.getByRole('button', { name: 'Second opinion' }).click()
+    const panel = dock.locator('.design-review-panel')
+    await expect(panel.locator('.design-review-meta')).toContainText('Needs changes', {
+      timeout: 30_000
+    })
+    expect(fake.messageRequests.length - before).toBe(1)
+    const sent = JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})
+    expect(sent).not.toContain('Return ONLY one JSON object with this shape: {"queries"')
+    expect(sent).not.toContain('Live web search evidence')
+  })
+
+  test('uploads BRD, email and notes files into the Plan tab and generates from them', async ({
+    smart,
+    fake
+  }) => {
     const root = makeProject({ 'a.py': '' })
     await openProject(smart, root)
     const notesFile = join(smart.home, 'BRD-credit-card.md')
@@ -871,7 +1744,9 @@ test.describe('Design tab in the assistant', () => {
       '# Credit card underwriting\n\n## 11. Functional requirements\n- FR-1 Applicants upload pay stubs.\n- FR-4 Manual review below a score of 600.\n'
     )
     await dock.getByRole('button', { name: 'Generate design' }).click()
-    await expect(dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 })
+    await expect(
+      dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 })
     await expect(dock.getByLabel('Design document')).toHaveValue(/# Credit card underwriting/)
 
     const sent = JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})
@@ -884,7 +1759,10 @@ test.describe('Design tab in the assistant', () => {
     await dock.getByRole('button', { name: 'Remove underwriting-email.eml' }).click()
     await expect(dock.locator('.design-source')).toHaveCount(1)
     await expect(dock.locator('.design-source-list')).not.toContainText('underwriting-email.eml')
-    const remaining = await smart.ide.evaluate((scope) => window.smartide.designSources(scope), root)
+    const remaining = await smart.ide.evaluate(
+      (scope) => window.smartide.designSources(scope),
+      root
+    )
     expect(remaining.map((source: { name: string }) => source.name)).toEqual(['BRD-credit-card.md'])
 
     await dock.getByRole('button', { name: 'Clear' }).click()
@@ -908,7 +1786,9 @@ test.describe('Maya avatar', () => {
       .poll(() =>
         smart.ide.evaluate(() => {
           const key = Object.keys(window.localStorage).find(
-            (name) => name.startsWith('smartide.design.planPrompt.v1:') && name.length > 'smartide.design.planPrompt.v1:'.length
+            (name) =>
+              name.startsWith('smartide.design.planPrompt.v1:') &&
+              name.length > 'smartide.design.planPrompt.v1:'.length
           )
           return key ? window.localStorage.getItem(key) : null
         })
@@ -949,8 +1829,12 @@ test.describe('Maya avatar', () => {
       })
     )
     await panel.getByRole('button', { name: 'Check plan & design' }).click()
-    await expect(panel.locator('.maya-gap')).toHaveCount(2, { timeout: 30_000 })
-    await expect(panel.locator('.maya-gap').first()).toContainText('NFR-8 audit log retention missing')
+    await expect(panel.locator('.maya-gap')).toHaveCount(2, {
+      timeout: 30_000
+    })
+    await expect(panel.locator('.maya-gap').first()).toContainText(
+      'NFR-8 audit log retention missing'
+    )
     const gapRequest = JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})
     expect(gapRequest).toContain('Credit card underwriting app')
     expect(gapRequest).toContain('NFR-8 audit logs kept 180 days')
@@ -958,13 +1842,19 @@ test.describe('Maya avatar', () => {
 
     await panel.getByRole('button', { name: 'Add to plan' }).click()
     const planProposal = panel.locator('.maya-proposal').last()
-    await expect(planProposal).toContainText('Add "NFR-8 audit log retention missing" to the plan prompt?')
+    await expect(planProposal).toContainText(
+      'Add "NFR-8 audit log retention missing" to the plan prompt?'
+    )
     await planProposal.getByRole('button', { name: 'Approve', exact: true }).click()
     await expect(planProposal).toContainText('Added to the plan prompt in Design > Plan.')
-    await expect(planPrompt).toHaveValue(/NFR-8 audit log retention missing: Keep audit logs for 180 days\./)
+    await expect(planPrompt).toHaveValue(
+      /NFR-8 audit log retention missing: Keep audit logs for 180 days\./
+    )
     const storedPlan = await smart.ide.evaluate(() => {
       const key = Object.keys(window.localStorage).find(
-        (name) => name.startsWith('smartide.design.planPrompt.v1:') && name.length > 'smartide.design.planPrompt.v1:'.length
+        (name) =>
+          name.startsWith('smartide.design.planPrompt.v1:') &&
+          name.length > 'smartide.design.planPrompt.v1:'.length
       )
       return key ? window.localStorage.getItem(key) : null
     })
@@ -975,16 +1865,90 @@ test.describe('Maya avatar', () => {
     )
     await panel.getByRole('button', { name: 'Fix in design' }).click()
     const fixProposal = panel.locator('.maya-proposal').last()
-    await expect(fixProposal).toContainText('Fix "NFR-9 fraud review SLA missing" in the design document?')
+    await expect(fixProposal).toContainText(
+      'Fix "NFR-9 fraud review SLA missing" in the design document?'
+    )
     await fixProposal.getByRole('button', { name: 'Approve', exact: true }).click()
-    await expect(fixProposal).toContainText('Saved into the design document', { timeout: 30_000 })
+    await expect(fixProposal).toContainText('Saved into the design document', {
+      timeout: 30_000
+    })
     const savedDoc = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
     expect(savedDoc.text).toContain('NFR-9 Fraud review finishes within 300 ms.')
 
     await panel.getByRole('button', { name: 'Close Maya' }).click()
     await expect(smart.ide.getByRole('dialog', { name: 'Maya' })).toHaveCount(0)
     await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
-    await expect(dock.getByLabel('Design document')).toHaveValue(/NFR-9 Fraud review finishes within 300 ms/)
+    await expect(dock.getByLabel('Design document')).toHaveValue(
+      /NFR-9 Fraud review finishes within 300 ms/
+    )
+  })
+
+  test('answers codebase questions without changing the design and still applies change requests', async ({
+    smart,
+    fake
+  }) => {
+    const root = makeProject({
+      'TASK.md': '# Cache service\n\nExplain and maintain the cache key helper.\n',
+      'src/cache.ts': [
+        'export function resolveCacheKey(id: string): string {',
+        '  return `cache:${id}`',
+        '}',
+        ''
+      ].join('\n'),
+      'src/format.ts':
+        'export function formatLabel(value: string): string {\n  return value.trim()\n}\n'
+    })
+    await openProject(smart, root)
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByRole('tab', { name: 'Design' }).click()
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    const editor = dock.getByLabel('Design document')
+    const baseDoc = '# Design\n\n## 1. Requirements\n- FR-1 Cache lookups use stable keys.\n'
+    await editor.fill(baseDoc)
+    await dock.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
+
+    let answerPrompt = ''
+    fake.responder = (body) => {
+      const raw = JSON.stringify(body ?? {})
+      if (!raw.includes('Where is resolveCacheKey implemented?')) return undefined
+      answerPrompt = raw
+      return {
+        blocks: [
+          {
+            type: 'text',
+            text: '`resolveCacheKey` builds `cache:<id>` keys in `src/cache.ts:1-3`.'
+          }
+        ]
+      }
+    }
+    const chat = dock.locator('.design-chat')
+    const input = chat.getByLabel('Design change request')
+    await input.fill('Where is resolveCacheKey implemented?')
+    await chat.getByRole('button', { name: 'Ask', exact: true }).click()
+    const answer = chat.locator('.design-chat-msg.assistant.answer')
+    await expect(answer).toContainText('src/cache.ts:1-3', { timeout: 30_000 })
+    expect(answerPrompt).toContain('resolveCacheKey')
+    expect(answerPrompt).toContain('export function resolveCacheKey')
+    expect(answerPrompt).toContain('cache:${id}')
+    await expect(editor).toHaveValue(baseDoc)
+    await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
+    const afterAnswer = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
+    expect(afterAnswer.text).toBe(baseDoc)
+
+    fake.responder = null
+    fake.reply(
+      '# Design\n\n## 1. Requirements\n- FR-1 Cache lookups use stable keys.\n- FR-2 Cache entries expire after a configurable TTL.\n'
+    )
+    await input.fill('Add a configurable TTL for cache entries.')
+    await expect(chat.getByRole('button', { name: 'Update', exact: true })).toBeVisible()
+    await chat.getByRole('button', { name: 'Update', exact: true }).click()
+    await expect(editor).toHaveValue(/FR-2 Cache entries expire after a configurable TTL/, {
+      timeout: 30_000
+    })
+    await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
+    const afterRevise = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
+    expect(afterRevise.text).toContain('FR-2 Cache entries expire after a configurable TTL.')
   })
 
   test('mood follows live work and pausing waits for approval', async ({ smart, fake }) => {
@@ -992,7 +1956,10 @@ test.describe('Maya avatar', () => {
     const avatar = smart.ide.getByRole('button', { name: 'Maya assistant' })
     await expect(avatar).toHaveAttribute('data-mood', 'idle')
 
-    fake.enqueue({ blocks: [{ type: 'text', text: 'late answer' }], delayMs: 6_000 })
+    fake.enqueue({
+      blocks: [{ type: 'text', text: 'late answer' }],
+      delayMs: 6_000
+    })
     await ask(smart, 'take your time')
     await expect(smart.ide.locator('.chat-working')).toBeVisible()
     await expect(avatar).toHaveAttribute('data-mood', 'working')
@@ -1010,16 +1977,98 @@ test.describe('Maya avatar', () => {
 
     fake.enqueue({ blocks: [], status: 401 })
     await ask(smart, 'hello?')
-    await expect(smart.ide.locator('.chat-entry.assistant.error')).toContainText('The API key was rejected (401)')
+    await expect(smart.ide.locator('.chat-entry.assistant.error')).toContainText(
+      'The API key was rejected (401)'
+    )
     await expect(avatar).toHaveAttribute('data-mood', 'alert')
 
     fake.reply('Back online.')
     await ask(smart, 'again')
     await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Back online.')
     await expect(avatar).toHaveAttribute('data-mood', 'happy')
+    await expect(avatar.locator('.maya-girl-happy .maya-hand-thumb')).toBeAttached()
   })
 
-  test('shows only the active project plan and renders answers as bullets', async ({ smart, fake }) => {
+  test('monitors the build as tech architect, checkpoints DuckDB memory and gets angry on critical risk', async ({
+    smart,
+    fake
+  }) => {
+    const root = makeProject({ '.env': 'SAFE=1\n', 'app.py': 'print("app")\n' }, { git: true })
+    await openProject(smart, root)
+    const avatar = smart.ide.getByRole('button', { name: 'Maya assistant' })
+    await avatar.click()
+    const panel = smart.ide.getByRole('dialog', { name: 'Maya' })
+    const architect = panel.locator('.maya-architect')
+    await expect(architect).toBeVisible()
+    await expect(architect.locator('.maya-arch-verdict')).toHaveText('watch')
+    await expect(architect.locator('.maya-arch-findings')).toContainText(
+      'Design requirements are not planned yet'
+    )
+    await expect(architect.locator('.maya-arch-memory')).toContainText(
+      /DuckDB memory: \d+ episodes/
+    )
+
+    await architect.getByRole('button', { name: 'Audit now' }).click()
+    await expect(architect.locator('.maya-arch-verdict')).toHaveText('watch')
+    await architect.getByRole('button', { name: 'Checkpoint memory' }).click()
+    await expect(architect.locator('.maya-arch-memory')).toContainText(/last checkpoint just now/)
+    await expect(architect.locator('.maya-arch-memory')).toContainText(/[1-9]\d* checkpoints/)
+    await panel.getByRole('button', { name: 'Close Maya' }).click()
+
+    await smart.overlay.locator('.titlebar').getByRole('button', { name: 'Settings' }).click()
+    const toggle = smart.overlay.getByRole('group', {
+      name: 'Team lead review'
+    })
+    await toggle.getByRole('button', { name: 'Off' }).click()
+    await smart.overlay.getByRole('button', { name: 'Close settings' }).click()
+
+    fake.enqueue(
+      {
+        blocks: [
+          {
+            type: 'tool_use',
+            name: 'run_command',
+            input: { command: 'echo TEST_ONLY=1 > .env' }
+          }
+        ]
+      },
+      { blocks: [{ type: 'text', text: 'Updated .env.' }] }
+    )
+    await smart.ide.locator('.ide-actions').getByRole('button', { name: /^Runs/ }).click()
+    const runs = smart.ide.locator('.ide-runs')
+    await runs.locator('.runs-compose textarea').fill('Update env config')
+    await runs.getByRole('button', { name: 'Start run' }).click()
+    const approval = runs.locator('.chat-approval')
+    await expect(approval.locator('.chat-approval-command')).toHaveText('echo TEST_ONLY=1 > .env', {
+      timeout: 30_000
+    })
+    await approval.getByRole('button', { name: 'Allow' }).click()
+    await expect(runs.locator('.runs-status').first()).toHaveText('done', {
+      timeout: 30_000
+    })
+
+    await expect(avatar).toHaveAttribute('data-mood', 'angry', {
+      timeout: 30_000
+    })
+    await expect(avatar.locator('.maya-girl-angry .maya-anger-mark')).toBeAttached()
+    await avatar.click()
+    const angryPanel = smart.ide.getByRole('dialog', { name: 'Maya' })
+    await expect(angryPanel.locator('.maya-headline')).toHaveText('Critical problem')
+    await expect(angryPanel.locator('.maya-speech')).toContainText("I'm angry — fix this now")
+    await expect(angryPanel.locator('.maya-arch-verdict')).toHaveText('critical')
+    await expect(angryPanel.locator('.maya-arch-findings')).toContainText(
+      'Credential or key file changed'
+    )
+    await expect(angryPanel.locator('.maya-arch-findings')).toContainText('Fix:')
+    await expect(angryPanel.locator('.maya-arch-recent')).toContainText(
+      'Run "Update env config" finished'
+    )
+  })
+
+  test('shows only the active project plan and renders answers as bullets', async ({
+    smart,
+    fake
+  }) => {
     const first = makeProject({ 'a.py': '' })
     const second = makeProject({ 'b.py': '' })
     await openProject(smart, first)
@@ -1042,7 +2091,14 @@ test.describe('Maya avatar', () => {
     }
     fake.responder = (body) => {
       if (!body.stream) {
-        return { blocks: [{ type: 'text', text: '```json\n' + JSON.stringify(plan) + '\n```' }] }
+        return {
+          blocks: [
+            {
+              type: 'text',
+              text: '```json\n' + JSON.stringify(plan) + '\n```'
+            }
+          ]
+        }
       }
       return undefined
     }
@@ -1050,10 +2106,15 @@ test.describe('Maya avatar', () => {
     await ide.locator('.ide-actions').getByRole('button', { name: /^Runs/ }).click()
     const runs = ide.locator('.ide-runs')
     await expect(runs).not.toHaveClass(/closed/)
-    await runs.getByRole('group', { name: 'Composer mode' }).getByRole('button', { name: 'Plan' }).click()
+    await runs
+      .getByRole('group', { name: 'Composer mode' })
+      .getByRole('button', { name: 'Plan' })
+      .click()
     await runs.locator('.runs-compose textarea').fill('Scope this plan to the first project')
     await runs.getByRole('button', { name: 'Make plan' }).click()
-    await expect(runs.locator('.runs-plan-name')).toHaveText('Scoped plan title', { timeout: 30_000 })
+    await expect(runs.locator('.runs-plan-name')).toHaveText('Scoped plan title', {
+      timeout: 30_000
+    })
     await runs.getByRole('button', { name: 'Hide runs' }).click()
 
     let avatar = ide.getByRole('button', { name: 'Maya assistant' })
@@ -1066,9 +2127,13 @@ test.describe('Maya avatar', () => {
     await panel.getByLabel('Ask Maya').fill('Tell me about the design.')
     await panel.getByRole('button', { name: 'Send', exact: true }).click()
     const answer = panel.locator('.maya-say').last()
-    await expect(answer.locator('ul.md-list li')).toHaveCount(2, { timeout: 15_000 })
+    await expect(answer.locator('ul.md-list li')).toHaveCount(2, {
+      timeout: 15_000
+    })
     await expect(answer.locator('ul.md-list li').first()).toContainText('The assistant is idle.')
-    await expect(answer.locator('ul.md-list li').last()).toContainText('No background runs are active.')
+    await expect(answer.locator('ul.md-list li').last()).toContainText(
+      'No background runs are active.'
+    )
     expect(JSON.stringify(fake.messageRequests.at(-1)?.body ?? {})).toContain(
       'Always answer as a bullet list'
     )
@@ -1088,9 +2153,19 @@ test.describe('Maya avatar', () => {
     await expect(panel.locator('.maya-see')).toContainText('Plan "Scoped plan title"')
     await expect(ide.locator('.chat-agents')).toContainText('Scoped plan step')
 
-    await ide.getByRole('button', { name: `Close ${first.split(/[\\/]/).pop()}`, exact: true }).click()
+    await ide
+      .getByRole('button', {
+        name: `Close ${first.split(/[\\/]/).pop()}`,
+        exact: true
+      })
+      .click()
     await expect(ide.locator('.chat-agents')).toHaveCount(0)
-    await ide.getByRole('button', { name: `Close ${second.split(/[\\/]/).pop()}`, exact: true }).click()
+    await ide
+      .getByRole('button', {
+        name: `Close ${second.split(/[\\/]/).pop()}`,
+        exact: true
+      })
+      .click()
     await expect(ide.locator('.ide-path')).toHaveText('No folder open')
     avatar = ide.getByRole('button', { name: 'Maya assistant' })
     await avatar.click()

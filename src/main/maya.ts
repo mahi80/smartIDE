@@ -18,9 +18,14 @@ import {
 import { formatScreenMemoryNote } from './answerCore'
 import { buildDesignBrief } from './designBriefCore'
 import { friendlyError, streamModelText, type ModelStreamState } from './designChat'
-import { designSourceTexts } from './designSources'
+import { designContextSources } from './designSources'
 import { logError } from './log'
 import { readDesignDoc } from './prep'
+import {
+  designFirstResponseTimeoutMs,
+  firstResponseTimeoutMs,
+  interviewFirstResponseTimeoutMs
+} from './providerFallback'
 import type { ScreenFrame } from './screenMemoryCore'
 import { SESSION_MEMORY_TRANSCRIPT_CHARS } from './sessionMemoryCore'
 import { resolveSessionMemoryEnabled } from './settings'
@@ -62,7 +67,8 @@ function makeEmit(onDelta: (delta: string) => void): (delta: string) => void {
 export async function askMaya(
   request: MayaAskRequest,
   onDelta: (delta: string) => void,
-  screens: ReadonlyArray<ScreenFrame> = []
+  screens: ReadonlyArray<ScreenFrame> = [],
+  memoryContext = ''
 ): Promise<MayaAnswerResult> {
   const question = String(request?.question ?? '').trim()
   if (!question) return { ok: false, error: 'Type a question for Maya first.' }
@@ -78,15 +84,27 @@ export async function askMaya(
       ? await getTranscriptContext(SESSION_MEMORY_TRANSCRIPT_CHARS).catch(() => '')
       : ''
     const screenMemoryNote = formatScreenMemoryNote(Math.max(0, screens.length - 1))
+    const interview = request?.interview === true
     const raw = await streamModelText(
       MAYA_CHAT_SYSTEM,
-      buildMayaChatPrompt({ question, context, designBrief: brief, transcript, screenMemoryNote }),
+      buildMayaChatPrompt({
+        question,
+        context,
+        designBrief: brief,
+        transcript,
+        screenMemoryNote,
+        memoryContext
+      }),
       makeEmit(onDelta),
       state,
       {
         maxTokens: 1500,
         limitMessage: 'Maya reached the answer length limit. Ask a shorter question.',
-        screens
+        screens,
+        firstResponseTimeoutMs: interview
+          ? interviewFirstResponseTimeoutMs()
+          : firstResponseTimeoutMs(),
+        strictFirstResponseTimeout: interview
       }
     )
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
@@ -113,7 +131,7 @@ export async function checkMayaGaps(
     .trim()
   const doc = await readDesignDoc(request?.root ?? undefined)
   const designDoc = doc.text.trim()
-  const sources = await designSourceTexts(request?.root ?? undefined)
+  const sources = await designContextSources(request?.root ?? undefined, planPrompt)
   if (!planPrompt && !designDoc && !sources.length) {
     return {
       ok: false,
@@ -136,7 +154,8 @@ export async function checkMayaGaps(
       state,
       {
         maxTokens: 3500,
-        limitMessage: 'Maya reached the answer length limit while checking. Try again.'
+        limitMessage: 'Maya reached the answer length limit while checking. Try again.',
+        firstResponseTimeoutMs: designFirstResponseTimeoutMs()
       }
     )
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
@@ -177,6 +196,7 @@ export async function guideMayaConversation(
     const fullConversation =
       storedTranscript.length > conversation.length ? storedTranscript : conversation
     const screenMemoryNote = formatScreenMemoryNote(Math.max(0, screens.length - 1))
+    const interview = request?.interview === true
     const raw = await streamModelText(
       MAYA_COACH_SYSTEM,
       buildMayaCoachPrompt({
@@ -192,7 +212,11 @@ export async function guideMayaConversation(
       {
         maxTokens: 1600,
         allowTruncated: true,
-        screens
+        screens,
+        firstResponseTimeoutMs: interview
+          ? interviewFirstResponseTimeoutMs()
+          : firstResponseTimeoutMs(),
+        strictFirstResponseTimeout: interview
       }
     )
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }

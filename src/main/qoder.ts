@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import type { ModelOption } from '../shared/types'
+import { cleanChildEnv } from './childEnv.ts'
 
 const QODER_MISSING =
   'Qoder CLI not found. Install Qoder or set SMARTIDE_QODER_CLI to the qodercli executable.'
@@ -59,7 +60,7 @@ export function qoderCliAvailable(): boolean {
 }
 
 function cleanEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env }
+  const env = cleanChildEnv(process.env)
   for (const key of Object.keys(env)) {
     if (/^_*QODER/i.test(key)) delete env[key]
   }

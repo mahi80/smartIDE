@@ -19,6 +19,7 @@ import {
 import { ocrWithOcriaNano } from './documentOcr'
 import { extractPdfText, extractWordText } from './documentText'
 import { designScope, rememberDesignRoot } from './prep'
+import { workspaceDesignSources } from './workspaceDesignSources'
 
 const MAX_TEXT_SOURCE_BYTES = 10 * 1024 * 1024
 const MIN_PDF_TEXT_CHARS = 40
@@ -151,6 +152,15 @@ export async function listDesignSources(root?: string | null): Promise<DesignSou
 export async function designSourceTexts(root?: string | null): Promise<DesignSource[]> {
   const { store } = await loadSources(root)
   return store.sources.map((source) => ({ ...source }))
+}
+
+export async function designContextSources(
+  root: string | null | undefined,
+  prompt: string | null | undefined
+): Promise<DesignSource[]> {
+  const attached = await designSourceTexts(root)
+  const workspace = await workspaceDesignSources(String(prompt ?? ''), root, attached)
+  return normalizeDesignSources([...attached, ...workspace])
 }
 
 export async function attachDesignSources(

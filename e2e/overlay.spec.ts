@@ -80,6 +80,30 @@ test.describe('assistant overlay', () => {
     await expect.poll(() => storedMemoryFrames(smart), { timeout: 15_000 }).toBeGreaterThan(0)
   })
 
+  test('interview assistant toggles off and on beside Memory in E', async ({ smart }) => {
+    const toggle = smart.overlay.locator('.maya-interview-toggle')
+    const auto = smart.overlay.locator('.interview-auto input')
+    await expect(toggle).toHaveText('Interview ON')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(auto).toBeChecked()
+
+    await toggle.click()
+    await expect(toggle).toHaveText('Interview OFF')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await expect(auto).not.toBeChecked()
+    expect(
+      await smart.overlay.evaluate(() => window.localStorage.getItem('smartide.interview.assistant.v1'))
+    ).toBe('0')
+
+    await toggle.click()
+    await expect(toggle).toHaveText('Interview ON')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(auto).toBeChecked()
+    expect(
+      await smart.overlay.evaluate(() => window.localStorage.getItem('smartide.interview.assistant.v1'))
+    ).toBeNull()
+  })
+
   test('the coding agent receives screenshot memory and interviewer asks', async ({ smart, fake }) => {
     const root = makeProject({ 'README.md': '# Memory demo\n' })
     await smart.overlay.evaluate(async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type {
+  ClipboardEvent as ReactClipboardEvent,
   DragEvent as ReactDragEvent,
   KeyboardEvent as ReactKeyboardEvent,
   ReactElement
@@ -20,7 +21,12 @@ import type {
   SettingsStatus,
   SttResult
 } from '../../shared/types'
-import { MAX_CHAT_ATTACHMENTS, formatAttachmentSize } from '../../shared/chatAttachments'
+import {
+  MAX_CHAT_ATTACHMENTS,
+  createPastedTextAttachment,
+  formatAttachmentSize,
+  shouldCollapsePastedText
+} from '../../shared/chatAttachments'
 import { entriesToHistory, parseBtwCommand } from '../../shared/conversationCore'
 import { stripHighlightTag } from '../../shared/highlightTag'
 import { formatTokenCount } from '../../shared/usageCore'
@@ -83,7 +89,8 @@ function persistableEntry(entry: Entry): Entry | null {
         name: attachment.name,
         mediaType: attachment.mediaType,
         path: attachment.path,
-        size: attachment.size
+        size: attachment.size,
+        ...(attachment.pasted ? { pasted: true } : {})
       }))
     }
   }
@@ -928,6 +935,27 @@ export function ChatPanel({
     inputRef.current?.focus()
   }
 
+  const onComposerPaste = (event: ReactClipboardEvent<HTMLTextAreaElement>): void => {
+    if (guest || !projects.length) return
+    const data = event.clipboardData
+    if (!data || data.files.length > 0) return
+    const text = data.getData('text/plain')
+    if (!shouldCollapsePastedText(text)) return
+    event.preventDefault()
+    if (pendingAttachments.length >= MAX_CHAT_ATTACHMENTS) {
+      setAttachError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} files per message.`)
+      return
+    }
+    const attachment = createPastedTextAttachment(
+      text,
+      pendingAttachments.map((pending) => pending.name)
+    )
+    if (!attachment) return
+    setPendingAttachments((previous) => [...previous, attachment].slice(0, MAX_CHAT_ATTACHMENTS))
+    setAttachError(null)
+    inputRef.current?.focus()
+  }
+
   const undo = async (): Promise<void> => {
     if (busy || guest) return
     try {
@@ -1291,14 +1319,23 @@ export function ChatPanel({
                   {entry.attachments && entry.attachments.length > 0 && (
                     <div className="chat-user-attachments">
                       {entry.attachments.map((attachment, index) => (
-                        <span key={index} className="chat-user-attachment" title={attachment.path ?? attachment.name}>
+                        <span
+                          key={index}
+                          className={`chat-user-attachment${attachment.pasted ? ' pasted' : ''}`}
+                          title={
+                            attachment.path ??
+                            (attachment.pasted ? `${attachment.name} (pasted text)` : attachment.name)
+                          }
+                        >
                           {attachment.data && attachment.mediaType.startsWith('image/') ? (
                             <img
                               src={`data:${attachment.mediaType};base64,${attachment.data}`}
                               alt={attachment.name}
                             />
                           ) : (
-                            <span className="chat-attachment-glyph">▤</span>
+                            <span className="chat-attachment-glyph">
+                              {attachment.pasted ? '≣' : '▤'}
+                            </span>
                           )}
                           <span>{attachment.name}</span>
                         </span>
@@ -1420,8 +1457,11 @@ export function ChatPanel({
             {pendingAttachments.map((attachment, index) => (
               <span
                 key={`${attachment.name}-${index}`}
-                className="chat-attachment-chip"
-                title={attachment.path ?? attachment.name}
+                className={`chat-attachment-chip${attachment.pasted ? ' pasted' : ''}`}
+                title={
+                  attachment.path ??
+                  (attachment.pasted ? `${attachment.name} (pasted into the message)` : attachment.name)
+                }
               >
                 {attachment.data && attachment.mediaType.startsWith('image/') ? (
                   <img
@@ -1429,7 +1469,9 @@ export function ChatPanel({
                     alt={attachment.name}
                   />
                 ) : (
-                  <span className="chat-attachment-glyph">▤</span>
+                  <span className="chat-attachment-glyph">
+                    {attachment.pasted ? '≣' : '▤'}
+                  </span>
                 )}
                 <span className="chat-attachment-name">{attachment.name}</span>
                 <span className="chat-attachment-size">
@@ -1482,6 +1524,7 @@ export function ChatPanel({
           ref={inputRef}
           value={input}
           onChange={(event) => setInput(event.target.value)}
+          onPaste={onComposerPaste}
           onKeyDown={onComposerKey}
           rows={3}
           spellCheck={false}

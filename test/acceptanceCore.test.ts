@@ -17,27 +17,27 @@ test('parseDesignRequirements numbers FR/NFR/security/eval requirements with sec
   const filled = template
     .replace('{{PLAN_PROMPT}}', 'Build a support bot')
     .replace(/^(\s*-\s*FR-\d+:)\s*$/gm, '$1 Answer a supported question with citations')
-    .replace(/^(\s*-\s*NFR-\d+ Performance:)\s*$/gm, '$1 p95 under 2 seconds')
+    .replace(/^(\s*-\s*NFR-\d+ Performance \(proposed target or brief value\):)\s*$/gm, '$1 p95 under 2 seconds')
     .replace(/^(\s*-\s*NFR-\d+ Reliability:)\s*$/gm, '$1 99.9% availability')
     .replace(/^(\s*-\s*NFR-\d+ Security and privacy:)\s*$/gm, '$1 PII redaction')
     .replace(/^(\s*-\s*NFR-\d+ Observability and cost:)\s*$/gm, '$1 traces and cost per request')
     .replace(/^(\s*-\s*Authentication and authorization \(roles, token policy\):)\s*$/gm, '$1 OIDC with RBAC')
     .replace(/^(\s*-\s*Input guardrails \(prompt injection, PII, allow-lists\):)\s*$/gm, '$1 Block prompt injection and redact PII')
-    .replace(/^(\s*-\s*DeepEval metrics and thresholds:)\s*$/gm, '$1 answer relevancy 0.85')
+    .replace(/^(\s*-\s*DeepEval metrics and thresholds \(proposed target or brief value\):)\s*$/gm, '$1 answer relevancy 0.85')
   const reqs = parseDesignRequirements(filled)
   assert.deepEqual(
     reqs.map((req) => req.id),
     ['SEC-1', 'SEC-2', 'EVAL-1', 'FR-1', 'FR-2', 'FR-3', 'NFR-1', 'NFR-2', 'NFR-3', 'NFR-4']
   )
   assert.equal(reqs[0].kind, 'security')
-  assert.equal(reqs[0].section, '§4')
+  assert.equal(reqs[0].section, '§5')
   assert.match(reqs[0].text, /OIDC with RBAC/)
   assert.match(reqs[0].text, /^Authentication and authorization/)
-  assert.equal(reqs.find((req) => req.id === 'EVAL-1')?.section, '§5')
+  assert.equal(reqs.find((req) => req.id === 'EVAL-1')?.section, '§6')
   assert.equal(reqs.find((req) => req.id === 'FR-1')?.kind, 'functional')
-  assert.equal(reqs.find((req) => req.id === 'FR-1')?.section, '§11')
+  assert.equal(reqs.find((req) => req.id === 'FR-1')?.section, '§12')
   assert.equal(reqs.find((req) => req.id === 'NFR-2')?.kind, 'non-functional')
-  assert.equal(reqs.find((req) => req.id === 'NFR-2')?.section, '§12')
+  assert.equal(reqs.find((req) => req.id === 'NFR-2')?.section, '§13')
   assert.equal(reqs.find((req) => req.id === 'NFR-2')?.text, 'Reliability: 99.9% availability')
 })
 

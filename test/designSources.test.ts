@@ -106,6 +106,7 @@ test('formats attached sources for the plan prompt', () => {
     }
   ])
   assert.match(block, /Attached source documents/)
+  assert.match(block, /do not design a utility that merely reads or checks the file/i)
   assert.match(block, /FR-4, FR-5/)
   assert.match(block, /NFR-5/)
   assert.match(block, /### BRD\.pdf \(30 chars, truncated, OCR\)/)

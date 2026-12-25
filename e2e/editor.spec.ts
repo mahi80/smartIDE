@@ -228,10 +228,62 @@ test.describe('editor', () => {
     await expect(table.locator('tbody tr').first()).toContainText('edited')
   })
 
-  test('large JSONL files over 2 MB open as a table', async ({ smart }) => {
+  test('long JSONL claim and corpus values wrap instead of being clipped', async ({ smart }) => {
+    const claim =
+      'I-800 genomic projects require an atlas of sequence variation covering rare variants with documented population frequencies.'
+    const corpus =
+      'Activation of AMPK promotes AMPK response in PDSC-derived neurons and increases alpha-synuclein production while preserving tau phosphorylation.'
+    const root = makeProject({
+      'claims.jsonl': `${JSON.stringify({ id: 1, claim, corpus })}\n`
+    })
+    await openProject(smart, root)
+    await treeRow(smart, 'claims.jsonl').click()
+    const table = smart.ide.locator('table.jsonl-table')
+    await expect(table).toBeVisible()
+    for (const [index, expected] of [
+      [2, claim],
+      [3, corpus]
+    ] as const) {
+      const cell = table.locator('tbody tr').first().locator('td').nth(index)
+      await expect(cell).toHaveText(expected)
+      const metrics = await cell.evaluate((element) => {
+        const style = getComputedStyle(element)
+        return {
+          height: element.clientHeight,
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+          whiteSpace: style.whiteSpace
+        }
+      })
+      expect(metrics.whiteSpace).toBe('pre-wrap')
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1)
+      expect(metrics.height).toBeGreaterThan(30)
+    }
+  })
+
+  test('CSV files over 2,000 rows page through every row', async ({ smart }) => {
+    const lines = ['id,name,score']
+    for (let i = 1; i <= 2500; i += 1) lines.push(`${i},user-${i},${i % 100}`)
+    const root = makeProject({ 'data.csv': `${lines.join('\n')}\n` })
+    await openProject(smart, root)
+    await treeRow(smart, 'data.csv').click()
+    const { ide } = smart
+    const table = ide.locator('table.csv-table')
+    await expect(table).toBeVisible()
+    await expect(ide.locator('.data-table-range')).toHaveText('Rows 1–200 of 2,500')
+    await expect(table.locator('tbody tr')).toHaveCount(200)
+    await expect(table.locator('tbody tr').first()).toContainText('user-1')
+    await ide.getByRole('button', { name: 'Last page' }).click()
+    await expect(ide.locator('.data-table-range')).toHaveText('Rows 2,401–2,500 of 2,500')
+    await expect(table.locator('tbody tr')).toHaveCount(100)
+    await expect(table.locator('tbody tr').last()).toContainText('user-2500')
+    await expect(table.locator('tbody tr').last().locator('.csv-rownum')).toHaveText('2501')
+  })
+
+  test('large JSONL files over 2 MB open as a paged table', async ({ smart }) => {
     const payload = 'x'.repeat(1000)
     const lines: string[] = []
-    for (let i = 0; i < 2100; i += 1) {
+    for (let i = 0; i < 5813; i += 1) {
       lines.push(JSON.stringify({ doc_id: i, title: `Doc ${i}`, abstract: [payload] }))
     }
     const root = makeProject({ 'corpus.jsonl': `${lines.join('\n')}\n` })
@@ -239,10 +291,20 @@ test.describe('editor', () => {
     await treeRow(smart, 'corpus.jsonl').click()
     const { ide } = smart
     const table = ide.locator('table.jsonl-table')
-    await expect(table).toBeVisible({ timeout: 20_000 })
+    await expect(table).toBeVisible({ timeout: 30_000 })
     await expect(table.locator('th')).toContainText(['#', 'doc_id', 'title', 'abstract'])
-    await expect(table.locator('tbody tr')).toHaveCount(2000)
-    await expect(ide.locator('.table-hint')).toContainText('showing the first 2000 records')
+    await expect(ide.locator('.data-table-range')).toHaveText('Rows 1–200 of 5,813')
+    await expect(table.locator('tbody tr')).toHaveCount(200)
+    await expect(ide.getByRole('button', { name: 'Raw' })).toHaveCount(0)
+    await expect(ide.locator('.editor-badge')).toHaveText('Paged')
+    await ide.getByRole('button', { name: 'Next page' }).click()
+    await expect(ide.locator('.data-table-range')).toHaveText('Rows 201–400 of 5,813')
+    await expect(table.locator('tbody tr').first()).toContainText('Doc 200')
+    await ide.getByRole('button', { name: 'Last page' }).click()
+    await expect(ide.locator('.data-table-range')).toHaveText('Rows 5,801–5,813 of 5,813')
+    await expect(table.locator('tbody tr')).toHaveCount(13)
+    await expect(table.locator('tbody tr').last()).toContainText('Doc 5812')
+    await expect(table.locator('tbody tr').last().locator('.csv-rownum')).toHaveText('5813')
   })
 
   test('Dockerfiles get a Docker Build action', async ({ smart }) => {

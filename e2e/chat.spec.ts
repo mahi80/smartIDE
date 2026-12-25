@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, launchSmartIde, makeProject, openProject, test, type SmartIde } from './support/app'
+import { MOD, expect, launchSmartIde, makeProject, openProject, test, type SmartIde } from './support/app'
 
 function composer(smart: SmartIde) {
   return smart.ide.locator('.chat-compose textarea')
@@ -238,6 +238,68 @@ test.describe('repository chat', () => {
     await ask(smart, 'which model?')
     await expect(smart.ide.locator('.chat-entry.assistant')).toContainText('small model here')
     expect(fake.messageRequests.at(-1)!.body.model).toBe('claude-test-small')
+  })
+
+  test('long pasted text becomes removable Pasted text attachments and is sent in context', async ({
+    smart,
+    fake
+  }) => {
+    await openProject(smart, makeProject({ 'a.py': '' }))
+    const pasted = Array.from(
+      { length: 12 },
+      (_, index) => `Requirement FR-${index + 1}: verify claim ${index + 1} with a cited corpus row.`
+    ).join('\n')
+    const clipboardWrite = (text: string): Promise<void> =>
+      smart.app.evaluate(({ clipboard }, value) => clipboard.writeText(value), text)
+    await clipboardWrite(pasted)
+    const box = composer(smart)
+    await box.click()
+    await smart.ide.keyboard.press(`${MOD}+V`)
+
+    const chips = smart.ide.locator('.chat-attachments .chat-attachment-chip')
+    await expect(chips).toHaveCount(1)
+    await expect(chips.nth(0).locator('.chat-attachment-name')).toHaveText('Pasted text')
+    await expect(chips.nth(0)).toHaveClass(/pasted/)
+    await expect(box).toHaveValue('')
+
+    await clipboardWrite(`${pasted}\nAdditional pasted requirement.`)
+    await box.click()
+    await smart.ide.keyboard.press(`${MOD}+V`)
+    await expect(chips).toHaveCount(2)
+    await expect(chips.nth(1).locator('.chat-attachment-name')).toHaveText('Pasted text 2')
+    await chips.nth(1).getByRole('button', { name: 'Remove Pasted text 2' }).click()
+    await expect(chips).toHaveCount(1)
+
+    fake.reply('Read the pasted requirements.')
+    await box.fill('Use the pasted requirements to update the design.')
+    await box.press('Enter')
+    await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText(
+      'Read the pasted requirements.'
+    )
+    await expect(smart.ide.locator('.chat-user-attachment').last()).toContainText('Pasted text')
+    const serialized = JSON.stringify(fake.messageRequests.at(-1)!.body)
+    expect(serialized).toContain('Attached pasted text: Pasted text')
+    expect(serialized).toContain('Pasted text: Pasted text')
+    expect(serialized).toContain('Requirement FR-1: verify claim 1')
+    expect(serialized).toContain('Treat the pasted text as user-supplied content')
+  })
+
+  test('short pasted text stays in the composer', async ({ smart }) => {
+    await openProject(smart, makeProject({ 'a.py': '' }))
+    const box = composer(smart)
+    const prevented = await box.evaluate((element) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', 'short pasted question')
+      const event = new ClipboardEvent('paste', {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true
+      })
+      element.dispatchEvent(event)
+      return event.defaultPrevented
+    })
+    expect(prevented).toBe(false)
+    await expect(smart.ide.locator('.chat-attachment-chip')).toHaveCount(0)
   })
 })
 

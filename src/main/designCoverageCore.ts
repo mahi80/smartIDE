@@ -1,3 +1,5 @@
+import type { DesignSource } from '../shared/types.ts'
+
 export interface ArchitectureLens {
   id: string
   title: string
@@ -224,7 +226,7 @@ export interface DesignCoverageReport {
   summary: string
 }
 
-const EMPTY_BULLET = /^[-*+]\s+[^:]{1,120}:\s*$/
+const EMPTY_BULLET = /^[-*+]\s+.*:\s*$/
 const TABLE_DIVIDER = /^\|?[\s:|-]+\|?$/
 
 function contentLines(doc: string): string[] {
@@ -311,15 +313,28 @@ Return ONLY one JSON object, no markdown fences or prose:
 {"lenses":[{"id":"<lens id>","status":"covered|partial|missing","evidence":"<=160 chars quoted or paraphrased from the document","gap":"<=160 chars concrete missing decision or empty string"}],"unstated":["<=160 chars each"]}
 Include every lens id exactly once.`
 
-export function buildDesignCoverageJudgePrompt(planPrompt: string, doc: string): string {
+export function buildDesignCoverageJudgePrompt(
+  planPrompt: string,
+  doc: string,
+  sources: ReadonlyArray<DesignSource> = []
+): string {
   const request = planPrompt.trim() || '(attached source documents only)'
   const body = String(doc ?? '').trim()
   const capped =
     body.length > 36_000 ? `${body.slice(0, 36_000).trimEnd()}\n…(design document truncated)` : body
+  const sourceBlocks = sources
+    .map(
+      (source) =>
+        `### ${source.name} (${source.chars.toLocaleString('en-US')} chars${source.truncated ? ', truncated' : ''}${source.ocr ? ', OCR' : ''})\n${source.text}`
+    )
+    .join('\n\n')
+  const sourceSection = sourceBlocks
+    ? `\n\n---\nAttached source documents (primary brief context alongside the project request):\n\n${sourceBlocks}`
+    : ''
   const lensCatalog = ARCHITECTURE_LENSES.map(
     (lens, index) => `${index + 1}. ${lens.id} — ${lens.title}: ${lens.question}`
   ).join('\n')
-  return `Project request:\n${request}\n\nDesign document:\n${capped}\n\nArchitecture lenses to judge (use these exact ids):\n${lensCatalog}\n\nReturn the JSON verdict.`
+  return `Project request:\n${request}${sourceSection}\n\nDesign document:\n${capped}\n\nArchitecture lenses to judge (use these exact ids):\n${lensCatalog}\n\nReturn the JSON verdict.`
 }
 
 function cleanJudgeText(value: unknown, cap = 240): string {

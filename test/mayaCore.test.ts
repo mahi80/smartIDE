@@ -104,7 +104,12 @@ test('streaming replies and design rewrites show working', () => {
 
   const designing = buildMayaStatus(snapshot({ designStreaming: true }))
   assert.equal(designing.mood, 'working')
-  assert.match(designing.speech, /design document is being updated/i)
+  assert.match(designing.speech, /design document is being generated/i)
+  assert.ok(
+    designing.signals.some((signal) => signal.text === 'Assistant: generating the design document.')
+  )
+  assert.ok(!designing.signals.some((signal) => signal.text === 'Assistant: idle.'))
+  assert.ok(!designing.signals.some((signal) => signal.text === 'Nothing is running right now.'))
 })
 
 test('fresh success is happy and expires back to idle', () => {
@@ -559,4 +564,109 @@ test('Maya chat and help copy cover browser observation', () => {
   assert.match(MAYA_CHAT_SYSTEM, /Browser panel/i)
   assert.match(MAYA_CHAT_SYSTEM, /console errors/i)
   assert.match(MAYA_HELP_TEXT, /Browser panel/i)
+})
+
+function architect(
+  findings: Array<{
+    severity: 'critical' | 'high' | 'medium' | 'low'
+    title: string
+    checkKey?: string
+    status?: 'open' | 'resolved'
+  }>,
+  lastCheckedAt: number | null = 999_000
+) {
+  return {
+    verdict: findings.some((item) => item.severity === 'critical')
+      ? ('critical' as const)
+      : findings.some((item) => item.severity === 'high')
+        ? ('concern' as const)
+        : findings.length
+          ? ('watch' as const)
+          : ('clear' as const),
+    summary: findings.length ? `Open: ${findings[0].title}` : 'No architect issues found.',
+    findings: findings.map((item, index) => ({
+      id: `f${index}`,
+      checkKey: item.checkKey ?? `check:${index}`,
+      severity: item.severity,
+      title: item.title,
+      detail: 'Detail text',
+      recommendation: 'Fix it',
+      status: item.status ?? ('open' as const),
+      evidence: [],
+      createdAt: 1,
+      updatedAt: 2
+    })),
+    openCount: findings.length,
+    lastCheckedAt
+  }
+}
+
+test('critical architect finding makes Maya angry and explains the fix', () => {
+  const status = buildMayaStatus(
+    snapshot({
+      lastOutcome: { kind: 'success', message: 'The assistant finished its reply.', at: 997_000 },
+      architect: architect([{ severity: 'critical', title: 'Credential or key file changed' }])
+    })
+  )
+  assert.equal(status.mood, 'angry')
+  assert.equal(status.headline, 'Critical problem')
+  assert.match(status.speech, /I'm angry — fix this now: Credential or key file changed/i)
+  assert.ok(
+    status.signals.some((signal) => signal.tone === 'error' && /Credential or key file changed/.test(signal.text))
+  )
+  assert.ok(status.signals.some((signal) => signal.tone === 'error' && /Fix it/.test(signal.text)))
+})
+
+test('high architect finding alerts, lower findings stay watchful without raising mood', () => {
+  const high = buildMayaStatus(
+    snapshot({ architect: architect([{ severity: 'high', title: 'Run failed' }]) })
+  )
+  assert.equal(high.mood, 'alert')
+  assert.equal(high.headline, 'Needs attention')
+  assert.match(high.speech, /I need your attention: Run failed/)
+
+  const medium = buildMayaStatus(
+    snapshot({ architect: architect([{ severity: 'medium', title: 'Add tests' }]) })
+  )
+  assert.equal(medium.mood, 'idle')
+  assert.ok(medium.signals.some((signal) => signal.tone === 'warn' && /Add tests/.test(signal.text)))
+  assert.ok(medium.signals.some((signal) => /Tech architect: watch/.test(signal.text)))
+
+  const low = buildMayaStatus(
+    snapshot({ architect: architect([{ severity: 'low', title: 'Tidy docs' }]) })
+  )
+  assert.equal(low.mood, 'idle')
+
+  const resolvedOnly = buildMayaStatus(
+    snapshot({ architect: architect([{ severity: 'critical', title: 'Old issue', status: 'resolved' }]) })
+  )
+  assert.equal(resolvedOnly.mood, 'idle')
+
+  const unaudited = buildMayaStatus(
+    snapshot({ architect: architect([{ severity: 'critical', title: 'Old issue' }], null) })
+  )
+  assert.equal(unaudited.mood, 'idle')
+})
+
+test('clean audit reports clear signals and leaves mood alone', () => {
+  const status = buildMayaStatus(snapshot({ architect: architect([]) }))
+  assert.equal(status.mood, 'idle')
+  assert.ok(status.signals.some((signal) => /Tech architect: clear — No architect issues found\./.test(signal.text)))
+})
+
+test('buildMayaChatPrompt includes DuckDB memory and architect role guidance', () => {
+  const prompt = buildMayaChatPrompt({
+    question: 'What is going wrong?',
+    context: '- Assistant: idle.',
+    designBrief: '',
+    memoryContext: 'Open tech-architect findings:\n- (high) Run failed — Fix tests'
+  })
+  assert.match(prompt, /DuckDB memory \(episodic events, semantic facts, open tech-architect findings, checkpoints\):/)
+  assert.match(prompt, /- \(high\) Run failed — Fix tests/)
+  const plain = buildMayaChatPrompt({ question: 'Hi', context: '', designBrief: '' })
+  assert.doesNotMatch(plain, /DuckDB memory/)
+  assert.match(MAYA_CHAT_SYSTEM, /DuckDB memory/i)
+  assert.match(MAYA_CHAT_SYSTEM, /accountable/i)
+  assert.match(MAYA_HELP_TEXT, /DuckDB/i)
+  assert.match(MAYA_HELP_TEXT, /architect/i)
 })

@@ -3,14 +3,23 @@ import { net } from 'electron'
 import { unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DesignReviseResult, DesignSource, Provider } from '../shared/types'
-import { normalizeDesignSources } from '../shared/designSources'
+import type {
+  DesignReview,
+  DesignReviseResult,
+  DesignSecondOpinionResult,
+  DesignSource,
+  Provider
+} from '../shared/types'
+import { formatDesignSourcesForPrompt, normalizeDesignSources } from '../shared/designSources'
 import { buildScreenContent, formatContactSheetNote } from './answerCore'
 import { buildContactSheet } from './contactSheet'
 import { claudeCliAvailable, startClaudeCliRun } from './claudeCli'
 import {
+  buildDesignCodebaseQaPrompt,
   buildDesignCoveragePrompt,
   buildDesignRevisePrompt,
+  cleanDesignAnswer,
+  DESIGN_CODEBASE_QA_SYSTEM,
   DESIGN_COVERAGE_REVISE_SYSTEM,
   DESIGN_HLD_REVISE_SYSTEM,
   DESIGN_REVISE_SYSTEM,
@@ -33,6 +42,20 @@ import {
   parseDesignCoverageJudge,
   type DesignJudgeResult
 } from './designCoverageCore'
+import {
+  buildDesignSecondOpinionPrompt,
+  DESIGN_SECOND_OPINION_SYSTEM,
+  designReviewRepairReasons,
+  parseDesignReview
+} from './designReviewCore'
+import {
+  DESIGN_WEB_QUERY_SYSTEM,
+  buildDesignWebQueryPrompt,
+  emptyWebSearchEvidence,
+  parseWebSearchQueries,
+  runDesignWebSearch,
+  type DesignWebSearchEvidence
+} from './designWebSearch'
 import { logError } from './log'
 import { readDesignTemplate } from './prep'
 import { qoderCliAvailable, startQoderRun } from './qoder'
@@ -41,6 +64,7 @@ import {
   CLI_FIRST_RESPONSE_TIMEOUT_MS,
   ProviderFallbackError,
   answerProviderOrder,
+  designFirstResponseTimeoutMs,
   firstResponseTimeoutMs,
   runWithFallback,
   type AttemptGuard,
@@ -62,6 +86,8 @@ import {
 
 const MAX_TOKENS = 24000
 const COVERAGE_JUDGE_MAX_TOKENS = 3000
+const SECOND_OPINION_MAX_TOKENS = 6000
+const WEB_QUERY_MAX_TOKENS = 500
 const CLI_TIMEOUT_MS = 600_000
 const NON_STREAM_TIMEOUT_MS = 45_000
 const LOCAL_FIRST_RESPONSE_TIMEOUT_MS = 300_000
@@ -87,6 +113,12 @@ interface StreamOptions {
   allowTruncated?: boolean
   /** Recent screen snapshots oldest first; the last one is the current screen. */
   screens?: ReadonlyArray<PromptScreen>
+  /** Override the first-response fallback timer for slow design-doc calls. */
+  firstResponseTimeoutMs?: number
+  /** Keep the short live-answer timer strict: no provider timeout overrides or pre-text activity. */
+  strictFirstResponseTimeout?: boolean
+  /** Put the configured secondary provider ahead of the primary (used for second opinions). */
+  preferSecondary?: boolean
 }
 
 function splitScreens(options: StreamOptions): {
@@ -118,7 +150,11 @@ async function removeTempScreens(paths: ReadonlyArray<string>): Promise<void> {
 interface OpenRouterChunk {
   error?: { message?: string }
   choices?: Array<{
-    delta?: { content?: string | null }
+    delta?: {
+      content?: string | null
+      reasoning?: string | null
+      reasoning_content?: string | null
+    }
     finish_reason?: string | null
     error?: { message?: string }
   }>
@@ -134,20 +170,52 @@ export function cancelDesignRevise(): void {
 
 export async function reviseDesignDocument(
   request: { instruction: string; doc: string },
-  onDelta: (delta: string) => void
+  onDelta: (delta: string) => void,
+  sources: ReadonlyArray<DesignSource> = []
 ): Promise<DesignReviseResult> {
   const instruction = String(request?.instruction ?? '').trim()
   const doc = String(request?.doc ?? '')
   if (!instruction) return { ok: false, error: 'Type the new requirement or change first.' }
-  const system =
-    doc.trim() && looksLikeHldDesignDoc(doc) ? DESIGN_HLD_REVISE_SYSTEM : DESIGN_REVISE_SYSTEM
-  return runDesignGeneration(
+  const hld = Boolean(doc.trim()) && looksLikeHldDesignDoc(doc)
+  const system = hld ? DESIGN_HLD_REVISE_SYSTEM : DESIGN_REVISE_SYSTEM
+  const docs = normalizeDesignSources(sources)
+  const sourceBlock = formatDesignSourcesForPrompt(
+    docs,
+    hld ? { frSection: 15, nfrSection: 16, nfrCount: 5 } : {}
+  )
+  const basePrompt = buildDesignRevisePrompt(instruction, doc)
+  const prompt = sourceBlock ? `${basePrompt}\n\n---\n${sourceBlock}` : basePrompt
+  const result = await runDesignGeneration(
     system,
-    buildDesignRevisePrompt(instruction, doc),
+    prompt,
     'Updated the design document.',
     'The model did not return a complete updated design document. Nothing was changed.',
     onDelta
   )
+  return result.ok ? { ...result, mode: 'revise' as const } : result
+}
+
+export async function answerDesignQuestion(
+  question: string,
+  codebaseContext: string,
+  designDoc: string,
+  onDelta: (delta: string) => void
+): Promise<DesignReviseResult> {
+  const prompt = String(question ?? '').trim()
+  if (!prompt) return { ok: false, error: 'Type a question about the codebase first.' }
+  const raw = await runRawDesignModel(
+    DESIGN_CODEBASE_QA_SYSTEM,
+    buildDesignCodebaseQaPrompt(prompt, codebaseContext, designDoc),
+    onDelta
+  )
+  if (!raw.ok) {
+    return raw.canceled
+      ? { ok: false, canceled: true, error: 'Stopped.' }
+      : { ok: false, error: raw.error ?? 'Could not answer the question.' }
+  }
+  const answer = cleanDesignAnswer(raw.text ?? '')
+  if (!answer) return { ok: false, error: 'The model returned an empty answer. Nothing was changed.' }
+  return { ok: true, answer, mode: 'answer', summary: 'Answered from the workspace codebase.' }
 }
 
 export async function generateDesignFromPlan(
@@ -185,12 +253,13 @@ export async function generateDesignFromPlan(
     onDelta
   )
   if (variant !== 'hld') return initial
-  return finalizeHldDesign(planPrompt, initial, onDelta)
+  return finalizeHldDesign(planPrompt, initial, onDelta, docs)
 }
 
 interface RawModelResult {
   ok: boolean
   text?: string
+  label?: string
   canceled?: boolean
   error?: string
 }
@@ -217,9 +286,12 @@ async function runRawDesignModel(
     }
   }
   try {
-    const text = await streamModelText(system, prompt, safeEmit, state, options)
+    const result = await streamModelTextDetailed(system, prompt, safeEmit, state, {
+      firstResponseTimeoutMs: designFirstResponseTimeoutMs(),
+      ...options
+    })
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
-    return { ok: true, text }
+    return { ok: true, text: result.text, label: result.label }
   } catch (error) {
     if (state.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
     logError('design', error)
@@ -249,11 +321,12 @@ async function runDesignGeneration(
 
 export async function judgeDesignCoverage(
   planPrompt: string,
-  doc: string
+  doc: string,
+  sources: ReadonlyArray<DesignSource> = []
 ): Promise<DesignJudgeOutcome> {
   const raw = await runRawDesignModel(
     DESIGN_COVERAGE_JUDGE_SYSTEM,
-    buildDesignCoverageJudgePrompt(planPrompt, doc),
+    buildDesignCoverageJudgePrompt(planPrompt, doc, normalizeDesignSources(sources)),
     () => undefined,
     { maxTokens: COVERAGE_JUDGE_MAX_TOKENS }
   )
@@ -265,14 +338,143 @@ export async function judgeDesignCoverage(
   return { ...raw, result }
 }
 
+function reviewCompleteness(review: DesignReview | null): number {
+  if (!review) return -1
+  let score = review.summary.trim() ? 2 : 0
+  if (review.expertLens.trim()) score += 4
+  for (const check of review.checks) {
+    if (check.note.trim()) score += 2
+    if (check.example?.trim()) score += 3
+  }
+  score += Math.min(review.strengths.length, 3)
+  score += review.findings.filter(
+    (finding) => finding.title.trim() && finding.evidence.trim() && finding.fix.trim()
+  ).length
+  return score
+}
+
+async function gatherSecondOpinionWebEvidence(
+  prompt: string,
+  doc: string,
+  docs: ReadonlyArray<DesignSource>
+): Promise<
+  | { ok: true; evidence: DesignWebSearchEvidence }
+  | { ok: false; canceled?: boolean; error?: string }
+> {
+  const plan = await runRawDesignModel(
+    DESIGN_WEB_QUERY_SYSTEM,
+    buildDesignWebQueryPrompt(prompt, doc, docs),
+    () => undefined,
+    { maxTokens: WEB_QUERY_MAX_TOKENS, preferSecondary: true }
+  )
+  if (plan.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
+  if (!plan.ok) {
+    logError('design', `Second-opinion web query planning failed: ${plan.error ?? 'unknown error'}`)
+    return { ok: true, evidence: emptyWebSearchEvidence() }
+  }
+  const queries = parseWebSearchQueries(plan.text ?? '')
+  if (!queries.length) return { ok: true, evidence: emptyWebSearchEvidence() }
+  if (active) return { ok: false, error: 'The design document is already being updated.' }
+  const searchAbort = new AbortController()
+  const searchState: ModelStreamState = {
+    canceled: false,
+    stop: () => searchAbort.abort()
+  }
+  active = searchState
+  try {
+    const evidence = await runDesignWebSearch(queries, {
+      fetchImpl: (url, init) => net.fetch(url, init),
+      signal: searchAbort.signal
+    })
+    if (searchState.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
+    return { ok: true, evidence }
+  } catch (error) {
+    if (searchState.canceled || searchAbort.signal.aborted) {
+      return { ok: false, canceled: true, error: 'Stopped.' }
+    }
+    logError('design', `Second-opinion web search failed: ${messageOf(error)}`)
+    return { ok: true, evidence: emptyWebSearchEvidence(queries) }
+  } finally {
+    if (active === searchState) active = null
+  }
+}
+
+export async function reviewDesignDocument(
+  request: { doc: string; prompt?: string; webSearch?: boolean },
+  sources: ReadonlyArray<DesignSource> = []
+): Promise<DesignSecondOpinionResult> {
+  const doc = String(request?.doc ?? '').trim()
+  if (!doc) return { ok: false, error: 'Generate or write a design document first.' }
+  const prompt = String(request?.prompt ?? '')
+  const docs = normalizeDesignSources(sources)
+  let webEvidence = emptyWebSearchEvidence()
+  if (request?.webSearch !== false) {
+    const gathered = await gatherSecondOpinionWebEvidence(prompt, doc, docs)
+    if (!gathered.ok) {
+      return gathered.canceled
+        ? { ok: false, canceled: true, error: 'Stopped.' }
+        : { ok: false, error: gathered.error ?? 'Could not plan the online review.' }
+    }
+    webEvidence = gathered.evidence
+  }
+  const webSources = webEvidence.results.map((result) => ({
+    id: result.id,
+    title: result.title,
+    url: result.url,
+    query: result.query
+  }))
+  const attachWeb = (review: DesignReview | null): DesignReview | null =>
+    review ? { ...review, webSources, webQueries: webEvidence.queries } : null
+  const raw = await runRawDesignModel(
+    DESIGN_SECOND_OPINION_SYSTEM,
+    buildDesignSecondOpinionPrompt(prompt, doc, docs, [], webEvidence),
+    () => undefined,
+    { maxTokens: SECOND_OPINION_MAX_TOKENS, preferSecondary: true }
+  )
+  if (!raw.ok) {
+    return raw.canceled
+      ? { ok: false, canceled: true, error: 'Stopped.' }
+      : { ok: false, error: raw.error ?? 'Could not get a second opinion.' }
+  }
+  let review = attachWeb(parseDesignReview(raw.text ?? '', raw.label ?? 'Reviewer'))
+  const repairReasons = designReviewRepairReasons(review, {
+    requireWebCitation: webEvidence.results.length > 0
+  })
+  if (repairReasons.length) {
+    const retry = await runRawDesignModel(
+      DESIGN_SECOND_OPINION_SYSTEM,
+      buildDesignSecondOpinionPrompt(prompt, doc, docs, repairReasons, webEvidence),
+      () => undefined,
+      { maxTokens: SECOND_OPINION_MAX_TOKENS, preferSecondary: true }
+    )
+    if (retry.ok) {
+      const repaired = attachWeb(
+        parseDesignReview(retry.text ?? '', retry.label ?? raw.label ?? 'Reviewer')
+      )
+      if (reviewCompleteness(repaired) >= reviewCompleteness(review)) review = repaired
+    }
+  }
+  if (!review) {
+    return { ok: false, error: 'The reviewer did not return a valid review. Try again.' }
+  }
+  return { ok: true, review }
+}
+
 async function applyHldCoverageRevise(
   doc: string,
   instruction: string,
-  onDelta: (delta: string) => void
+  onDelta: (delta: string) => void,
+  sources: ReadonlyArray<DesignSource> = []
 ): Promise<DesignReviseResult> {
+  const sourceBlock = formatDesignSourcesForPrompt(normalizeDesignSources(sources), {
+    frSection: 15,
+    nfrSection: 16,
+    nfrCount: 5
+  })
+  const basePrompt = buildDesignCoveragePrompt(doc, instruction)
   const raw = await runRawDesignModel(
     DESIGN_COVERAGE_REVISE_SYSTEM,
-    buildDesignCoveragePrompt(doc, instruction),
+    sourceBlock ? `${basePrompt}\n\n---\n${sourceBlock}` : basePrompt,
     onDelta
   )
   if (!raw.ok) {
@@ -293,7 +495,8 @@ async function applyHldCoverageRevise(
 async function finalizeHldDesign(
   planPrompt: string,
   initial: DesignReviseResult,
-  onDelta: (delta: string) => void
+  onDelta: (delta: string) => void,
+  sources: ReadonlyArray<DesignSource> = []
 ): Promise<DesignReviseResult> {
   if (!initial.ok || !initial.doc) return initial
   if (!looksLikeHldDesignDoc(initial.doc)) return initial
@@ -306,7 +509,8 @@ async function finalizeHldDesign(
     const revised = await applyHldCoverageRevise(
       current.doc ?? '',
       buildCoverageReviseInstruction(report.gaps),
-      onDelta
+      onDelta,
+      sources
     )
     if (revised.canceled) return revised
     if (revised.ok && revised.doc) {
@@ -322,7 +526,7 @@ async function finalizeHldDesign(
   }
 
   if (process.env.SMARTIDE_DESIGN_JUDGE !== '0') {
-    const judge = await judgeDesignCoverage(planPrompt, current.doc ?? '')
+    const judge = await judgeDesignCoverage(planPrompt, current.doc ?? '', sources)
     if (judge.canceled) return { ok: false, canceled: true, error: 'Stopped.' }
     if (judge.ok && judge.result) {
       notes.push(judge.result.summary)
@@ -330,7 +534,8 @@ async function finalizeHldDesign(
         const revised = await applyHldCoverageRevise(
           current.doc ?? '',
           buildJudgeReviseInstruction(judge.result),
-          onDelta
+          onDelta,
+          sources
         )
         if (revised.canceled) return revised
         if (revised.ok && revised.doc) {
@@ -356,19 +561,31 @@ export async function streamModelText(
   state: ModelStreamState,
   options: StreamOptions = {}
 ): Promise<string> {
+  return (await streamModelTextDetailed(system, prompt, emit, state, options)).text
+}
+
+async function streamModelTextDetailed(
+  system: string,
+  prompt: string,
+  emit: (delta: string) => void,
+  state: ModelStreamState,
+  options: StreamOptions = {}
+): Promise<{ text: string; label: string }> {
   const outer = new AbortController()
   state.stop = () => outer.abort()
   const attempts = streamAttempts(system, prompt, emit, options)
   if (!attempts.length) throw new Error(NO_KEY)
+  const timeoutMs = options.firstResponseTimeoutMs ?? firstResponseTimeoutMs()
   const result = await runWithFallback(attempts, {
-    timeoutMs: firstResponseTimeoutMs(),
+    timeoutMs,
+    maxAttemptTimeoutMs: options.strictFirstResponseTimeout ? timeoutMs : undefined,
     signal: outer.signal,
     isEmpty: (value) => !value.trim(),
     onFallback: (from, to, error) => {
       logError('design', `${from} failed (${messageOf(error)}); falling back to ${to}.`)
     }
   })
-  return result.value
+  return { text: result.value, label: result.label }
 }
 
 function streamAttempts(
@@ -432,6 +649,9 @@ function streamAttempts(
           model: resolveClaudeCliModel(),
           imagePaths: tempPaths,
           onText: (delta) => onText(guard, delta),
+          onActivity: () => {
+            if (!options.strictFirstResponseTimeout) guard.responded()
+          },
           timeoutMs: CLI_TIMEOUT_MS
         })
         guard.onAbort(() => run.cancel())
@@ -499,13 +719,6 @@ function streamAttempts(
       return result.text
     }
   })
-  const providerAttempt = (targetProvider: Provider): FallbackAttempt<string> => {
-    if (isCompatProvider(targetProvider)) return compatAttempt(targetProvider)
-    if (targetProvider === 'bedrock') return bedrockAttempt()
-    if (targetProvider === 'anthropic') return anthropicAttempt()
-    if (targetProvider === 'claude-cli') return claudeCliAttempt()
-    return qoderAttempt()
-  }
   const openRouterAttempt = (): FallbackAttempt<string> => ({
     label: 'OpenRouter',
     run: (guard) => {
@@ -513,6 +726,13 @@ function streamAttempts(
       return openRouterRevise(openRouterKey, system, prompt, emit, guard, options)
     }
   })
+  const providerAttempt = (targetProvider: Provider): FallbackAttempt<string> => {
+    if (isCompatProvider(targetProvider)) return compatAttempt(targetProvider)
+    if (targetProvider === 'bedrock') return bedrockAttempt()
+    if (targetProvider === 'anthropic') return anthropicAttempt()
+    if (targetProvider === 'claude-cli') return claudeCliAttempt()
+    return qoderAttempt()
+  }
 
   const slots = answerProviderOrder({
     provider,
@@ -528,8 +748,13 @@ function streamAttempts(
       used.add(targetProvider)
       add(targetProvider, providerAttempt(targetProvider))
     }
-    addProvider(provider)
-    addProvider(secondaryProvider)
+    if (options.preferSecondary) {
+      addProvider(secondaryProvider)
+      addProvider(provider)
+    } else {
+      addProvider(provider)
+      addProvider(secondaryProvider)
+    }
     for (const slot of slots) {
       if (slot === 'configured') addProvider(provider)
       else if (slot === 'anthropic') addProvider('anthropic')
@@ -728,6 +953,8 @@ async function compatRevise(
         text += piece
         guard.responded()
         emit(piece)
+      } else if (choice?.delta?.reasoning || choice?.delta?.reasoning_content) {
+        if (!options.strictFirstResponseTimeout) guard.responded()
       }
     }
   }

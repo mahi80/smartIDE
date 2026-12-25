@@ -720,13 +720,15 @@ html[data-theme='blue'] .inline-code {
 html[data-theme='blue'] .sheet,
 html[data-theme='blue'] .ide-sheet,
 html[data-theme='blue'] .design-sheet,
+html[data-theme='blue'] .design-editor-dialog,
 html[data-theme='blue'] .runs-main,
 html[data-theme='blue'] .editor-preview,
 html[data-theme='blue'] .editor-mirror {
   background: #10294b;
 }
 
-html[data-theme='blue'] .scrim {
+html[data-theme='blue'] .scrim,
+html[data-theme='blue'] .design-editor-scrim {
   background: rgba(2, 10, 24, 0.62);
 }
 
@@ -965,3 +967,12 @@ html[data-theme='blue'] .qa-pill.failed,
 html[data-theme='blue'] .qa-pill.error { color: #ff8f8f; border-color: rgba(205, 29, 29, 0.41); background: rgba(230, 116, 116, 0.11); }
 html[data-theme='blue'] .qa-pill.cancelled,
 html[data-theme='blue'] .qa-pill.partial { color: #f5c26b; border-color: rgba(205, 146, 29, 0.36); background: rgba(228, 186, 101, 0.09); }
+html[data-theme='blue'] .design-chat-msg.answer { color: #e6f0ff; background: rgba(56, 139, 255, 0.10); border: 1px solid rgba(56, 139, 255, 0.28); }
+html[data-theme='blue'] .design-chat-modes select { color: #e6f0ff; background: rgba(222, 235, 255, 0.07); border: 1px solid var(--line); }
+html[data-theme='blue'] .data-table-view { background: #0b1f3d; }
+html[data-theme='blue'] .data-table-bar { color: #b8c9e6; background: #102a4d; border-bottom: 1px solid var(--line); }
+html[data-theme='blue'] .data-table-range { color: #e6f0ff; }
+html[data-theme='blue'] .data-table-controls button,
+html[data-theme='blue'] .data-table-error button { color: #e6f0ff; background: #16365f; border: 1px solid var(--line); }
+html[data-theme='blue'] .data-table-controls select,
+html[data-theme='blue'] .data-table-controls input { color: #e6f0ff; background: #16365f; border: 1px solid var(--line); }

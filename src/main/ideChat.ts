@@ -17,6 +17,7 @@ import { parseHighlightTag } from '../shared/highlightTag'
 import { isAgentAction, type AgentAction } from '../shared/agentRef'
 import {
   DIAGRAM_ATTACHMENT_PROMPT,
+  PASTED_ATTACHMENT_PROMPT,
   attachmentMessageParts,
   normalizeChatAttachments
 } from '../shared/chatAttachments'
@@ -109,6 +110,7 @@ import { toolVisibleToModel, type McpAppPayload } from '../shared/mcpAppCore'
 import { clearMcpAppsFor, createMcpAppPayload } from './mcpApps'
 import { buildChatUsage, estimateTokensFromChars } from '../shared/usageCore'
 import { generateDesignFromPlan } from './designChat'
+import { designContextSources } from './designSources'
 import { formatSkillsForPrompt, resolveSkillsForPrompt } from './skills'
 import { analyzableRoots, graphExplain, graphImpact, graphMap } from './repoGraph'
 import {
@@ -559,7 +561,7 @@ const PLAN_PROMPT = `This chat is the build orchestrator and can turn a large go
 
 const DESIGN_PROMPT = `This chat can also fill the overlay Design document: save_design_doc and generate_design_doc.
 - Use save_design_doc when the user asks to generate, rewrite or update the design document shown in the overlay, or to put a design into the overlay: pass the complete Markdown document in content; it replaces the whole overlay design document.
-- Use generate_design_doc when the user gives a short 3-4 line project plan prompt (or asks for the full design document from the plan) and wants the bundled design template filled in: RAG (source documents stored under knowledge/, PDF/DOCX/DOC/MD/TXT ingestion, hybrid vector + keyword/BM25 search with citations, MCP search_docs tool), LangGraph router, guardrails, MCP server policy, agent tool-call authorization via Key Vault, evaluation, observability, Azure Container Apps (or the target cloud equivalent), CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements. Pass the user's prompt as prompt. Do not rewrite the template yourself first.
+- Use generate_design_doc when the user gives a short 3-4 line project plan prompt (or asks for the full design document from the plan) and wants the bundled design template filled in: RAG (source documents stored under knowledge/, PDF/DOCX/DOC/MD/TXT ingestion, hybrid vector + keyword/BM25 search with citations, MCP search_docs tool), LangGraph router, guardrails, MCP server policy, agent tool-call authorization via Key Vault, evaluation, observability, Azure Container Apps (or the target cloud equivalent), CI/CD, performance testing, SonarQube, coverage, ruff/pylint, functional and non-functional requirements. Pass the user's prompt as prompt; task files such as task.md in the open project are read automatically. Do not rewrite the template yourself first.
 - Both tools write outside the project folders, only to that document. Do not call them for ordinary project files; use write_file for those. Do not paste the whole document into the chat afterwards: confirm it was saved and give a short outline of the section headings.
 - The overlay Design sheet re-reads the document every time it is opened, and the user can undo these saves from the chat.`
 
@@ -912,7 +914,8 @@ export class IdeChatAgent {
     private readonly browserBridge?: ChatBrowserBridge,
     private readonly approvalProxy?: (id: string, command: string, cwd: string) => Promise<boolean>,
     private readonly knowledgeDir = '',
-    private readonly sessionMemory?: SessionMemoryProvider
+    private readonly sessionMemory?: SessionMemoryProvider,
+    private readonly beginDesignActivity?: () => () => void
   ) {}
 
   get isBusy(): boolean {
@@ -1216,7 +1219,12 @@ export class IdeChatAgent {
         ]
       : [SYSTEM_PROMPT, PONYTAIL_RULES, QUALITY_RULES, DESIGN_PROMPT]
     if (protocolActive) sections.push(INTERVIEW_PROTOCOL_PROMPT)
-    if (attachments.length) sections.push(DIAGRAM_ATTACHMENT_PROMPT)
+    if (attachments.some((attachment) => !attachment.pasted)) {
+      sections.push(DIAGRAM_ATTACHMENT_PROMPT)
+    }
+    if (attachments.some((attachment) => attachment.pasted)) {
+      sections.push(PASTED_ATTACHMENT_PROMPT)
+    }
     if (graphAvailable) sections.push(GRAPH_PROMPT)
     if (this.planAllowed && !grillMode) sections.push(PLAN_PROMPT)
     if (subagent) sections.push(formatSubagentPrompt(subagent))
@@ -2950,13 +2958,19 @@ export class IdeChatAgent {
     if (goal.length < 12) throw new Error('Describe the goal in one or two sentences.')
     const root = this.activeRoot ?? this.roots[0]
     if (!root) throw new Error('Open a project folder before creating a plan.')
-    const generated = await generateDesignFromPlan(goal, () => undefined)
-    if (!generated.ok || !generated.doc) {
-      throw new Error(generated.error ?? 'Could not generate the design document.')
-    }
-    const saved = await this.saveGeneratedDesign(generated.doc)
+    const { saved, doc } = await this.withDesignActivity(async () => {
+      const generated = await generateDesignFromPlan(
+        goal,
+        () => undefined,
+        await designContextSources(root, goal)
+      )
+      if (!generated.ok || !generated.doc) {
+        throw new Error(generated.error ?? 'Could not generate the design document.')
+      }
+      return { doc: generated.doc, saved: await this.saveGeneratedDesign(generated.doc) }
+    })
     const plan = await this.createPlan(goal, root)
-    const headings = generated.doc
+    const headings = doc
       .split('\n')
       .filter((line) => /^##\s/.test(line))
       .map((line) => line.replace(/^##\s+/, '').trim())
@@ -3023,12 +3037,18 @@ export class IdeChatAgent {
   private async toolGenerateDesignDoc(input: Record<string, unknown>): Promise<ToolResult> {
     const prompt = String(input.prompt ?? '').replace(/\r\n/g, '\n').trim()
     if (prompt.length < 8) throw new Error('Describe the project in 3-4 lines first.')
-    const result = await generateDesignFromPlan(prompt, () => undefined)
-    if (!result.ok || !result.doc) {
-      throw new Error(result.error ?? 'Could not generate the design document.')
-    }
-    const saved = await this.saveGeneratedDesign(result.doc)
-    const headings = result.doc
+    const { result, saved } = await this.withDesignActivity(async () => {
+      const result = await generateDesignFromPlan(
+        prompt,
+        () => undefined,
+        await designContextSources(this.designRoot(), prompt)
+      )
+      if (!result.ok || !result.doc) {
+        throw new Error(result.error ?? 'Could not generate the design document.')
+      }
+      return { result, saved: await this.saveGeneratedDesign(result.doc) }
+    })
+    const headings = (result.doc ?? '')
       .split('\n')
       .filter((line) => /^##\s/.test(line))
       .map((line) => line.replace(/^##\s+/, '').trim())
@@ -3058,7 +3078,8 @@ export class IdeChatAgent {
       undefined,
       (approvalId, command, cwd) => this.requestApproval(approvalId, command, cwd),
       this.knowledgeDir,
-      this.sessionMemory
+      this.sessionMemory,
+      this.beginDesignActivity
     )
     this.childAgents.add(child)
     try {
@@ -3212,6 +3233,15 @@ export class IdeChatAgent {
     }
   }
 
+  private async withDesignActivity<T>(work: () => Promise<T>): Promise<T> {
+    const end = this.beginDesignActivity?.()
+    try {
+      return await work()
+    } finally {
+      end?.()
+    }
+  }
+
   private designRoot(): string | null {
     return this.activeRoot ?? this.roots[0] ?? null
   }
@@ -3353,12 +3383,28 @@ function buildUserMessage(
   }
   const attachmentParts = attachmentMessageParts(attachments)
   if (attachmentParts.notes.length) {
+    const hasPasted = attachments.some((attachment) => attachment.pasted)
+    const hasFiles = attachments.some((attachment) => !attachment.pasted)
+    const heading =
+      hasPasted && !hasFiles
+        ? 'Attached pasted text:'
+        : hasPasted
+          ? 'Attached diagrams, documents and pasted text:'
+          : 'Attached diagrams and documents:'
+    const guidance =
+      hasPasted && !hasFiles
+        ? 'Use the pasted text as the user supplied it. If the user asks for a design, requirements or plan update, fold the relevant details into the saved design document with explicit requirement IDs.'
+        : 'Use the attached pasted text, images, extracted document text and saved attachment files (under .smartide/attachments) for the design, requirements, BRD or plan. For a RAG bot or document-grounded build, default to knowledge/ as the project document directory (PDF, DOCX, DOC, Markdown, TXT ingest, hybrid vector + keyword/BM25 search with citations, and an MCP search_docs tool) and reference or ingest the saved uploads.'
     parts.push(
-      `Attached diagrams and documents:\n${attachmentParts.notes.map((note) => `- ${note}`).join('\n')}\nUse the attached images, extracted document text and saved attachment files (under .smartide/attachments) for the design, requirements, BRD or plan. For a RAG bot or document-grounded build, default to knowledge/ as the project document directory (PDF, DOCX, DOC, Markdown, TXT ingest, hybrid vector + keyword/BM25 search with citations, and an MCP search_docs tool) and reference or ingest the saved uploads.`
+      `${heading}\n${attachmentParts.notes.map((note) => `- ${note}`).join('\n')}\n${guidance}`
     )
   }
   for (const item of attachmentParts.inlineTexts) {
-    const label = item.document ? 'Attached document text' : 'Diagram source'
+    const label = item.pasted
+      ? 'Pasted text'
+      : item.document
+        ? 'Attached document text'
+        : 'Diagram source'
     parts.push(
       `${label}: ${item.name}${item.path ? ` (${item.path})` : ''}:\n~~~\n${item.text}\n~~~`
     )

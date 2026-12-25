@@ -13,6 +13,7 @@ test('args run print mode with streaming json and no session persistence', () =>
   const args = buildClaudeCliArgs('sonnet')
   assert.ok(args.includes('-p'))
   assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json')
+  assert.ok(args.includes('--include-partial-messages'))
   assert.ok(args.includes('--verbose'))
   assert.equal(args[args.indexOf('--model') + 1], 'sonnet')
   assert.ok(args.includes('--no-session-persistence'))
@@ -45,15 +46,23 @@ test('buildClaudeCliImagePrompt lists multiple screenshots oldest first', () => 
   assert.match(multi, /answer me$/)
 })
 
-test('child env drops API billing credentials but keeps everything else', () => {
+test('child env drops provider, cloud and token credentials but keeps standard env', () => {
   const env = cleanClaudeEnv({
     ANTHROPIC_API_KEY: 'sk-ant-test',
     ANTHROPIC_AUTH_TOKEN: 'token',
+    GITLAB_TOKEN: 'glpat-test',
+    OPENROUTER_API_KEY: 'sk-or-test',
+    AWS_SECRET_ACCESS_KEY: 'aws-test',
+    PG_URL: 'postgres://user:pass@db/app',
     PATH: '/usr/bin',
     HOME: '/home/me'
   })
   assert.equal(env.ANTHROPIC_API_KEY, undefined)
   assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined)
+  assert.equal(env.GITLAB_TOKEN, undefined)
+  assert.equal(env.OPENROUTER_API_KEY, undefined)
+  assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined)
+  assert.equal(env.PG_URL, undefined)
   assert.equal(env.PATH, '/usr/bin')
   assert.equal(env.HOME, '/home/me')
 })

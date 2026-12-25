@@ -534,7 +534,7 @@ export function IdeApp(): ReactElement {
         const file = await window.smartide.readFile(entry.path)
         if (file) {
           loadNonceRef.current += 1
-          setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current })
+          setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current, deferred: file.deferred })
           setNotice(null)
         }
       }
@@ -1070,7 +1070,7 @@ export function IdeApp(): ReactElement {
               .then((file) => {
                 if (!file) return
                 loadNonceRef.current += 1
-                setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current })
+                setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current, deferred: file.deferred })
                 setNotice(null)
               })
               .catch((err: unknown) => setNotice(cleanError(err)))
@@ -1088,7 +1088,7 @@ export function IdeApp(): ReactElement {
               .then((file) => {
                 if (!file) return
                 loadNonceRef.current += 1
-                setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current })
+                setLoad({ text: file.content, path: file.path, name: file.name, nonce: loadNonceRef.current, deferred: file.deferred })
                 setNotice(null)
               })
               .catch((err: unknown) => setNotice(cleanError(err)))

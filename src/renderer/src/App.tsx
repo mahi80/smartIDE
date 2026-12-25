@@ -50,6 +50,15 @@ const MODE_TITLE: Record<Mode, string> = {
 }
 
 const MESSAGES_SIZE_KEY = 'smartide.overlay.messages.v1'
+const INTERVIEW_ASSISTANT_KEY = 'smartide.interview.assistant.v1'
+
+function readInterviewAssistantOn(): boolean {
+  try {
+    return window.localStorage.getItem(INTERVIEW_ASSISTANT_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
 
 interface MessagesSize {
   height: number
@@ -137,7 +146,8 @@ export default function App(): ReactElement {
   const [transcriptPath, setTranscriptPath] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
   const [level, setLevel] = useState(0)
-  const [autoAnswer, setAutoAnswer] = useState(true)
+  const [interviewOn, setInterviewOn] = useState(readInterviewAssistantOn)
+  const [autoAnswer, setAutoAnswer] = useState(readInterviewAssistantOn)
   const [listenNotice, setListenNotice] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorSnapshot | null>(null)
   const [codeOpen, setCodeOpen] = useState(false)
@@ -163,6 +173,7 @@ export default function App(): ReactElement {
   const youListenerRef = useRef<MicListener | null>(null)
   const lastYouLineRef = useRef<{ text: string; at: number } | null>(null)
   const startingRef = useRef(false)
+  const interviewOnRef = useRef(interviewOn)
   const autoAnswerRef = useRef(false)
   const modeRef = useRef<Mode>('explain')
   const busyRef = useRef(false)
@@ -171,6 +182,7 @@ export default function App(): ReactElement {
   const pendingSolveRef = useRef<string | null>(null)
   const interviewerCommandRef = useRef<(command: InterviewerCommand) => void>(() => undefined)
 
+  interviewOnRef.current = interviewOn
   autoAnswerRef.current = autoAnswer
   modeRef.current = mode
   busyRef.current = busy
@@ -301,6 +313,15 @@ export default function App(): ReactElement {
 
   useEffect(() => {
     try {
+      if (interviewOn) window.localStorage.removeItem(INTERVIEW_ASSISTANT_KEY)
+      else window.localStorage.setItem(INTERVIEW_ASSISTANT_KEY, '0')
+    } catch {
+      /* storage unavailable */
+    }
+  }, [interviewOn])
+
+  useEffect(() => {
+    try {
       if (messagesSize == null) window.localStorage.removeItem(MESSAGES_SIZE_KEY)
       else window.localStorage.setItem(MESSAGES_SIZE_KEY, JSON.stringify(messagesSize))
     } catch {
@@ -398,7 +419,7 @@ export default function App(): ReactElement {
     void window.smartide.transcript.markAnswered(item.id).catch((error) => {
       setListenNotice(`Could not update the transcript: ${cleanError(error)}`)
     })
-    void window.smartide.answerCall(item.text, 'explain')
+    void window.smartide.answerCall(item.text, 'explain', interviewOnRef.current)
   }
 
   const answerCodingTask = (text: string): void => {
@@ -410,7 +431,7 @@ export default function App(): ReactElement {
       return
     }
     setListenNotice('Coding task detected — answering with code and tests.')
-    void window.smartide.answerCall(text, 'solve')
+    void window.smartide.answerCall(text, 'solve', false)
   }
 
   useEffect(() => {
@@ -573,6 +594,10 @@ export default function App(): ReactElement {
         }
       )
       if (!listener.active) return
+      if (modeRef.current === 'explain' && !interviewOnRef.current) {
+        listener.stop()
+        return
+      }
       listenerRef.current = listener
       setListening(true)
       if (modeRef.current === 'plan') {
@@ -604,14 +629,47 @@ export default function App(): ReactElement {
       setListenNotice('Listening is off in P. Switch to E to transcribe or S for code answers.')
       return
     }
-    if (listenerRef.current) stopListening()
-    else void startListening()
+    if (listenerRef.current) {
+      stopListening()
+      if (modeRef.current === 'explain') {
+        interviewOnRef.current = false
+        setInterviewOn(false)
+      }
+    } else {
+      if (modeRef.current === 'explain') {
+        interviewOnRef.current = true
+        setInterviewOn(true)
+      }
+      void startListening()
+    }
+  }
+
+  const toggleInterviewAssistant = (): void => {
+    if (interviewOn && autoAnswer) {
+      interviewOnRef.current = false
+      autoAnswerRef.current = false
+      setInterviewOn(false)
+      setAutoAnswer(false)
+      pendingCallRef.current = null
+      pendingSolveRef.current = null
+      stopListening()
+      if (busyRef.current) void window.smartide.cancel()
+      return
+    }
+    interviewOnRef.current = true
+    autoAnswerRef.current = true
+    setInterviewOn(true)
+    setAutoAnswer(true)
+    setListenNotice(null)
+    if (modeRef.current !== 'plan') void startListening()
   }
 
   interviewerCommandRef.current = (command: InterviewerCommand): void => {
     if (command.type === 'toggle-listening') toggleListening()
-    else if (command.type === 'set-auto-answer') setAutoAnswer(command.value)
-    else if (command.type === 'answer') answerFromCall(command.item)
+    else if (command.type === 'set-auto-answer') {
+      autoAnswerRef.current = command.value
+      setAutoAnswer(command.value)
+    } else if (command.type === 'answer') answerFromCall(command.item)
   }
 
   useEffect(() => {
@@ -640,13 +698,17 @@ export default function App(): ReactElement {
 
   useEffect(() => {
     if (mode === 'plan') return
+    if (mode === 'explain' && !interviewOnRef.current) {
+      stopListening()
+      return
+    }
     const timer = window.setTimeout(() => {
       void startListening()
     }, 300)
     return () => window.clearTimeout(timer)
     // startListening reads the live mode through modeRef.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode])
+  }, [mode, interviewOn])
 
   useEffect(() => {
     if (mode === 'plan') stopListening()
@@ -928,6 +990,8 @@ export default function App(): ReactElement {
             transcript={callItems}
             ready={transcriptReady}
             lastAnswer={lastAnswer}
+            interviewOn={interviewOn && autoAnswer}
+            onToggleInterview={toggleInterviewAssistant}
           />
         )}
 

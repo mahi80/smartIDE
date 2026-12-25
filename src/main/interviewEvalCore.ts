@@ -165,7 +165,7 @@ function cleanSectionBody(body: string): string {
     }
     if (!trimmed) continue
     if (inFence) continue
-    if (/^[-*+]\s+[^:]{1,90}:\s*$/.test(trimmed)) continue
+    if (/^[-*+]\s+.*:\s*$/.test(trimmed)) continue
     if (/^\{\{[^}]+\}\}$/.test(trimmed)) continue
     lines.push(trimmed)
   }
@@ -184,7 +184,7 @@ const DESIGN_TOPICS: Array<{ match: RegExp; ask: string }> = [
   { match: /tools? and tool policy|tool policy|tools and/i, ask: 'How do you govern and validate tool calls?' },
   { match: /security|privacy|governance/i, ask: 'How do you handle security, privacy and governance?' },
   { match: /human-in-the-loop|reviewer|workspace/i, ask: 'How does the human-in-the-loop review work?' },
-  { match: /evaluation|eval\b/i, ask: 'How do you evaluate the system and its quality?' },
+  { match: /\bevaluation\b|\beval\b/i, ask: 'How do you evaluate the system and its quality?' },
   { match: /failure|resilien/i, ask: 'How does the system handle failures and stay resilient?' },
   { match: /observability|operations/i, ask: 'How do you handle observability and operations?' },
   { match: /non-functional|sizing/i, ask: 'How does the design meet its non-functional requirements?' },

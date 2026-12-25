@@ -1,7 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  buildDesignCodebaseQaPrompt,
   buildDesignRevisePrompt,
+  cleanDesignAnswer,
+  DESIGN_CODEBASE_QA_SYSTEM,
   DESIGN_DOC_END,
   DESIGN_DOC_START,
   parseRevisedDesign
@@ -55,4 +58,26 @@ test('rejects replies without a markdown document', () => {
   assert.equal(parseRevisedDesign(''), null)
   assert.equal(parseRevisedDesign('I cannot change the document.'), null)
   assert.equal(parseRevisedDesign(`${DESIGN_DOC_START}\nshort\n${DESIGN_DOC_END}`), null)
+})
+
+test('builds a read-only codebase question prompt and strips document wrappers from answers', () => {
+  const prompt = buildDesignCodebaseQaPrompt(
+    'Where is calculateTotal used?',
+    '## Complete workspace index\nsrc/cart.ts\n@@ src/cart.ts:1-3\n1: export function calculateTotal() {}',
+    '# Design\n\nOld content'
+  )
+  assert.match(prompt, /Workspace codebase context:/)
+  assert.match(prompt, /src\/cart\.ts:1-3/)
+  assert.match(prompt, /Question about the workspace codebase/)
+  assert.match(prompt, /Where is calculateTotal used\?/)
+  assert.match(prompt, /Current design document \(reference only/)
+  assert.match(DESIGN_CODEBASE_QA_SYSTEM, /read-only question-answering mode/)
+  assert.match(DESIGN_CODEBASE_QA_SYSTEM, /path:line or path:start-end/)
+  assert.match(DESIGN_CODEBASE_QA_SYSTEM, /do not output a document wrapper/i)
+
+  assert.equal(cleanDesignAnswer('  The function is in src/cart.ts:1.  '), 'The function is in src/cart.ts:1.')
+  assert.equal(
+    cleanDesignAnswer(`See src/cart.ts:1.\n${DESIGN_DOC_START}\n# Design\n${DESIGN_DOC_END}`),
+    'See src/cart.ts:1.'
+  )
 })

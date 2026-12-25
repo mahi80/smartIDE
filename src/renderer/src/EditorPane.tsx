@@ -23,7 +23,7 @@ import { yaml } from '@codemirror/lang-yaml'
 import { oneDark } from '@codemirror/theme-one-dark'
 import type { EditorSnapshot, HighlightTarget, PythonResult } from '../../shared/types'
 import { aiCompletion } from './aiComplete'
-import { CsvTable, JsonlTable } from './DataViews'
+import { CsvTable, FileDataTable, JsonlTable } from './DataViews'
 import { MarkdownLite } from './MarkdownLite'
 import { NotebookView } from './NotebookView'
 import { PdfViewer } from './PdfViewer'
@@ -44,6 +44,7 @@ export interface EditorLoad {
   name: string
   nonce: number
   binaryBase64?: string
+  deferred?: boolean
 }
 
 export interface EditorRead {
@@ -71,6 +72,7 @@ interface TabInfo {
   dirty: boolean
   mode: TabMode
   binaryBase64?: string
+  deferred?: boolean
 }
 
 const kernelCompletions: CompletionSource = async (context) => {
@@ -593,7 +595,8 @@ export function EditorPane({
     path: string | null,
     text: string,
     dirty: boolean,
-    binaryBase64?: string
+    binaryBase64?: string,
+    deferred = false
   ): void => {
     let name = rawName
     if (!path) {
@@ -615,7 +618,8 @@ export function EditorPane({
       path,
       dirty,
       mode: defaultMode(name),
-      ...(binaryBase64 ? { binaryBase64 } : {})
+      ...(binaryBase64 ? { binaryBase64 } : {}),
+      ...(deferred ? { deferred: true } : {})
     }
     statesRef.current.set(id, makeState(tab, text))
     commitTabs([...tabsRef.current, tab])
@@ -788,7 +792,7 @@ export function EditorPane({
         activateTab(existing.id)
         return
       }
-      addTab(load.name, load.path, load.text, false, load.binaryBase64)
+      addTab(load.name, load.path, load.text, false, load.binaryBase64, load.deferred)
       return
     }
     const active = tabsRef.current.find((tab) => tab.id === activeIdRef.current)
@@ -812,7 +816,7 @@ export function EditorPane({
   useEffect(() => {
     return window.smartide.onFileChanged((info) => {
       const tab = tabsRef.current.find((entry) => entry.path === info.path)
-      if (!tab) return
+      if (!tab || tab.deferred) return
       if (tab.id === activeIdRef.current) {
         const view = viewRef.current
         if (!view) return
@@ -850,6 +854,11 @@ export function EditorPane({
   const run = async (): Promise<void> => {
     const view = viewRef.current
     if (!view || runningRef.current) return
+    const activeRunTab = tabsRef.current.find((entry) => entry.id === activeIdRef.current)
+    if (activeRunTab?.deferred) {
+      flash('Large data tables open in paged read-only view.')
+      return
+    }
     const selection = view.state.selection.main
     const code = selection.empty
       ? view.state.doc.toString()
@@ -884,7 +893,7 @@ export function EditorPane({
         activateTab(existing.id)
         return
       }
-      addTab(file.name, file.path, file.content, false, file.binaryBase64)
+      addTab(file.name, file.path, file.content, false, file.binaryBase64, file.deferred)
       flash(`Opened ${file.name}`)
     } catch (error) {
       flash(`Open failed: ${cleanError(error)}`)
@@ -897,6 +906,10 @@ export function EditorPane({
     if (!view || !tab) return
     if (tab.mode === 'pdf') {
       flash('PDF files are shown read-only.')
+      return
+    }
+    if (tab.deferred) {
+      flash('Large data tables open in paged read-only view.')
       return
     }
     try {
@@ -1058,13 +1071,16 @@ export function EditorPane({
               >
                 Table
               </button>
-              <button
-                className={mode === 'edit' ? 'on' : undefined}
-                onClick={() => setTabMode('edit')}
-                title="Edit the raw text"
-              >
-                Raw
-              </button>
+              {!activeTab?.deferred && (
+                <button
+                  className={mode === 'edit' ? 'on' : undefined}
+                  onClick={() => setTabMode('edit')}
+                  title="Edit the raw text"
+                >
+                  Raw
+                </button>
+              )}
+              {activeTab?.deferred && <span className="editor-badge">Paged</span>}
             </>
           )}
           {markdownTab && (
@@ -1137,7 +1153,9 @@ export function EditorPane({
           </div>
         )}
         {mode === 'table' && activeTab && (
-          jsonlTab ? (
+          activeTab.path && !activeTab.dirty ? (
+            <FileDataTable key={activeTab.path} path={activeTab.path} name={activeTab.name} />
+          ) : jsonlTab ? (
             <JsonlTable text={viewText} name={activeTab.name} />
           ) : (
             <CsvTable text={viewText} name={activeTab.name} />

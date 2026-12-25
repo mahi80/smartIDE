@@ -2,10 +2,14 @@ import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+  DESIGN_FIRST_RESPONSE_TIMEOUT_MS,
   FirstResponseTimeoutError,
+  INTERVIEW_FIRST_RESPONSE_TIMEOUT_MS,
   ProviderFallbackError,
   answerProviderOrder,
+  designFirstResponseTimeoutMs,
   firstResponseTimeoutMs,
+  interviewFirstResponseTimeoutMs,
   resetProviderHealth,
   runAttempt,
   runWithFallback,
@@ -42,6 +46,14 @@ test('firstResponseTimeoutMs defaults and honors the env override', () => {
   }
 })
 
+test('only live interview answers keep the short 6s provider swap', () => {
+  assert.equal(interviewFirstResponseTimeoutMs(), INTERVIEW_FIRST_RESPONSE_TIMEOUT_MS)
+  assert.equal(INTERVIEW_FIRST_RESPONSE_TIMEOUT_MS, 6_000)
+  assert.equal(designFirstResponseTimeoutMs(), DESIGN_FIRST_RESPONSE_TIMEOUT_MS)
+  assert.ok(DESIGN_FIRST_RESPONSE_TIMEOUT_MS > INTERVIEW_FIRST_RESPONSE_TIMEOUT_MS)
+  assert.ok(firstResponseTimeoutMs() > INTERVIEW_FIRST_RESPONSE_TIMEOUT_MS)
+})
+
 test('falls back as soon as the first provider does not respond', async () => {
   const started: string[] = []
   const controller = new AbortController()
@@ -71,6 +83,30 @@ test('falls back as soon as the first provider does not respond', async () => {
   assert.deepEqual(started, ['started', 'openrouter'])
   assert.deepEqual(transitions, ['Qoder->OpenRouter'])
   assert.ok(Date.now() - startedAt < 2000)
+})
+
+test('maxAttemptTimeoutMs caps a longer provider-specific timeout', async () => {
+  const startedAt = Date.now()
+  const result = await runWithFallback(
+    [
+      { label: 'Claude Code', timeoutMs: 5_000, run: hanging([]).run },
+      {
+        label: 'OpenRouter',
+        run: async (guard) => {
+          guard.responded()
+          return 'quick fallback'
+        }
+      }
+    ],
+    {
+      timeoutMs: 1_000,
+      maxAttemptTimeoutMs: 50,
+      signal: new AbortController().signal
+    }
+  )
+  assert.equal(result.value, 'quick fallback')
+  assert.equal(result.label, 'OpenRouter')
+  assert.ok(Date.now() - startedAt < 1_000)
 })
 
 test('falls back immediately on an error before any output', async () => {

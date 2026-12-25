@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import type { ModelOption } from '../shared/types'
+import { cleanChildEnv } from './childEnv.ts'
 
 const CLAUDE_MISSING =
   'Claude Code CLI not found. Install Claude Code, or set SMARTIDE_CLAUDE_CLI to the claude executable.'
@@ -66,10 +67,7 @@ export function listClaudeCliModels(): ModelOption[] {
 
 // A subscription login must win over any API key exported for other tools.
 export function cleanClaudeEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...base }
-  delete env.ANTHROPIC_API_KEY
-  delete env.ANTHROPIC_AUTH_TOKEN
-  return env
+  return cleanChildEnv(base)
 }
 
 function stripAnsi(text: string): string {
@@ -115,6 +113,7 @@ export function buildClaudeCliArgs(
     '-p',
     '--output-format',
     'stream-json',
+    '--include-partial-messages',
     '--verbose',
     '--model',
     model,
@@ -144,6 +143,8 @@ export interface ClaudeCliRunOptions {
   imagePaths?: string[]
   mcpServers?: Record<string, ClaudeMcpServer>
   onText?: (text: string) => void
+  /** Fires when the CLI's stream starts producing model output, before a full text block exists. */
+  onActivity?: () => void
   timeoutMs?: number
 }
 
@@ -207,8 +208,19 @@ export function startClaudeCliRun(options: ClaudeCliRunOptions): ClaudeCliRun {
   let stderr = ''
   let cancelled = false
   let finished = false
+  let activitySent = false
   let timer: NodeJS.Timeout | null = null
   let killTimer: NodeJS.Timeout | null = null
+
+  const signalActivity = (): void => {
+    if (activitySent) return
+    activitySent = true
+    try {
+      options.onActivity?.()
+    } catch {
+      // activity callbacks must not break the stream parser
+    }
+  }
 
   const send = (text: string): void => {
     if (!text) return
@@ -261,10 +273,26 @@ export function startClaudeCliRun(options: ClaudeCliRunOptions): ClaudeCliRun {
         is_error?: boolean
         result?: unknown
         message?: { content?: unknown }
+        event?: {
+          type?: string
+          delta?: { type?: string; thinking?: unknown; text?: unknown }
+        }
       }
       try {
         event = JSON.parse(trimmed) as typeof event
       } catch {
+        return
+      }
+
+      if (event.type === 'stream_event' && event.event) {
+        const inner = event.event
+        if (
+          inner.type === 'message_start' ||
+          inner.type === 'content_block_start' ||
+          inner.type === 'content_block_delta'
+        ) {
+          signalActivity()
+        }
         return
       }
 

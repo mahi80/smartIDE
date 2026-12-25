@@ -129,8 +129,8 @@ export function formatDesignSourcesForPrompt(
   options: DesignSourcesPromptOptions = {}
 ): string {
   if (!sources.length) return ''
-  const frSection = options.frSection ?? 11
-  const nfrSection = options.nfrSection ?? 12
+  const frSection = options.frSection ?? 12
+  const nfrSection = options.nfrSection ?? 13
   const nfrCount = options.nfrCount ?? 4
   const blocks = sources
     .map(
@@ -138,5 +138,5 @@ export function formatDesignSourcesForPrompt(
         `### ${source.name} (${source.chars.toLocaleString('en-US')} chars${source.truncated ? ', truncated' : ''}${source.ocr ? ', OCR' : ''})\n${source.text}`
     )
     .join('\n\n')
-  return `Attached source documents (BRD, emails, meeting notes, transcripts). Treat them as primary requirement sources alongside the project prompt. Extract every requirement, constraint, actor, data field, integration and non-functional target they contain and carry them through the design document: map them into the numbered requirement sections ${frSection} and ${nfrSection}, keeping the template FR-1..FR-3 and NFR-1..NFR-${nfrCount} lines and appending FR-4, FR-5, ... and NFR-${nfrCount + 1}, ... when the sources need more. Cite the source name in brackets where useful. Do not invent requirements that are absent from both the project prompt and these sources.\n\n${blocks}`
+  return `Attached source documents (BRD, emails, meeting notes, transcripts) and workspace files referenced by the prompt. Treat them as primary requirement sources alongside the project prompt. Extract every requirement, constraint, actor, data field, integration and non-functional target they contain and carry them through the design document: map them into the numbered requirement sections ${frSection} and ${nfrSection}, keeping the template FR-1..FR-3 and NFR-1..NFR-${nfrCount} lines and appending FR-4, FR-5, ... and NFR-${nfrCount + 1}, ... when the sources need more. Cite the source name in brackets where useful. If the project prompt only asks to read, check or use one of these files (for example "check task.md"), the file contents are the actual project requirements to design for; summarize that actual ask under "### Ask interpretation" and do not design a utility that merely reads or checks the file. Follow the supplied data format: when a prepared corpus is supplied (for example JSONL such as data/corpus.jsonl), make that the primary ingestion path and do not require PDF/DOCX loaders unless those formats are supplied or requested. Include a concrete working slice with fixtures/mocks and run instructions derived from the brief, and do not invent precise numeric targets as facts (mark them as proposed targets or assumptions). Do not invent unrelated product requirements that are absent from both the project prompt and these sources; template-driven enterprise defaults must be marked as assumptions or optional hardening.\n\n${blocks}`
 }

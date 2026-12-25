@@ -743,14 +743,34 @@ html[data-theme='light'] .inline-code {
 html[data-theme='light'] .sheet,
 html[data-theme='light'] .ide-sheet,
 html[data-theme='light'] .design-sheet,
+html[data-theme='light'] .design-editor-dialog,
 html[data-theme='light'] .runs-main,
 html[data-theme='light'] .editor-preview,
 html[data-theme='light'] .editor-mirror {
   background: #ffffff;
 }
 
-html[data-theme='light'] .scrim {
+html[data-theme='light'] .scrim,
+html[data-theme='light'] .design-editor-scrim {
   background: rgba(15, 23, 42, 0.32);
+}
+
+html[data-theme='light'] .design-editor-side .design-ask {
+  background: rgba(241, 244, 248, 0.85);
+}
+
+html[data-theme='light'] .design-editor-side .design-ask-panel {
+  background: rgba(255, 255, 255, 0.75);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+html[data-theme='light'] .design-editor-side .design-ask-item {
+  background: rgba(15, 23, 42, 0.035);
+}
+
+html[data-theme='light'] .design-editor-side .design-ask-text,
+html[data-theme='light'] .design-editor-side .design-ask-panel-head strong {
+  color: #24292f;
 }
 
 html[data-theme='light'] .ide-tree::-webkit-scrollbar-thumb,
@@ -1005,3 +1025,12 @@ html[data-theme='light'] .maya-asked-text { color: #24292f; }
 html[data-theme='light'] .interview-line.you,
 html[data-theme='light'] .interview-line.you:hover { border-color: rgba(29, 62, 205, 0.32); background: rgba(112, 134, 229, 0.10); }
 html[data-theme='light'] .interview-line .badge.you { color: #2847c8; }
+html[data-theme='light'] .design-chat-msg.answer { color: #24292f; background: rgba(112, 134, 229, 0.10); border: 1px solid rgba(29, 62, 205, 0.24); }
+html[data-theme='light'] .design-chat-modes select { color: #24292f; background: rgba(15, 23, 42, 0.07); border: 1px solid var(--line); }
+html[data-theme='light'] .data-table-view { background: #eceef4; }
+html[data-theme='light'] .data-table-bar { color: #57606a; background: #e6e9ef; border-bottom: 1px solid var(--line); }
+html[data-theme='light'] .data-table-range { color: #24292f; }
+html[data-theme='light'] .data-table-controls button,
+html[data-theme='light'] .data-table-error button { color: #24292f; background: #f4f6f9; border: 1px solid var(--line); }
+html[data-theme='light'] .data-table-controls select,
+html[data-theme='light'] .data-table-controls input { color: #24292f; background: #f4f6f9; border: 1px solid var(--line); }
