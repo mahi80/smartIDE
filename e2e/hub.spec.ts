@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, makeProject, openProject, test, userDataDir, type SmartIde } from './support/app'
+import { expect, makeProject, openProject, test, userDataDir, type SmartIde, openMayaChat, openMayaAgent, closeMayaPanel } from './support/app'
 
 function userDataFile(smart: SmartIde, name: string): string {
   return join(userDataDir(smart.home), name)
@@ -47,6 +47,7 @@ function composer(smart: SmartIde) {
 }
 
 async function ask(smart: SmartIde, text: string): Promise<void> {
+  await openMayaChat(smart)
   await composer(smart).fill(text)
   await composer(smart).press('Enter')
 }
@@ -205,6 +206,7 @@ test.describe('Hub — plugins marketplace', () => {
     expect(JSON.stringify(withSkill.system)).toContain('### Skill: changelog')
 
     // Disabling removes it from prompts.
+    await closeMayaPanel(smart)
     const hub2 = await openHubTab(smart, 'Plugins')
     const card2 = hub2.locator('.hub-card').filter({ hasText: 'Changelog Writer' })
     await card2.getByRole('button', { name: 'Disable' }).click()
@@ -223,6 +225,7 @@ test.describe('Hub — plugins marketplace', () => {
     expect(JSON.stringify(withoutSkill.system)).not.toContain('### Skill: changelog')
 
     // Re-enable then uninstall: files and registry entries are removed.
+    await closeMayaPanel(smart)
     const hub3 = await openHubTab(smart, 'Plugins')
     const card3 = hub3.locator('.hub-card').filter({ hasText: 'Changelog Writer' })
     await card3.getByRole('button', { name: 'Enable' }).click()
@@ -995,6 +998,7 @@ test.describe('voice mode', () => {
     smart
   }) => {
     await openProject(smart, makeProject({ 'a.py': '' }))
+    await openMayaChat(smart)
     await smart.ide.evaluate(() => {
       Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
         configurable: true,
@@ -1016,6 +1020,7 @@ test.describe('voice mode', () => {
 
   test('toggles listening, speaks the reply aloud and stops cleanly', async ({ smart, fake }) => {
     await openProject(smart, makeProject({ 'a.py': '' }))
+    await openMayaChat(smart)
     fake.reply('Voice reply is ready.')
     await smart.ide.evaluate(() => {
       const w = window as any
@@ -1079,22 +1084,12 @@ test.describe('Design tab in the assistant', () => {
     const root = makeProject({ 'a.py': '' })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
-    const viewTabs = dock.getByRole('tablist', { name: 'Assistant view' })
-    await expect(viewTabs.getByRole('tab')).toHaveText(['Design', 'Chat'])
-    await expect(viewTabs.getByRole('tab', { name: 'Chat' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
-    await viewTabs.getByRole('tab', { name: 'Design' }).click()
-    await expect(viewTabs.getByRole('tab', { name: 'Design' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
+    await expect(dock.locator('.design-workspace')).toBeVisible()
     await expect(dock.locator('.chat-compose')).toHaveCount(0)
 
     // Plan is the first tab and the default; Design comes next.
     const designTabs = dock.locator('.design-tabs').getByRole('button')
-    await expect(designTabs).toHaveText(['Plan', 'Design', 'Acceptance', 'Eval'])
+    await expect(designTabs).toHaveText(['Plan', 'Design', 'Acceptance'])
     await expect(designTabs.first()).toHaveAttribute('aria-pressed', 'true')
     await expect(dock.getByLabel('Plan prompt')).toBeVisible()
     await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
@@ -1116,6 +1111,24 @@ test.describe('Design tab in the assistant', () => {
     await expect(row).toBeVisible()
     await expect(row).toContainText('Users can create tasks.')
 
+    await dock.getByRole('button', { name: 'Open editor' }).click()
+    const acceptanceDialog = smart.ide.getByRole('dialog', { name: 'Acceptance criteria editor' })
+    await expect(acceptanceDialog).toBeVisible()
+    await expect(acceptanceDialog.locator('.design-chat-large')).toBeVisible()
+    await expect(acceptanceDialog.getByLabel('Design change request')).toBeVisible()
+    const requirementText = acceptanceDialog.getByLabel('Requirement FR-1 text')
+    await expect(requirementText).toHaveValue('Users can create tasks.')
+    await requirementText.fill('Users can create and prioritize tasks.')
+    await expect(acceptanceDialog.locator('.design-state')).toHaveText('Unsaved changes')
+    await acceptanceDialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(acceptanceDialog.locator('.design-state')).toHaveText(/^Saved /)
+    await expect(requirementText).toHaveValue('Users can create and prioritize tasks.')
+    const savedAfterEdit = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
+    expect(savedAfterEdit.text).toContain('FR-1 Users can create and prioritize tasks.')
+    await acceptanceDialog.getByRole('button', { name: 'Close acceptance editor' }).click()
+    await expect(acceptanceDialog).toHaveCount(0)
+    await expect(row).toContainText('Users can create and prioritize tasks.')
+
     fake.reply(
       '# Task Tracker\n\n## 1. Requirements\n- FR-1 Users can create tasks.\n- FR-2 Users can complete tasks.\n'
     )
@@ -1128,15 +1141,24 @@ test.describe('Design tab in the assistant', () => {
     await expect(dock.getByLabel('Design document')).toHaveValue(/# Task Tracker/)
     await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
 
-    await dock.locator('.design-tabs').getByRole('button', { name: 'Eval', exact: true }).click()
-    await expect(dock.locator('.eval-panel .eval-head')).toBeVisible()
-
-    await viewTabs.getByRole('tab', { name: 'Chat' }).click()
-    await expect(dock.locator('.chat-compose textarea')).toBeVisible()
-    await expect(viewTabs.getByRole('tab', { name: 'Chat' })).toHaveAttribute(
+    await openMayaChat(smart)
+    const maya = smart.ide.getByRole('dialog', { name: 'Maya' })
+    const mayaTabs = maya.getByRole('tablist', { name: 'Maya assistant view' })
+    await expect(mayaTabs.getByRole('tab')).toHaveText(['Agent', 'Chat', 'Eval'])
+    await expect(mayaTabs.getByRole('tab', { name: 'Chat' })).toHaveAttribute(
       'aria-selected',
       'true'
     )
+    await expect(maya.locator('.chat-compose textarea')).toBeVisible()
+
+    await mayaTabs.getByRole('tab', { name: 'Eval', exact: true }).click()
+    await expect(maya.locator('.eval-panel .eval-head')).toBeVisible()
+
+    await maya.getByRole('button', { name: 'Turn interview assistant off' }).click()
+    await expect(maya.locator('.maya-view-tabs')).toHaveCount(0)
+    await expect(maya.locator('.maya-see')).toBeVisible()
+    await maya.getByRole('button', { name: 'Turn interview assistant on' }).click()
+    await expect(maya.locator('.maya-view-tabs')).toBeVisible()
   })
 
   test('reads a referenced workspace task file and shows Maya working while generating', async ({
@@ -1149,7 +1171,6 @@ test.describe('Design tab in the assistant', () => {
     })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
-    await dock.getByRole('tab', { name: 'Design' }).click()
     await dock.getByLabel('Plan prompt').fill('can u check task.md from current')
     fake.enqueue({
       blocks: [
@@ -1207,7 +1228,6 @@ test.describe('Design tab in the assistant', () => {
     const root = makeProject({ 'TASK.md': task })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
-    await dock.getByRole('tab', { name: 'Design' }).click()
     await dock.getByLabel('Plan prompt').fill('check TASK.md')
     await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
     const editor = dock.getByLabel('Design document')
@@ -1289,7 +1309,6 @@ test.describe('Design tab in the assistant', () => {
     const root = makeProject({ 'TASK.md': task })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
-    await dock.getByRole('tab', { name: 'Design' }).click()
     await dock.getByLabel('Plan prompt').fill('check TASK.md')
     await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
     const editor = dock.getByLabel('Design document')
@@ -1522,7 +1541,6 @@ test.describe('Design tab in the assistant', () => {
     })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
-    await dock.getByRole('tab', { name: 'Design' }).click()
     await dock.getByLabel('Plan prompt').fill('check TASK.md')
     await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
     const editor = dock.getByLabel('Design document')
@@ -1750,7 +1768,6 @@ test.describe('Design tab in the assistant', () => {
     const root = makeProject({ 'TASK.md': '# Support triage\n\nSummarize tickets.\n' })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
-    await dock.getByRole('tab', { name: 'Design' }).click()
     await dock.getByLabel('Plan prompt').fill('check TASK.md')
     await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
     await dock
@@ -1815,7 +1832,6 @@ test.describe('Design tab in the assistant', () => {
     )
 
     const dock = smart.ide.locator('.ide-chat')
-    await dock.getByRole('tab', { name: 'Design' }).click()
     await expect(dock.getByLabel('Plan prompt')).toBeVisible()
     await expect(dock.getByRole('button', { name: 'Generate design' })).toBeDisabled()
 
@@ -1862,7 +1878,6 @@ test.describe('Maya avatar', () => {
     const root = makeProject({ 'a.py': '' })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
-    await dock.getByRole('tab', { name: 'Design' }).click()
     const planPrompt = dock.getByLabel('Plan prompt')
     await expect(planPrompt).toBeVisible()
     await planPrompt.fill(
@@ -1986,7 +2001,6 @@ test.describe('Maya avatar', () => {
     })
     await openProject(smart, root)
     const dock = smart.ide.locator('.ide-chat')
-    await dock.getByRole('tab', { name: 'Design' }).click()
     await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
     const editor = dock.getByLabel('Design document')
     const baseDoc = '# Design\n\n## 1. Requirements\n- FR-1 Cache lookups use stable keys.\n'
@@ -2050,7 +2064,7 @@ test.describe('Maya avatar', () => {
     await expect(smart.ide.locator('.chat-working')).toBeVisible()
     await expect(avatar).toHaveAttribute('data-mood', 'working')
 
-    await avatar.click()
+    await openMayaAgent(smart)
     const panel = smart.ide.getByRole('dialog', { name: 'Maya' })
     await panel.getByRole('button', { name: 'Pause everything' }).click()
     const proposal = panel.locator('.maya-proposal').last()

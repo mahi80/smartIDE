@@ -257,7 +257,6 @@ test.describe('background runs', () => {
     expect(gitOut(root, 'status', '--porcelain')).toBe('')
 
     const dock = smart.ide.locator('.ide-chat')
-    await dock.getByRole('tablist', { name: 'Assistant view' }).getByRole('tab', { name: 'Design' }).click()
     await dock.locator('.design-tabs').getByRole('button', { name: 'Acceptance', exact: true }).click()
     const acceptance = dock.locator('.acceptance-panel')
     const nfrRow = acceptance.locator('.acceptance-row[data-requirement="NFR-1"]')

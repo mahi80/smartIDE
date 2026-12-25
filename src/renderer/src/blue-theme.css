@@ -994,3 +994,10 @@ html[data-theme='blue'] .data-table-controls button,
 html[data-theme='blue'] .data-table-error button { color: #e6f0ff; background: #16365f; border: 1px solid var(--line); }
 html[data-theme='blue'] .data-table-controls select,
 html[data-theme='blue'] .data-table-controls input { color: #e6f0ff; background: #16365f; border: 1px solid var(--line); }
+
+html[data-theme='blue'] .maya-mode { color: #9fb3d1; background: #0d2547; border-color: var(--line); }
+html[data-theme='blue'] .maya-mode:hover { color: #deebff; }
+html[data-theme='blue'] .maya-mode.on { color: #b8f5cc; background: rgba(72, 200, 120, 0.16); border-color: rgba(72, 200, 120, 0.5); }
+html[data-theme='blue'] .maya-view-tab { color: #9fb3d1; }
+html[data-theme='blue'] .maya-view-tab:hover { color: #9cc3ff; }
+html[data-theme='blue'] .maya-view-tab.on { color: #85b8ff; border-bottom-color: #579dff; }

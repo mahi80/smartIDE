@@ -3,13 +3,14 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, launchSmartIde, makeProject, openProject, test, userDataDir, type SmartIde } from './support/app'
+import { expect, launchSmartIde, makeProject, openProject, test, userDataDir, type SmartIde, openMayaChat, closeMayaPanel } from './support/app'
 
 function composer(smart: SmartIde) {
   return smart.ide.locator('.chat-compose textarea')
 }
 
 async function ask(smart: SmartIde, text: string): Promise<void> {
+  await openMayaChat(smart)
   await composer(smart).fill(text)
   await composer(smart).press('Enter')
 }
@@ -238,6 +239,7 @@ test.describe('slash commands — /schedule', () => {
     expect(once.schedule.at).toBeLessThanOrEqual(Date.now() + 30 * 60_000 + 1000)
 
     // Hub > Automations lists the scheduled tasks.
+    await closeMayaPanel(smart)
     await ide.locator('.ide-actions').getByRole('button', { name: 'Hub', exact: true }).click()
     const hub = ide.locator('.hub-sheet')
     await expect(hub).toBeVisible()

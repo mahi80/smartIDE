@@ -32,7 +32,6 @@ import { stripHighlightTag } from '../../shared/highlightTag'
 import { formatTokenCount } from '../../shared/usageCore'
 import { chunkForSpeech, plainTextForSpeech } from '../../shared/voiceCore'
 import { MicListener } from './audio'
-import { DesignWorkspace } from './DesignWorkspace'
 import { sameProjectRoot } from './designScope'
 import { MarkdownLite } from './MarkdownLite'
 import { McpAppFrame } from './McpAppFrame'
@@ -157,9 +156,10 @@ interface ChatPanelProps {
   activeName: string | null
   dirty: boolean
   guest?: boolean
+  variant?: 'dock' | 'maya'
   readSnapshot: () => EditorSnapshot | null
   onFocusRun?: (runId: string) => void
-  onClose: () => void
+  onClose?: () => void
 }
 
 export function ChatPanel({
@@ -171,6 +171,7 @@ export function ChatPanel({
   activeName,
   dirty,
   guest = false,
+  variant = 'dock',
   readSnapshot,
   onFocusRun,
   onClose
@@ -194,7 +195,6 @@ export function ChatPanel({
   const [conversations, setConversations] = useState<ConversationMeta[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [navigatorOpen, setNavigatorOpen] = useState(false)
-  const [view, setView] = useState<'chat' | 'design'>('chat')
   const [convQuery, setConvQuery] = useState('')
   const [sideTabs, setSideTabs] = useState<SideTab[]>([])
   const [activeSideId, setActiveSideId] = useState<number | null>(null)
@@ -1048,12 +1048,16 @@ export function ChatPanel({
     void action.catch(() => undefined)
   }
 
+  const Shell = variant === 'maya' ? 'div' : 'aside'
   return (
-    <aside className={`ide-chat ${open ? '' : 'closed'}`} style={{ width }}>
+    <Shell
+      className={variant === 'maya' ? 'maya-chat-embed' : `ide-chat ${open ? '' : 'closed'}`}
+      style={variant === 'maya' ? undefined : { width }}
+    >
       <div className="chat-head">
         <div className="chat-head-text">
-          <span className="chat-title">Assistant</span>
-          {!guest && view === 'chat' && (
+          <span className="chat-title">{variant === 'maya' ? 'Chat' : 'Assistant'}</span>
+          {!guest && (
             <select
               className="chat-model-select"
               value={model}
@@ -1075,7 +1079,7 @@ export function ChatPanel({
           )}
         </div>
         <div className="chat-head-actions">
-          {!guest && view === 'chat' && (
+          {!guest && (
             <>
               <button
                 className={navigatorOpen ? 'ide-mini on' : 'ide-mini'}
@@ -1095,7 +1099,7 @@ export function ChatPanel({
               </button>
             </>
           )}
-          {view === 'chat' && !guest && (
+          {!guest && (
             <>
               <button className="ide-mini" onClick={() => void newChat()} disabled={busy} title="Start a new chat">
                 New
@@ -1105,45 +1109,14 @@ export function ChatPanel({
               </button>
             </>
           )}
-          <button className="ide-mini" onClick={onClose} title="Hide the assistant" aria-label="Hide assistant">
-            ×
-          </button>
+          {onClose && (
+            <button className="ide-mini" onClick={onClose} title="Hide the assistant" aria-label="Hide assistant">
+              ×
+            </button>
+          )}
         </div>
       </div>
 
-      {!guest && (
-        <div className="chat-view-tabs" role="tablist" aria-label="Assistant view">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'design'}
-            className={view === 'design' ? 'chat-view-tab on' : 'chat-view-tab'}
-            onClick={() => setView('design')}
-          >
-            Design
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'chat'}
-            className={view === 'chat' ? 'chat-view-tab on' : 'chat-view-tab'}
-            onClick={() => setView('chat')}
-          >
-            Chat
-          </button>
-        </div>
-      )}
-
-      {view === 'design' && !guest && (
-        <DesignWorkspace
-          key={activeRoot ?? 'no-project'}
-          variant="embedded"
-          projectRoot={activeRoot}
-        />
-      )}
-
-      {view === 'chat' && (
-        <>
       {!guest && navigatorOpen && (
         <div className="chat-nav" aria-label="Conversation history">
           <div className="chat-nav-scope" title={activeRoot ?? undefined}>
@@ -1595,8 +1568,6 @@ export function ChatPanel({
           )}
         </div>
       </div>
-        </>
-      )}
-    </aside>
+    </Shell>
   )
 }

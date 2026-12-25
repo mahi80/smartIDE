@@ -36,8 +36,10 @@ const KEY_HINTS: Record<SettingsStatus['keySource'], string> = {
 
 const GROQ_HINTS: Record<SettingsStatus['groqKeySource'], string> = {
   env: 'Using GROQ_API_KEY from the environment. It overrides any saved key.',
-  stored: 'Groq fallback is saved and encrypted for this user account.',
-  none: 'Optional. Local Whisper runs first; Groq transcribes only if the local model fails.'
+  stored:
+    'Groq is the primary speech-to-text provider and is saved encrypted for this user account. Local Whisper is the fallback.',
+  none:
+    'Recommended for interview transcription. Without a Groq key, SmartIDE uses local Whisper only. With a key, Groq transcribes first and local Whisper is the fallback.'
 }
 
 const OPENROUTER_HINTS: Record<SettingsStatus['openRouterKeySource'], string> = {
@@ -995,7 +997,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
     if (result.ok) {
       onStatus(result.status)
       setGroqDraft('')
-      setMessage('Groq fallback key encrypted and saved.')
+      setMessage('Groq speech-to-text key encrypted and saved.')
     } else {
       setMessage(result.error ?? 'Could not save the Groq key.')
     }
@@ -2217,7 +2219,7 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           <summary>More keys &amp; integrations (Groq, GitHub, GitLab, enterprise Git, PostgreSQL)</summary>
 
           <label className="field">
-            <span>Groq API key — speech-to-text fallback</span>
+            <span>Groq API key — speech-to-text (primary)</span>
             <input
               type="password"
               value={groqDraft}

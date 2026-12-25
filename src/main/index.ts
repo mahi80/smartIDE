@@ -207,6 +207,7 @@ import {
   resolveQoderModel,
   resolveRuntime,
   resolveSessionMemoryEnabled,
+  resolveInterviewAssistantEnabled,
   resolveTeamLeadReview,
   resolveUrlAllowlist,
   resolveVertexModel,
@@ -237,6 +238,7 @@ import {
   saveSecondaryProvider,
   saveRuntime,
   saveSessionMemoryEnabled,
+  saveInterviewAssistantEnabled,
   saveTeamLeadReview,
   saveUrlAllowlist
 } from './settings'
@@ -290,6 +292,7 @@ let tray: Tray | null = null
 let isQuitting = false
 let screenRecorder: ScreenRecorder | null = null
 let sessionMemoryEnabled = true
+let interviewAssistantEnabled = true
 let sessionStore: SessionMemoryStore | null = null
 let runsWindow: BrowserWindow | null = null
 let interviewerWindow: BrowserWindow | null = null
@@ -365,6 +368,7 @@ if (!gotLock) {
     checkpointManager = new CheckpointManager(join(app.getPath('userData'), 'checkpoints'))
     projectMemoryDir = join(app.getPath('userData'), 'project-memory')
     sessionMemoryEnabled = resolveSessionMemoryEnabled()
+    interviewAssistantEnabled = resolveInterviewAssistantEnabled()
     sessionStore = createSessionMemoryStore(join(app.getPath('userData'), 'session-memory'))
     createOverlayWindow()
     startGuidePointerTracking()
@@ -1195,6 +1199,8 @@ function showMayaAnswersWindow(): void {
 
 async function applySessionMemory(enabled: boolean): Promise<boolean> {
   sessionMemoryEnabled = saveSessionMemoryEnabled(Boolean(enabled))
+  sendOverlay(IPC.sessionMemoryChanged, sessionMemoryEnabled)
+  sendIde(IPC.sessionMemoryChanged, sessionMemoryEnabled)
   if (!screenRecorder) return sessionMemoryEnabled
   if (sessionMemoryEnabled) {
     if (screenRecorder.memory.size === 0 && sessionStore) {
@@ -1208,6 +1214,13 @@ async function applySessionMemory(enabled: boolean): Promise<boolean> {
     await sessionStore?.clear().catch(() => undefined)
   }
   return sessionMemoryEnabled
+}
+
+function applyInterviewAssistant(enabled: boolean): boolean {
+  interviewAssistantEnabled = saveInterviewAssistantEnabled(Boolean(enabled))
+  sendOverlay(IPC.interviewAssistantChanged, interviewAssistantEnabled)
+  sendIde(IPC.interviewAssistantChanged, interviewAssistantEnabled)
+  return interviewAssistantEnabled
 }
 
 function toggleMayaAnswersExpand(): {
@@ -3133,6 +3146,14 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.sessionMemorySet, (_event, enabled: unknown) =>
     collabGuest?.isActive ? false : applySessionMemory(enabled === true)
+  )
+
+  ipcMain.handle(IPC.interviewAssistantGet, () =>
+    collabGuest?.isActive ? false : interviewAssistantEnabled
+  )
+
+  ipcMain.handle(IPC.interviewAssistantSet, (_event, enabled: unknown) =>
+    collabGuest?.isActive ? false : applyInterviewAssistant(enabled === true)
   )
 
   ipcMain.handle(IPC.mayaAsk, async (event, request: unknown) => {

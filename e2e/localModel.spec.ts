@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, launchSmartIde, makeProject, openProject, test } from './support/app'
+import { expect, launchSmartIde, makeProject, openProject, test, openMayaChat } from './support/app'
 
 test.describe('local qwen model over OpenAI-compatible endpoint', () => {
   test('chat lists the local model, reads a file via tool and answers', async () => {
@@ -25,6 +25,7 @@ test.describe('local qwen model over OpenAI-compatible endpoint', () => {
     })
     try {
       await openProject(smart, root)
+      await openMayaChat(smart)
       const composer = smart.ide.locator('.chat-compose textarea')
       await composer.fill('Read calc.py with the read_file tool and reply in one short sentence: what does mul do?')
       await composer.press('Enter')

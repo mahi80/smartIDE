@@ -250,7 +250,16 @@ contextBridge.exposeInMainWorld('smartide', {
   },
   sessionMemory: {
     get: () => ipcRenderer.invoke(IPC.sessionMemoryGet) as Promise<boolean>,
-    set: (enabled: boolean) => ipcRenderer.invoke(IPC.sessionMemorySet, enabled) as Promise<boolean>
+    set: (enabled: boolean) => ipcRenderer.invoke(IPC.sessionMemorySet, enabled) as Promise<boolean>,
+    onChanged: (callback: (enabled: boolean) => void) =>
+      subscribe(IPC.sessionMemoryChanged, callback)
+  },
+  interviewAssistant: {
+    get: () => ipcRenderer.invoke(IPC.interviewAssistantGet) as Promise<boolean>,
+    set: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.interviewAssistantSet, enabled) as Promise<boolean>,
+    onChanged: (callback: (enabled: boolean) => void) =>
+      subscribe(IPC.interviewAssistantChanged, callback)
   },
   toggleMaximize: () => ipcRenderer.invoke(IPC.windowToggleMaximize) as Promise<boolean>,
   resizeOverlay: (size: { width?: number; height?: number; reset?: boolean }) =>

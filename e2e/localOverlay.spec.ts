@@ -29,7 +29,7 @@ test.describe('local Qwen default provider', () => {
       await expect(smart.overlay.locator('input[placeholder="http://127.0.0.1:8080/v1"]')).toHaveValue(
         'http://127.0.0.1:18080/v1'
       )
-      const modelSelect = smart.overlay.getByRole('combobox', { name: 'Model' })
+      const modelSelect = smart.overlay.getByRole('combobox', { name: 'Model', exact: true })
       await expect.poll(async () => modelSelect.innerText().catch(() => ''), { timeout: 15_000 }).toContain('qwen38')
       await smart.overlay.getByRole('button', { name: 'Close settings' }).click()
       await expect(smart.overlay.getByRole('heading', { name: 'Settings' })).toBeHidden()

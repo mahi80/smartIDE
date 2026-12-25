@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
-  ReactElement
+  ReactElement,
+  ReactNode
 } from 'react'
 import { createPortal } from 'react-dom'
-import type { MayaGap, MayaLiveState, PlanInfo, RunInfo } from '../../shared/types'
+import type { EvalProgress, EvalReport, MayaGap, MayaLiveState, PlanInfo, RunInfo } from '../../shared/types'
+import { EvalPanel } from './EvalPanel'
 import { MarkdownLite } from './MarkdownLite'
 import { MayaGirl, MOOD_PALETTE } from './MayaAvatar'
 import { readPlanPrompt, sameProjectRoot, writePlanPrompt } from './designScope'
@@ -202,8 +204,22 @@ function SignalList({ signals }: { signals: MayaSignal[] }): ReactElement {
   )
 }
 
-export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElement {
+export function Maya({
+  projectRoot,
+  chatPanel
+}: {
+  projectRoot: string | null
+  chatPanel?: ReactNode
+}): ReactElement {
   const [open, setOpen] = useState(false)
+  const [memoryOn, setMemoryOn] = useState(true)
+  const [interviewOn, setInterviewOn] = useState(true)
+  const [tab, setTab] = useState<'agent' | 'chat' | 'eval'>('agent')
+  const [evalReport, setEvalReport] = useState<EvalReport | null>(null)
+  const [evalRunning, setEvalRunning] = useState(false)
+  const [evalProgress, setEvalProgress] = useState<EvalProgress | null>(null)
+  const [evalError, setEvalError] = useState<string | null>(null)
+  const [evalNotice, setEvalNotice] = useState<string | null>(null)
   const [hidden, setHidden] = useState(false)
   const [pos, setPos] = useState<Pos>(readPos)
   const [panelSize, setPanelSize] = useState<PanelSize>(readPanelSize)
@@ -458,6 +474,88 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
       if (timer !== undefined) window.clearTimeout(timer)
     }
   }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const offMemory = window.smartide.sessionMemory.onChanged((enabled) => {
+      if (!cancelled) setMemoryOn(enabled !== false)
+    })
+    const offInterview = window.smartide.interviewAssistant.onChanged((enabled) => {
+      if (!cancelled) setInterviewOn(enabled !== false)
+    })
+    void window.smartide.sessionMemory
+      .get()
+      .then((enabled) => {
+        if (!cancelled) setMemoryOn(enabled !== false)
+      })
+      .catch(() => undefined)
+    void window.smartide.interviewAssistant
+      .get()
+      .then((enabled) => {
+        if (!cancelled) setInterviewOn(enabled !== false)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+      offMemory()
+      offInterview()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!(memoryOn && interviewOn)) setTab('agent')
+  }, [memoryOn, interviewOn])
+
+  useEffect(() => {
+    const off = window.smartide.eval.onInterviewProgress((progress) => {
+      setEvalProgress(progress)
+    })
+    return off
+  }, [])
+
+  const toggleMemory = (): void => {
+    const next = !memoryOn
+    setMemoryOn(next)
+    void window.smartide.sessionMemory
+      .set(next)
+      .then((saved) => setMemoryOn(saved === true))
+      .catch(() => setMemoryOn(!next))
+  }
+
+  const toggleInterview = (): void => {
+    const next = !interviewOn
+    setInterviewOn(next)
+    void window.smartide.interviewAssistant
+      .set(next)
+      .then((saved) => setInterviewOn(saved === true))
+      .catch(() => setInterviewOn(!next))
+  }
+
+  const runEval = async (): Promise<void> => {
+    if (evalRunning) return
+    if (!projectRoot) {
+      setEvalError('Open a project folder to run the interview eval.')
+      return
+    }
+    setEvalRunning(true)
+    setEvalError(null)
+    setEvalNotice(null)
+    setEvalProgress(null)
+    try {
+      const report = await window.smartide.eval.runInterview(undefined, projectRoot)
+      setEvalReport(report)
+      if (report.reportPath) setEvalNotice(`Report saved to ${report.reportPath}`)
+    } catch (error) {
+      setEvalError(cleanError(error))
+    } finally {
+      setEvalRunning(false)
+      setEvalProgress(null)
+    }
+  }
+
+  const stopEval = (): void => {
+    void window.smartide.eval.cancelInterview()
+  }
 
   useEffect(() => {
     const offs = [
@@ -1218,6 +1316,7 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
 
   if (hidden) return <></>
 
+  const viewsAvailable = memoryOn && interviewOn
   return (
     <>
       <button
@@ -1286,6 +1385,79 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
                 I
               </button>
             </header>
+            <div className="maya-modes" role="group" aria-label="Maya modes">
+              <button
+                type="button"
+                className={interviewOn ? 'maya-mode on' : 'maya-mode'}
+                aria-pressed={interviewOn}
+                aria-label={interviewOn ? 'Turn interview assistant off' : 'Turn interview assistant on'}
+                onClick={toggleInterview}
+              >
+                {interviewOn ? 'Interview ON' : 'Interview OFF'}
+              </button>
+              <button
+                type="button"
+                className={memoryOn ? 'maya-mode on' : 'maya-mode'}
+                aria-pressed={memoryOn}
+                aria-label={memoryOn ? 'Turn session memory off' : 'Turn session memory on'}
+                onClick={toggleMemory}
+              >
+                {memoryOn ? 'Memory ON' : 'Memory OFF'}
+              </button>
+            </div>
+            {viewsAvailable && (
+              <div className="maya-view-tabs" role="tablist" aria-label="Maya assistant view">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'agent'}
+                  className={tab === 'agent' ? 'maya-view-tab on' : 'maya-view-tab'}
+                  onClick={() => setTab('agent')}
+                >
+                  Agent
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'chat'}
+                  className={tab === 'chat' ? 'maya-view-tab on' : 'maya-view-tab'}
+                  onClick={() => setTab('chat')}
+                >
+                  Chat
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'eval'}
+                  className={tab === 'eval' ? 'maya-view-tab on' : 'maya-view-tab'}
+                  onClick={() => setTab('eval')}
+                >
+                  Eval
+                </button>
+              </div>
+            )}
+            {viewsAvailable && (
+              <>
+                <div
+                  className="maya-panel-view maya-panel-chat"
+                  hidden={tab !== 'chat'}
+                >
+                  {chatPanel}
+                </div>
+                <div className="maya-panel-view maya-panel-eval" hidden={tab !== 'eval'}>
+                  <EvalPanel
+                    report={evalReport}
+                    running={evalRunning}
+                    progress={evalProgress}
+                    error={evalError}
+                    notice={evalNotice}
+                    onRun={() => void runEval()}
+                    onStop={stopEval}
+                  />
+                </div>
+              </>
+            )}
+            <div className="maya-agent-view" hidden={viewsAvailable && tab !== 'agent'}>
             <p className="maya-speech" aria-live="polite">
               {status.speech}
             </p>
@@ -1429,6 +1601,7 @@ export function Maya({ projectRoot }: { projectRoot: string | null }): ReactElem
                 </button>
               )}
             </form>
+            </div>
             {RESIZE_DIRS.map((dir) => (
               <div
                 key={dir}

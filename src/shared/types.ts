@@ -1181,6 +1181,8 @@ export interface AcceptanceWalkthrough {
   frames: AcceptanceWalkthroughFrame[]
 }
 
+export type AcceptanceSourceKind = 'explicit' | 'bullet' | 'table'
+
 export interface AcceptanceRow {
   requirementId: string
   kind: RequirementKind
@@ -1192,6 +1194,9 @@ export interface AcceptanceRow {
   walkthroughs?: AcceptanceWalkthrough[]
   citation: string
   orphan?: boolean
+  sourceLine?: number
+  sourceKind?: AcceptanceSourceKind
+  sourceCells?: string[]
 }
 
 export interface AcceptanceMatrix {
@@ -1916,6 +1921,12 @@ export interface SmartIdeApi {
   sessionMemory: {
     get(): Promise<boolean>
     set(enabled: boolean): Promise<boolean>
+    onChanged(cb: (enabled: boolean) => void): () => void
+  }
+  interviewAssistant: {
+    get(): Promise<boolean>
+    set(enabled: boolean): Promise<boolean>
+    onChanged(cb: (enabled: boolean) => void): () => void
   }
   toggleMaximize(): Promise<boolean>
   resizeOverlay(size: OverlayResizeRequest): Promise<OverlayBounds | null>

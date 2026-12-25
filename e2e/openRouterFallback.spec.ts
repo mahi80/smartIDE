@@ -9,8 +9,7 @@ import {
   openProject,
   setEditorText,
   test,
-  REPO_ROOT
-} from './support/app'
+  REPO_ROOT, openMayaChat } from './support/app'
 
 const SHOTS = process.env.SMARTIDE_SHOT_DIR ?? join(REPO_ROOT, 'qa-shots')
 mkdirSync(SHOTS, { recursive: true })
@@ -142,6 +141,7 @@ test.describe('OpenRouter fallback when Claude is unavailable', () => {
 
       const root = makeProject({ 'app.py': 'print(1)\n' })
       await openProject(smart, root)
+      await openMayaChat(smart)
       const composer = smart.ide.locator('.chat-compose textarea')
       await composer.fill('Use the sampling MCP tool')
       await composer.press('Enter')
@@ -170,7 +170,7 @@ test.describe('OpenRouter fallback when Claude is unavailable', () => {
       expect(request.body.messages[0]).toEqual({ role: 'system', content: 'sys' })
       expect(request.body.messages.at(-1)).toEqual({ role: 'user', content: 'hello' })
 
-      await smart.ide.locator('.ide-chat').screenshot({ path: join(SHOTS, 'openrouter-mcp-sampling.png') })
+      await smart.ide.locator('.maya-panel').screenshot({ path: join(SHOTS, 'openrouter-mcp-sampling.png') })
     } finally {
       await smart.close()
     }

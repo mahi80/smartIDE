@@ -306,3 +306,40 @@ export async function editorText(smart: SmartIde): Promise<string> {
     return lines.map((line) => line.textContent ?? '').join('\n')
   })
 }
+
+/** Open Maya's panel and switch to its Chat tab when Memory and Interview assistant are on. */
+export async function openMayaChat(smart: SmartIde): Promise<void> {
+  const { ide } = smart
+  const panel = ide.locator('.maya-panel')
+  if ((await panel.count()) === 0) {
+    await ide.getByRole('button', { name: 'Maya assistant' }).click()
+  }
+  const tabs = panel.getByRole('tablist', { name: 'Maya assistant view' })
+  await tabs.waitFor({ state: 'visible', timeout: 15_000 })
+  const chat = tabs.getByRole('tab', { name: 'Chat', exact: true })
+  if ((await chat.getAttribute('aria-selected')) !== 'true') await chat.click()
+  await panel.locator('.maya-panel-chat .chat-compose textarea').waitFor({ state: 'visible' })
+}
+
+/** Open Maya's panel if needed and switch to its Agent tab. */
+export async function openMayaAgent(smart: SmartIde): Promise<void> {
+  const { ide } = smart
+  const panel = ide.locator('.maya-panel')
+  if ((await panel.count()) === 0) {
+    await ide.getByRole('button', { name: 'Maya assistant' }).click()
+  }
+  const tabs = panel.getByRole('tablist', { name: 'Maya assistant view' })
+  if ((await tabs.count()) > 0 && (await tabs.isVisible())) {
+    const agent = tabs.getByRole('tab', { name: 'Agent', exact: true })
+    if ((await agent.getAttribute('aria-selected')) !== 'true') await agent.click()
+  }
+  await panel.locator('.maya-log').waitFor({ state: 'visible' })
+}
+
+/** Close Maya's open panel if it is showing. */
+export async function closeMayaPanel(smart: SmartIde): Promise<void> {
+  const panel = smart.ide.locator('.maya-panel')
+  if ((await panel.count()) > 0) {
+    await panel.getByRole('button', { name: 'Close Maya' }).click()
+  }
+}

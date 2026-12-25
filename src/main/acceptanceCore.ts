@@ -2,6 +2,7 @@ import type {
   AcceptanceEvidence,
   AcceptanceMatrix,
   AcceptanceRow,
+  AcceptanceSourceKind,
   AcceptanceStatus,
   AcceptanceWalkthrough,
   DesignRequirement,
@@ -132,8 +133,17 @@ interface AutoCandidate {
   kind: RequirementKind
   prefix: string
   text: string
+  format: 'bullet' | 'table'
+  cells?: string[]
   heading: Heading | null
   top: Heading | null
+}
+
+interface ParsedRequirement {
+  requirement: DesignRequirement
+  index: number
+  sourceKind: AcceptanceSourceKind
+  sourceCells?: string[]
 }
 
 function tableCells(line: string): string[] {
@@ -173,12 +183,14 @@ function collectAutoCandidates(
       if (!/^\s*[-*+]\s+/.test(entry.line)) continue
       if (/^\s*[-*+]\s*\[[ xX]\]\s*/.test(entry.line)) {
         const text = cleanRequirementText(entry.line.replace(/^(\s*[-*+]\s*)\[[ xX]\]\s*/, '$1'))
-        if (text) bullets.push({ index, kind, prefix, text, heading: entry.heading, top })
+        if (text) {
+          bullets.push({ index, kind, prefix, text, format: 'bullet', heading: entry.heading, top })
+        }
         continue
       }
       const text = cleanRequirementText(entry.line)
       if (!text) continue
-      bullets.push({ index, kind, prefix, text, heading: entry.heading, top })
+      bullets.push({ index, kind, prefix, text, format: 'bullet', heading: entry.heading, top })
     }
     if (bullets.length) {
       candidates.push(...bullets)
@@ -207,14 +219,14 @@ function collectAutoCandidates(
       if (cells.length < 2) continue
       const text = cleanRequirementText(cells.join(' — '))
       if (!text) continue
-      rows.push({ index, kind, prefix, text, heading: entry.heading, top })
+      rows.push({ index, kind, prefix, text, format: 'table', cells, heading: entry.heading, top })
     }
     if (rows.length) candidates.push(...rows)
   }
   return candidates
 }
 
-export function parseDesignRequirements(doc: string): DesignRequirement[] {
+function parseDesignRequirementEntries(doc: string): ParsedRequirement[] {
   const lines = String(doc ?? '')
     .replace(/\r\n?/g, '\n')
     .split('\n')
@@ -249,7 +261,7 @@ export function parseDesignRequirements(doc: string): DesignRequirement[] {
     entries.push({ line, heading: nearest, headingLine: false, top, skip: false })
   }
 
-  const found: Array<{ index: number; requirement: DesignRequirement }> = []
+  const found: ParsedRequirement[] = []
   const explicitIds = new Set<string>()
   const explicitPrefixes = new Set<string>()
   entries.forEach((entry, index) => {
@@ -260,6 +272,7 @@ export function parseDesignRequirements(doc: string): DesignRequirement[] {
     explicitPrefixes.add(parsed.id.split('-')[0])
     found.push({
       index,
+      sourceKind: 'explicit',
       requirement: {
         id: parsed.id,
         kind: parsed.kind,
@@ -278,6 +291,8 @@ export function parseDesignRequirements(doc: string): DesignRequirement[] {
     explicitIds.add(id)
     found.push({
       index: candidate.index,
+      sourceKind: candidate.format === 'table' ? 'table' : 'bullet',
+      ...(candidate.cells ? { sourceCells: candidate.cells } : {}),
       requirement: {
         id,
         kind: candidate.kind,
@@ -288,7 +303,11 @@ export function parseDesignRequirements(doc: string): DesignRequirement[] {
   }
 
   found.sort((a, b) => a.index - b.index)
-  return found.slice(0, MAX_REQUIREMENTS).map((item) => item.requirement)
+  return found.slice(0, MAX_REQUIREMENTS)
+}
+
+export function parseDesignRequirements(doc: string): DesignRequirement[] {
+  return parseDesignRequirementEntries(doc).map((item) => item.requirement)
 }
 
 function unique<T>(items: T[]): T[] {
@@ -440,8 +459,8 @@ export function buildAcceptanceMatrix(
   now = Date.now(),
   walkthroughs: AcceptanceWalkthrough[] = []
 ): AcceptanceMatrix {
-  const requirements = parseDesignRequirements(doc)
-  const requirementIds = new Set(requirements.map((requirement) => requirement.id))
+  const parsedRequirements = parseDesignRequirementEntries(doc)
+  const requirementIds = new Set(parsedRequirements.map((item) => item.requirement.id))
   const runsById = new Map(runs.map((run) => [run.id, run]))
   const byRequirement = new Map<string, AcceptanceEvidence[]>()
   const walkthroughsByRequirement = new Map<string, AcceptanceWalkthrough[]>()
@@ -464,7 +483,7 @@ export function buildAcceptanceMatrix(
     }
   }
 
-  const rows: AcceptanceRow[] = requirements.map((requirement) => {
+  const rows: AcceptanceRow[] = parsedRequirements.map(({ requirement, index, sourceKind, sourceCells }) => {
     const evidence = byRequirement.get(requirement.id) ?? []
     const tagged = walkthroughsByRequirement.get(requirement.id) ?? []
     return {
@@ -476,7 +495,10 @@ export function buildAcceptanceMatrix(
       status: deriveAcceptanceStatus(evidence, tagged),
       steps: evidence,
       ...(tagged.length ? { walkthroughs: tagged } : {}),
-      citation: buildAcceptanceCitation(requirement, evidence, tagged)
+      citation: buildAcceptanceCitation(requirement, evidence, tagged),
+      sourceLine: index,
+      sourceKind,
+      ...(sourceCells ? { sourceCells } : {})
     }
   })
 

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { delimiter } from 'node:path'
-import { expect, launchSmartIde, makeProject, openProject, setEditorText, test, userDataDir, type SmartIde } from './support/app'
+import { expect, launchSmartIde, makeProject, openProject, setEditorText, test, userDataDir, type SmartIde, openMayaChat } from './support/app'
 
 function settingsFile(smart: SmartIde): any {
   return JSON.parse(readFileSync(join(userDataDir(smart.home), 'settings.json'), 'utf8'))
@@ -80,28 +80,37 @@ test.describe('assistant overlay', () => {
     await expect.poll(() => storedMemoryFrames(smart), { timeout: 15_000 }).toBeGreaterThan(0)
   })
 
-  test('interview assistant toggles off and on beside Memory in E', async ({ smart }) => {
+  test('interview assistant toggles off and on beside Memory in E and gates Maya tabs', async ({
+    smart
+  }) => {
     const toggle = smart.overlay.locator('.maya-interview-toggle')
     const auto = smart.overlay.locator('.interview-auto input')
     await expect(toggle).toHaveText('Interview ON')
     await expect(toggle).toHaveAttribute('aria-pressed', 'true')
     await expect(auto).toBeChecked()
 
+    await smart.ide.getByRole('button', { name: 'Maya assistant' }).click()
+    const maya = smart.ide.getByRole('dialog', { name: 'Maya' })
+    const mayaTabs = maya.getByRole('tablist', { name: 'Maya assistant view' })
+    await expect(mayaTabs.getByRole('tab')).toHaveText(['Agent', 'Chat', 'Eval'])
+
     await toggle.click()
     await expect(toggle).toHaveText('Interview OFF')
     await expect(toggle).toHaveAttribute('aria-pressed', 'false')
     await expect(auto).not.toBeChecked()
-    expect(
-      await smart.overlay.evaluate(() => window.localStorage.getItem('smartide.interview.assistant.v1'))
-    ).toBe('0')
+    await expect.poll(() => settingsFile(smart).interviewAssistant).toBe(false)
+    await expect(mayaTabs).toHaveCount(0)
+    await expect(maya.getByRole('button', { name: 'Turn interview assistant on' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    )
 
     await toggle.click()
     await expect(toggle).toHaveText('Interview ON')
     await expect(toggle).toHaveAttribute('aria-pressed', 'true')
     await expect(auto).toBeChecked()
-    expect(
-      await smart.overlay.evaluate(() => window.localStorage.getItem('smartide.interview.assistant.v1'))
-    ).toBeNull()
+    await expect.poll(() => settingsFile(smart).interviewAssistant).toBeUndefined()
+    await expect(mayaTabs.getByRole('tab')).toHaveText(['Agent', 'Chat', 'Eval'])
   })
 
   test('the coding agent receives screenshot memory and interviewer asks', async ({ smart, fake }) => {
@@ -114,9 +123,10 @@ test.describe('assistant overlay', () => {
     })
     await expect.poll(() => storedMemoryFrames(smart), { timeout: 15_000 }).toBeGreaterThan(0)
     await openProject(smart, root)
-    fake.reply('Built from session memory.')
+    await openMayaChat(smart)
     const composer = smart.ide.locator('.chat-compose textarea')
     await composer.fill('Start from what was shown and asked in the interview.')
+    fake.reply('Built from session memory.')
     await composer.press('Enter')
     await expect(smart.ide.locator('.chat-entry.assistant').last()).toContainText('Built from session memory.', {
       timeout: 15_000
@@ -439,7 +449,7 @@ test.describe('settings', () => {
 
   test('the model list loads and the chosen model is saved', async ({ smart }) => {
     await openSettings(smart)
-    const select = smart.overlay.locator('label.field', { hasText: 'Model' }).locator('select')
+    const select = smart.overlay.getByRole('combobox', { name: 'Model', exact: true })
     await expect(select.locator('option')).toContainText(['Claude Test Large', 'Claude Test Small'])
     await select.selectOption('claude-test-small')
     await expect.poll(() => settingsFile(smart).model).toBe('claude-test-small')

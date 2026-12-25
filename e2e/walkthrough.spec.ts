@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { dirname, join } from 'node:path'
-import { expect, makeProject, openProject, test } from './support/app'
+import { expect, makeProject, openProject, test, openMayaChat, closeMayaPanel } from './support/app'
 
 function tool(name: string, input: Record<string, unknown> = {}) {
   return { blocks: [{ type: 'tool_use' as const, name, input }] }
@@ -51,6 +51,7 @@ test.describe('browser walkthroughs and acceptance', () => {
         tool('browser_click', { selector: '#run' }),
         reply('Walkthrough capture finished.')
       )
+      await openMayaChat(smart)
       const compose = ide.locator('.chat-compose textarea')
       await compose.fill('/browser Capture a walkthrough of the demo button')
       await compose.press('Enter')
@@ -60,6 +61,7 @@ test.describe('browser walkthroughs and acceptance', () => {
       )
       await expect(ide.locator('.chat-working')).toHaveCount(0)
 
+      await closeMayaPanel(smart)
       await ide.getByRole('button', { name: 'Browser', exact: true }).click()
       await panel.getByRole('button', { name: /Stop/ }).click()
       await expect(panel.locator('.bw-banner')).toContainText(/frames/)
@@ -101,10 +103,6 @@ test.describe('browser walkthroughs and acceptance', () => {
       }
 
       const dock = ide.locator('.ide-chat')
-      await dock
-        .getByRole('tablist', { name: 'Assistant view' })
-        .getByRole('tab', { name: 'Design' })
-        .click()
       await dock.locator('.design-tabs').getByRole('button', { name: 'Acceptance', exact: true }).click()
       const acceptance = dock.locator('.acceptance-panel')
       const row = acceptance.locator('.acceptance-row[data-requirement="SEC-1"]')

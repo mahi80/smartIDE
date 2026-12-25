@@ -1,6 +1,6 @@
 {
   "name": "smartide",
-  "version": "0.1.96",
+  "version": "0.1.97",
   "private": true,
   "description": "Screen-aware AI coding overlay",
   "main": "./out/main/index.js",

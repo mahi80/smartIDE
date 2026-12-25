@@ -69,6 +69,7 @@ interface StoredSettings {
   overlayClickThrough?: boolean
   teamLeadReview?: boolean
   sessionMemory?: boolean
+  interviewAssistant?: boolean
   permissionPreset?: PermissionPreset
 }
 
@@ -563,6 +564,18 @@ export function saveSessionMemoryEnabled(enabled: boolean): boolean {
   const settings = readSettings()
   if (enabled) delete settings.sessionMemory
   else settings.sessionMemory = false
+  writeSettings(settings)
+  return enabled
+}
+
+export function resolveInterviewAssistantEnabled(): boolean {
+  return readSettings().interviewAssistant !== false
+}
+
+export function saveInterviewAssistantEnabled(enabled: boolean): boolean {
+  const settings = readSettings()
+  if (enabled) delete settings.interviewAssistant
+  else settings.interviewAssistant = false
   writeSettings(settings)
   return enabled
 }

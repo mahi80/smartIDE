@@ -181,6 +181,9 @@ export function MayaCoach({
 
   useEffect(() => {
     let cancelled = false
+    const unsubscribe = window.smartide.sessionMemory.onChanged((value) => {
+      if (!cancelled) setMemoryOn(value !== false)
+    })
     void window.smartide.sessionMemory
       .get()
       .then((value) => {
@@ -189,6 +192,7 @@ export function MayaCoach({
       .catch(() => undefined)
     return () => {
       cancelled = true
+      unsubscribe()
     }
   }, [])
 

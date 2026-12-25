@@ -13,6 +13,7 @@ import type {
   UpdateStatus
 } from '../../shared/types'
 import { ChatPanel } from './ChatPanel'
+import { DesignWorkspace } from './DesignWorkspace'
 import { BrowserPanel } from './BrowserPanel'
 import { ArtifactsDialog } from './ArtifactsPanel'
 import { CheckpointsDialog } from './CheckpointsPanel'
@@ -988,21 +989,32 @@ export function IdeApp(): ReactElement {
             onClose={() => setChatOpen(false)}
           />
         ) : (
-          <ChatPanel
-            open={chatOpen}
-            width={chatWidth}
-            projects={projects}
-            activeRoot={activeRoot}
-            activePath={editor.path}
-            activeName={editor.name}
-            dirty={editor.dirty}
-            readSnapshot={() => contextRef.current?.() ?? null}
-            onFocusRun={(runId) => {
-              setFocusRun({ id: runId, at: Date.now() })
-              setRunsOpen(true)
-            }}
-            onClose={() => setChatOpen(false)}
-          />
+          <aside
+            className={`ide-chat ${chatOpen ? '' : 'closed'}`}
+            style={{ width: chatWidth }}
+            aria-label="Assistant"
+          >
+            <div className="chat-head">
+              <div className="chat-head-text">
+                <span className="chat-title">Assistant</span>
+              </div>
+              <div className="chat-head-actions">
+                <button
+                  className="ide-mini"
+                  onClick={() => setChatOpen(false)}
+                  title="Hide the assistant"
+                  aria-label="Hide assistant"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+            <DesignWorkspace
+              key={activeRoot ?? 'no-project'}
+              variant="embedded"
+              projectRoot={activeRoot}
+            />
+          </aside>
         )}
 
         {!isGuest && browserOpen && (
@@ -1018,7 +1030,28 @@ export function IdeApp(): ReactElement {
         )}
       </div>
 
-      {!isGuest && <Maya key={activeRoot ?? 'no-project'} projectRoot={activeRoot} />}
+      {!isGuest && (
+        <Maya
+          key={activeRoot ?? 'no-project'}
+          projectRoot={activeRoot}
+          chatPanel={
+            <ChatPanel
+              open
+              variant="maya"
+              projects={projects}
+              activeRoot={activeRoot}
+              activePath={editor.path}
+              activeName={editor.name}
+              dirty={editor.dirty}
+              readSnapshot={() => contextRef.current?.() ?? null}
+              onFocusRun={(runId) => {
+                setFocusRun({ id: runId, at: Date.now() })
+                setRunsOpen(true)
+              }}
+            />
+          }
+        />
+      )}
 
       <footer className="ide-foot">
         <span>

@@ -9,8 +9,7 @@ import {
   openProject,
   test,
   userDataDir,
-  type SmartIde
-} from './support/app'
+  type SmartIde, openMayaChat, closeMayaPanel } from './support/app'
 import { FakeBedrock, type FakeBedrockTurn } from './support/fakeBedrock'
 import { FakeGateway } from './support/fakeGateway'
 import { FakeOpenAi, type FakeOpenAiTurn } from './support/fakeOpenAi'
@@ -63,6 +62,7 @@ function openAiUserText(message: any): string {
 }
 
 async function ask(smart: SmartIde, text: string): Promise<void> {
+  await openMayaChat(smart)
   await composer(smart).fill(text)
   await composer(smart).press('Enter')
 }
@@ -77,6 +77,7 @@ async function openSettings(smart: SmartIde) {
 }
 
 async function openRuns(smart: SmartIde) {
+  await closeMayaPanel(smart)
   await smart.ide.locator('.ide-actions').getByRole('button', { name: /^Runs/ }).click()
   const panel = smart.ide.locator('.ide-runs')
   await expect(panel).not.toHaveClass(/closed/)
@@ -94,9 +95,8 @@ async function makePlan(smart: SmartIde, goal: string) {
 }
 
 async function generateDesign(smart: SmartIde) {
+  await closeMayaPanel(smart)
   const dock = smart.ide.locator('.ide-chat')
-  const viewTabs = dock.getByRole('tablist', { name: 'Assistant view' })
-  await viewTabs.getByRole('tab', { name: 'Design' }).click()
   await dock.locator('.design-tabs').getByRole('button', { name: 'Plan', exact: true }).click()
   await dock.getByLabel('Plan prompt').fill(DESIGN_PROMPT)
   await dock.getByRole('button', { name: 'Generate design' }).click()
@@ -186,7 +186,7 @@ test.describe('provider parity — OpenAI', () => {
       await panel.getByLabel('Primary LLM').selectOption('openai')
       await expect(panel.getByText('Using the OpenAI API.')).toBeVisible()
       await expect(panel.getByText('2 available')).toBeVisible({ timeout: 20_000 })
-      const modelSelect = panel.getByRole('combobox', { name: 'Model' })
+      const modelSelect = panel.getByRole('combobox', { name: 'Model', exact: true })
       await expect(modelSelect.locator('option')).toHaveText(['gpt-4.1', 'gpt-4.1-mini'])
       await modelSelect.selectOption('gpt-4.1-mini')
       await expect(panel.getByText('Model saved.')).toBeVisible()
@@ -351,7 +351,7 @@ test.describe('provider parity — Amazon Bedrock', () => {
       await expect(panel.getByLabel('Primary LLM')).toHaveValue('bedrock')
       await expect(panel.getByText('Using AWS credentials from the environment (us-west-2).')).toBeVisible()
       await expect(panel.getByText('2 available')).toBeVisible({ timeout: 20_000 })
-      const modelSelect = panel.getByRole('combobox', { name: 'Model' })
+      const modelSelect = panel.getByRole('combobox', { name: 'Model', exact: true })
       await expect(modelSelect.locator('option')).toHaveText([
         'Claude Sonnet 4.5 · anthropic.claude-sonnet-4-5',
         'Nova Lite · amazon.nova-lite-v1:0'
@@ -438,7 +438,7 @@ test.describe('provider parity — GitHub Copilot', () => {
       await expect(panel.getByLabel('Primary LLM')).toHaveValue('copilot')
       // The IPC layer prepends the stored default (gpt-4o) as "(current)" when it is not in the fetched list.
       await expect(panel.getByText('3 available')).toBeVisible({ timeout: 20_000 })
-      const modelSelect = panel.getByRole('combobox', { name: 'Model' })
+      const modelSelect = panel.getByRole('combobox', { name: 'Model', exact: true })
       await expect(modelSelect.locator('option')).toHaveText(['gpt-4o (current)', 'gpt-4.1', 'gpt-4.1-mini'])
       await modelSelect.selectOption('gpt-4.1-mini')
       await expect(panel.getByText('Model saved.')).toBeVisible()
@@ -635,7 +635,7 @@ test.describe('provider parity — Google Vertex AI', () => {
 
       await panel.getByRole('button', { name: 'Refresh models' }).click()
       await expect(panel.getByText('1 available')).toBeVisible({ timeout: 20_000 })
-      const modelSelect = panel.getByRole('combobox', { name: 'Model' })
+      const modelSelect = panel.getByRole('combobox', { name: 'Model', exact: true })
       await expect(modelSelect.locator('option')).toHaveText(['Gemini 2.5 Flash'])
       await expect(modelSelect).toHaveValue('google/gemini-2.5-flash')
 

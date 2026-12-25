@@ -1,4 +1,4 @@
-import { editor, expect, makeProject, openProject, test, treeRow } from './support/app'
+import { editor, expect, makeProject, openProject, test, treeRow, openMayaChat } from './support/app'
 
 test.describe('theme', () => {
   test('light theme recolors the workbench, editor and code blocks and syncs across windows', async ({ smart, fake }) => {
@@ -12,6 +12,7 @@ test.describe('theme', () => {
     expect(await editorKeyword.evaluate((el) => getComputedStyle(el).color)).toBe('rgb(198, 120, 221)')
 
     fake.reply('Entry point:\n\n```python\ndef greet(name):\n    return "hi " + name\n```')
+    await openMayaChat(smart)
     const composer = ide.locator('.chat-compose textarea')
     await composer.fill('Show the entry point')
     await composer.press('Enter')
@@ -161,6 +162,7 @@ test.describe('theme', () => {
     ).toBe('rgb(13, 36, 68)')
 
     fake.reply('Entry point:\n\n```python\ndef greet(name):\n    return "hi " + name\n```')
+    await openMayaChat(smart)
     const composer = ide.locator('.chat-compose textarea')
     await composer.fill('Show the entry point')
     await composer.press('Enter')

@@ -1718,6 +1718,96 @@ body.resizing-y {
   user-select: text;
 }
 
+.acceptance-text-edit {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #d7ddeb;
+  background: rgba(7, 9, 13, 0.58);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  resize: vertical;
+  field-sizing: content;
+  max-height: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.acceptance-text-edit:focus {
+  outline: none;
+  border-color: rgba(111, 141, 255, 0.65);
+  box-shadow: 0 0 0 2px rgba(111, 141, 255, 0.14);
+}
+
+.acceptance-text-edit:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.acceptance-editor-main .acceptance-list {
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.acceptance-editor-main .acceptance-row {
+  gap: 8px;
+  padding: 11px 12px;
+}
+
+.acceptance-editor-main .acceptance-row-head {
+  gap: 8px;
+}
+
+.acceptance-editor-main .acceptance-id {
+  font-size: 12.5px;
+}
+
+.acceptance-editor-main .acceptance-section {
+  font-size: 11.5px;
+}
+
+.acceptance-editor-main .acceptance-badge {
+  padding: 2px 8px;
+  font-size: 10.5px;
+}
+
+.acceptance-editor-main .acceptance-text {
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.acceptance-editor-main .acceptance-step {
+  gap: 5px;
+  padding: 8px 10px;
+}
+
+.acceptance-editor-main .acceptance-step-title {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.acceptance-editor-main .acceptance-files code,
+.acceptance-editor-main .acceptance-checks span {
+  font-size: 10.5px;
+}
+
+.acceptance-editor-main .acceptance-citation {
+  font-size: 11px;
+}
+
+.acceptance-editor-main .acceptance-walkthrough-head {
+  font-size: 11.5px;
+}
+
+.acceptance-editor-main .acceptance-shot figcaption {
+  font-size: 10px;
+}
+
 .acceptance-evidence {
   display: flex;
   flex-direction: column;
@@ -11782,4 +11872,140 @@ body.maya-resizing {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+/* ---------- Maya modes, tabbed views and embedded panels ---------- */
+
+.maya-modes {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+.maya-mode {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  background: #0d1117;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.maya-mode:hover {
+  color: #d6dbe7;
+}
+
+.maya-mode.on {
+  color: #d9fbe4;
+  background: rgba(72, 200, 120, 0.14);
+  border-color: rgba(72, 200, 120, 0.45);
+}
+
+.maya-view-tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.maya-view-tab {
+  flex: 1;
+  padding: 5px 8px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+
+.maya-view-tab:hover {
+  color: #d6dbe7;
+}
+
+.maya-view-tab.on {
+  color: #e8efff;
+  border-bottom-color: #5f7cf7;
+}
+
+.maya-agent-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.maya-panel-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.maya-panel-chat {
+  overflow: hidden;
+}
+
+.maya-panel-eval {
+  overflow: hidden;
+}
+
+.maya-chat-embed {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.maya-chat-embed .chat-head {
+  flex: none;
+  flex-wrap: wrap;
+  padding: 2px 0 6px;
+  gap: 4px 8px;
+  background: transparent;
+  border-bottom: 1px solid var(--line);
+}
+
+.maya-chat-embed .chat-model-select {
+  max-width: 128px;
+}
+
+.maya-chat-embed .chat-head-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.maya-chat-embed .chat-scroll {
+  padding: 8px 2px;
+}
+
+.maya-chat-embed .chat-compose {
+  padding: 6px 0 0;
+  background: transparent;
+}
+
+.maya-chat-embed .chat-nav {
+  max-height: 190px;
+}
+
+.maya-chat-embed .chat-tabs,
+.maya-chat-embed .chat-agents,
+.maya-chat-embed .chat-banner {
+  margin: 0 -2px;
+}
+
+.maya-agent-view[hidden],
+.maya-panel-view[hidden] {
+  display: none !important;
 }

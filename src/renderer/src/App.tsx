@@ -50,15 +50,6 @@ const MODE_TITLE: Record<Mode, string> = {
 }
 
 const MESSAGES_SIZE_KEY = 'smartide.overlay.messages.v1'
-const INTERVIEW_ASSISTANT_KEY = 'smartide.interview.assistant.v1'
-
-function readInterviewAssistantOn(): boolean {
-  try {
-    return window.localStorage.getItem(INTERVIEW_ASSISTANT_KEY) !== '0'
-  } catch {
-    return true
-  }
-}
 
 interface MessagesSize {
   height: number
@@ -146,8 +137,8 @@ export default function App(): ReactElement {
   const [transcriptPath, setTranscriptPath] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
   const [level, setLevel] = useState(0)
-  const [interviewOn, setInterviewOn] = useState(readInterviewAssistantOn)
-  const [autoAnswer, setAutoAnswer] = useState(readInterviewAssistantOn)
+  const [interviewOn, setInterviewOn] = useState(true)
+  const [autoAnswer, setAutoAnswer] = useState(true)
   const [listenNotice, setListenNotice] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorSnapshot | null>(null)
   const [codeOpen, setCodeOpen] = useState(false)
@@ -312,13 +303,35 @@ export default function App(): ReactElement {
   }, [items])
 
   useEffect(() => {
-    try {
-      if (interviewOn) window.localStorage.removeItem(INTERVIEW_ASSISTANT_KEY)
-      else window.localStorage.setItem(INTERVIEW_ASSISTANT_KEY, '0')
-    } catch {
-      /* storage unavailable */
+    let cancelled = false
+    const apply = (enabled: boolean): void => {
+      interviewOnRef.current = enabled
+      autoAnswerRef.current = enabled
+      setInterviewOn(enabled)
+      setAutoAnswer(enabled)
+      if (!enabled) {
+        pendingCallRef.current = null
+        pendingSolveRef.current = null
+        if (busyRef.current) void window.smartide.cancel()
+      } else {
+        setListenNotice(null)
+      }
     }
-  }, [interviewOn])
+    const unsubscribe = window.smartide.interviewAssistant.onChanged((enabled) => {
+      if (!cancelled) apply(enabled)
+    })
+    void window.smartide.interviewAssistant
+      .get()
+      .then((enabled) => {
+        if (cancelled) return
+        if (enabled !== interviewOnRef.current) apply(enabled)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [])
 
   useEffect(() => {
     try {
@@ -634,11 +647,13 @@ export default function App(): ReactElement {
       if (modeRef.current === 'explain') {
         interviewOnRef.current = false
         setInterviewOn(false)
+        void window.smartide.interviewAssistant.set(false).catch(() => undefined)
       }
     } else {
       if (modeRef.current === 'explain') {
         interviewOnRef.current = true
         setInterviewOn(true)
+        void window.smartide.interviewAssistant.set(true).catch(() => undefined)
       }
       void startListening()
     }
@@ -654,6 +669,7 @@ export default function App(): ReactElement {
       pendingSolveRef.current = null
       stopListening()
       if (busyRef.current) void window.smartide.cancel()
+      void window.smartide.interviewAssistant.set(false).catch(() => undefined)
       return
     }
     interviewOnRef.current = true
@@ -661,6 +677,7 @@ export default function App(): ReactElement {
     setInterviewOn(true)
     setAutoAnswer(true)
     setListenNotice(null)
+    void window.smartide.interviewAssistant.set(true).catch(() => undefined)
     if (modeRef.current !== 'plan') void startListening()
   }
 

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { REPO_ROOT, expect, test } from './support/app'
+import { REPO_ROOT, expect, openMayaChat, test } from './support/app'
 
 const version = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).version as string
 
@@ -20,7 +20,7 @@ test.describe('app launch', () => {
   test('starts with an empty workspace and a scratch Python buffer', async ({ smart }) => {
     const { ide } = smart
     await expect(ide.locator('.ide-path')).toHaveText('No folder open')
-    await expect(ide.locator('.ide-side-empty')).toContainText('Open a folder to browse and edit files')
+    await expect(ide.locator('.ide-side-empty')).toContainText('Open a folder or create a new Git project')
     await expect(ide.locator('.ide-foot')).toContainText('No folder')
     await expect(ide.locator('.editor-tab')).toHaveCount(1)
     await expect(ide.locator('.editor-tab.active .editor-tab-name')).toHaveText('untitled.py')
@@ -28,9 +28,11 @@ test.describe('app launch', () => {
     await expect(ide.getByRole('button', { name: 'Git' })).toBeDisabled()
   })
 
-  test('the assistant chat is open by default and needs a project to send', async ({ smart }) => {
+  test('the assistant panel is open by default and chat needs a project to send', async ({ smart }) => {
     const { ide } = smart
     await expect(ide.locator('.ide-chat')).not.toHaveClass(/closed/)
+    await expect(ide.locator('.design-workspace')).toBeVisible()
+    await openMayaChat(smart)
     await expect(ide.locator('.chat-compose textarea')).toHaveAttribute(
       'placeholder',
       'Open a project folder to chat about the code'
@@ -59,6 +61,7 @@ test.describe('app launch', () => {
   })
 
   test('the chat model picker lists models from the API', async ({ smart }) => {
+    await openMayaChat(smart)
     const select = smart.ide.getByLabel('Chat model')
     await expect(select.locator('option')).toContainText(['Claude Test Large', 'Claude Test Small'])
     await expect(select).toHaveValue('claude-test-large')

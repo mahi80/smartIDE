@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { MOD, expect, launchSmartIde, makeProject, openProject, test, type SmartIde } from './support/app'
+import { MOD, expect, launchSmartIde, makeProject, openProject, test, type SmartIde, openMayaChat } from './support/app'
 
 function composer(smart: SmartIde) {
   return smart.ide.locator('.chat-compose textarea')
 }
 
 async function ask(smart: SmartIde, text: string): Promise<void> {
+  await openMayaChat(smart)
   await composer(smart).fill(text)
   await composer(smart).press('Enter')
 }
@@ -49,6 +50,7 @@ test.describe('repository chat', () => {
 
   test('Shift+Enter adds a newline instead of sending', async ({ smart, fake }) => {
     await openProject(smart, makeProject({ 'a.py': '' }))
+    await openMayaChat(smart)
     await composer(smart).fill('line one')
     await composer(smart).press('Shift+Enter')
     await composer(smart).type('line two')
@@ -58,6 +60,7 @@ test.describe('repository chat', () => {
 
   test('mode buttons change the composer prompt', async ({ smart }) => {
     await openProject(smart, makeProject({ 'a.py': '' }))
+    await openMayaChat(smart)
     const modes = smart.ide.locator('.chat-modes')
     await modes.getByRole('button', { name: /^P — / }).click()
     await expect(composer(smart)).toHaveAttribute('placeholder', /P plans end to end/)
@@ -232,6 +235,7 @@ test.describe('repository chat', () => {
 
   test('switching the model is saved and used for the next request', async ({ smart, fake }) => {
     await openProject(smart, makeProject({ 'a.py': '' }))
+    await openMayaChat(smart)
     await smart.ide.getByLabel('Chat model').selectOption('claude-test-small')
     await expect(smart.ide.getByLabel('Chat model')).toHaveValue('claude-test-small')
     fake.reply('small model here')
@@ -245,6 +249,7 @@ test.describe('repository chat', () => {
     fake
   }) => {
     await openProject(smart, makeProject({ 'a.py': '' }))
+    await openMayaChat(smart)
     const pasted = Array.from(
       { length: 12 },
       (_, index) => `Requirement FR-${index + 1}: verify claim ${index + 1} with a cited corpus row.`
@@ -286,6 +291,7 @@ test.describe('repository chat', () => {
 
   test('short pasted text stays in the composer', async ({ smart }) => {
     await openProject(smart, makeProject({ 'a.py': '' }))
+    await openMayaChat(smart)
     const box = composer(smart)
     const prevented = await box.evaluate((element) => {
       const data = new DataTransfer()
@@ -307,6 +313,7 @@ test.describe('repository chat without an API key', () => {
   test('shows a banner and explains that a key is needed', async ({ fake }) => {
     const smart = await launchSmartIde(fake, { withKey: false })
     try {
+      await openMayaChat(smart)
       await expect(smart.ide.locator('.chat-banner')).toContainText('No Anthropic or OpenRouter API key')
       await openProject(smart, makeProject({ 'a.py': '' }))
       await ask(smart, 'hello')

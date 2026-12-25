@@ -4,15 +4,15 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import type {
   AcceptanceEvidence,
   AcceptanceMatrix,
+  AcceptanceRow,
   AcceptanceStatus,
   AcceptanceWalkthrough,
   DesignAskCoverage,
   DesignDoc,
   DesignReview,
-  DesignSourceInfo,
-  EvalProgress,
-  EvalReport
+  DesignSourceInfo
 } from '../../shared/types'
+import { applyAcceptanceTextEdit } from '../../shared/acceptanceEdit'
 import {
   classifyDesignChatMode,
   type DesignChatMode,
@@ -20,7 +20,6 @@ import {
 } from '../../shared/designChatIntent'
 import { DesignAskPanels } from './DesignAskPanels'
 import { DesignReviewPanel } from './DesignReviewPanel'
-import { EvalPanel } from './EvalPanel'
 import { readPlanPrompt, writePlanPrompt } from './designScope'
 
 interface DesignChatItem {
@@ -173,6 +172,110 @@ function AcceptanceWalkthroughs({
           )}
         </div>
       ))}
+    </div>
+  )
+}
+
+function AcceptanceRows({
+  matrix,
+  editable = false,
+  editDisabled = false,
+  onChangeText,
+  large = false
+}: {
+  matrix: AcceptanceMatrix
+  editable?: boolean
+  editDisabled?: boolean
+  onChangeText?: (row: AcceptanceRow, text: string) => void
+  large?: boolean
+}): ReactElement {
+  return (
+    <div className={`acceptance-list${large ? ' acceptance-list-large' : ''}`}>
+      {matrix.requirements.map((row) => {
+        const sourceEditable = row.sourceLine !== undefined && !row.orphan
+        return (
+          <div
+            key={row.requirementId}
+            className={`acceptance-row ${row.status}`}
+            data-requirement={row.requirementId}
+          >
+            <div className="acceptance-row-head">
+              <span className="acceptance-id">{row.requirementId}</span>
+              <span className="acceptance-section">{row.section || 'not in design'}</span>
+              <span className={`acceptance-badge ${row.status}`}>
+                {ACCEPTANCE_STATUS_LABEL[row.status]}
+              </span>
+            </div>
+            {editable && sourceEditable ? (
+              <textarea
+                className="acceptance-text-edit"
+                value={row.text}
+                onChange={(event) => onChangeText?.(row, event.target.value)}
+                disabled={editDisabled}
+                rows={2}
+                spellCheck={false}
+                aria-label={`Requirement ${row.requirementId} text`}
+                title={
+                  editDisabled
+                    ? 'Save or discard design changes before editing requirement text'
+                    : 'Edit this requirement; it updates the matching line in the design document'
+                }
+              />
+            ) : (
+              <div className="acceptance-text">{row.text}</div>
+            )}
+            {row.steps.length ? (
+              <div className="acceptance-evidence">
+                {row.steps.map((evidence) => (
+                  <div
+                    key={`${evidence.planId}:${evidence.stepId}`}
+                    className="acceptance-step"
+                  >
+                    <div className="acceptance-step-title">
+                      <strong>
+                        {evidence.stepLabel} {evidence.stepTitle}
+                      </strong>
+                      <span className="hint">
+                        {evidence.stepStatus}
+                        {evidence.gateStatus ? ` · gate ${evidence.gateStatus}` : ''}
+                        {evidence.verificationStatus
+                          ? ` · verify ${evidence.verificationStatus}`
+                          : ''}
+                      </span>
+                    </div>
+                    {evidence.files.length > 0 && (
+                      <div className="acceptance-files">
+                        {evidence.files.slice(0, 5).map((file) => (
+                          <code key={file}>{file}</code>
+                        ))}
+                        {evidence.files.length > 5 && (
+                          <span className="hint">+{evidence.files.length - 5}</span>
+                        )}
+                      </div>
+                    )}
+                    {evidence.checks.length > 0 && (
+                      <div className="acceptance-checks">
+                        {evidence.checks.map((check) => (
+                          <span key={check.name} className={`check-${check.status}`}>
+                            {check.name} {check.status}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <AcceptanceScreenshots evidence={evidence} />
+                  </div>
+                ))}
+              </div>
+            ) : row.walkthroughs?.length ? null : (
+              <div className="hint">No plan step declares this requirement yet.</div>
+            )}
+            {row.walkthroughs?.length ? (
+              <AcceptanceWalkthroughs walkthroughs={row.walkthroughs} />
+            ) : null}
+            <div className="acceptance-citation">{row.citation}</div>
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -332,20 +435,17 @@ export function DesignWorkspace({
   const [reviewBaseDoc, setReviewBaseDoc] = useState<string | null>(null)
   const [reviewOpen, setReviewOpen] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
+  const [acceptanceOpen, setAcceptanceOpen] = useState(false)
   const [reviewRunning, setReviewRunning] = useState(false)
   const [reviewError, setReviewError] = useState<string | null>(null)
   const [reviewWebSearch, setReviewWebSearch] = useState(true)
-  const [designTab, setDesignTab] = useState<'design' | 'plan' | 'acceptance' | 'eval'>('plan')
+  const [designTab, setDesignTab] = useState<'design' | 'plan' | 'acceptance'>('plan')
   const [matrix, setMatrix] = useState<AcceptanceMatrix | null>(null)
+  const [matrixBaseValid, setMatrixBaseValid] = useState(false)
   const [matrixLoading, setMatrixLoading] = useState(false)
   const [matrixError, setMatrixError] = useState<string | null>(null)
   const [matrixExporting, setMatrixExporting] = useState(false)
   const [matrixNotice, setMatrixNotice] = useState<string | null>(null)
-  const [evalReport, setEvalReport] = useState<EvalReport | null>(null)
-  const [evalRunning, setEvalRunning] = useState(false)
-  const [evalProgress, setEvalProgress] = useState<EvalProgress | null>(null)
-  const [evalError, setEvalError] = useState<string | null>(null)
-  const [evalNotice, setEvalNotice] = useState<string | null>(null)
   const [planPrompt, setPlanPrompt] = useState(() => readPlanPrompt(projectRoot))
   const [sources, setSources] = useState<DesignSourceInfo[]>([])
   const [sourcesBusy, setSourcesBusy] = useState(false)
@@ -382,6 +482,8 @@ export function DesignWorkspace({
     setReviewBaseDoc(null)
     setReviewOpen(false)
     setEditorOpen(false)
+    setAcceptanceOpen(false)
+    setMatrixBaseValid(false)
     setReviewRunning(false)
     setReviewError(null)
     if (!projectRoot) {
@@ -481,7 +583,7 @@ export function DesignWorkspace({
   useEffect(() => window.smartide.onDesignBusy((busy: boolean) => setActivityBusy(busy)), [])
 
   useEffect(() => {
-    if (!editorOpen && !reviewOpen) return
+    if (!editorOpen && !reviewOpen && !acceptanceOpen) return
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       event.preventDefault()
@@ -490,11 +592,13 @@ export function DesignWorkspace({
         setReviewOpen(false)
       } else if (reviewOpen) {
         setReviewOpen(false)
+      } else if (acceptanceOpen) {
+        setAcceptanceOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [editorOpen, reviewOpen])
+  }, [editorOpen, reviewOpen, acceptanceOpen])
 
   useEffect(() => {
     if (!projectRoot) return
@@ -530,21 +634,21 @@ export function DesignWorkspace({
         }
       }
     })
-    const offEval = window.smartide.eval.onInterviewProgress((progress: EvalProgress) => {
-      setEvalProgress(progress)
-    })
     return () => {
       offDelta()
-      offEval()
     }
   }, [])
 
   const loadMatrix = async (): Promise<void> => {
     if (!projectRoot) return
+    const draftAtLoad = designDraftRef.current
+    const savedAtLoad = designDocRef.current?.text ?? ''
     setMatrixLoading(true)
     setMatrixError(null)
     try {
-      setMatrix(await window.smartide.acceptance.matrix(projectRoot))
+      const next = await window.smartide.acceptance.matrix(projectRoot)
+      setMatrix(next)
+      setMatrixBaseValid(draftAtLoad === savedAtLoad)
     } catch (error) {
       setMatrixError(cleanError(error))
     } finally {
@@ -552,32 +656,34 @@ export function DesignWorkspace({
     }
   }
 
-  const selectDesignTab = (tab: 'design' | 'plan' | 'acceptance' | 'eval'): void => {
+  const openAcceptancePopup = (): void => {
+    setAcceptanceOpen(true)
+    if (!matrix && !matrixLoading) void loadMatrix()
+  }
+
+  const editAcceptanceText = (row: AcceptanceRow, text: string): void => {
+    if (!matrixBaseValid || designWorking) return
+    setMatrix((previous) =>
+      previous
+        ? {
+            ...previous,
+            requirements: previous.requirements.map((item) =>
+              item.requirementId === row.requirementId ? { ...item, text } : item
+            )
+          }
+        : previous
+    )
+    const next = applyAcceptanceTextEdit(designDraftRef.current, row, text)
+    if (next === null) return
+    designDraftRef.current = next
+    setDesignDraft(next)
+    setDesignStatus(null)
+  }
+
+  const selectDesignTab = (tab: 'design' | 'plan' | 'acceptance'): void => {
     setDesignTab(tab)
     if (tab !== 'design') setReviewOpen(false)
     if (tab === 'acceptance') void loadMatrix()
-  }
-
-  const runEval = async (): Promise<void> => {
-    if (evalRunning || !projectRoot) return
-    setEvalRunning(true)
-    setEvalError(null)
-    setEvalNotice(null)
-    setEvalProgress(null)
-    try {
-      const report = await window.smartide.eval.runInterview(undefined, projectRoot)
-      setEvalReport(report)
-      if (report.reportPath) setEvalNotice(`Report saved to ${report.reportPath}`)
-    } catch (error) {
-      setEvalError(cleanError(error))
-    } finally {
-      setEvalRunning(false)
-      setEvalProgress(null)
-    }
-  }
-
-  const stopEval = (): void => {
-    void window.smartide.eval.cancelInterview()
   }
 
   const exportMatrixPdf = async (): Promise<void> => {
@@ -601,9 +707,12 @@ export function DesignWorkspace({
     setDesignStatus(null)
     try {
       const saved = await window.smartide.designSave(designDraft, projectRoot)
+      designDocRef.current = saved
+      designDraftRef.current = saved.text
       setDesignDoc(saved)
       setDesignDraft(saved.text)
       setDesignStatus(`Saved ${timeLabel()}`)
+      if (designTab === 'acceptance' || acceptanceOpen) void loadMatrix()
     } catch (error) {
       setDesignStatus(`Could not save: ${cleanError(error)}`)
     } finally {
@@ -613,8 +722,10 @@ export function DesignWorkspace({
 
   const discardDesign = (): void => {
     if (!designDoc) return
+    designDraftRef.current = designDoc.text
     setDesignDraft(designDoc.text)
     setDesignStatus(null)
+    if (designTab === 'acceptance' || acceptanceOpen) void loadMatrix()
   }
 
   const updateDesignDraft = (value: string): void => {
@@ -691,12 +802,16 @@ export function DesignWorkspace({
         finish({ text: result.answer ?? 'No answer returned.' })
       } else if (result.ok && result.doc) {
         const summary = result.summary ?? 'Updated the design document.'
+        designDraftRef.current = result.doc
         setDesignDraft(result.doc)
         try {
           const saved = await window.smartide.designSave(result.doc, projectRoot)
+          designDocRef.current = saved
+          designDraftRef.current = saved.text
           setDesignDoc(saved)
           setDesignDraft(saved.text)
           setDesignStatus(`Saved ${timeLabel()}`)
+          if (designTab === 'acceptance' || acceptanceOpen) void loadMatrix()
           finish({
             text: `${summary}\nSaved (${result.doc.length.toLocaleString()} characters).`
           })
@@ -810,10 +925,13 @@ export function DesignWorkspace({
       const result = await window.smartide.designPlan(prompt, projectRoot)
       if (result.ok && result.doc) {
         const summary = result.summary ?? 'Generated the design document from the plan.'
+        designDraftRef.current = result.doc
         setDesignDraft(result.doc)
         setDesignTab('design')
         try {
           const saved = await window.smartide.designSave(result.doc, projectRoot)
+          designDocRef.current = saved
+          designDraftRef.current = saved.text
           setDesignDoc(saved)
           setDesignDraft(saved.text)
           setDesignStatus(`Saved ${timeLabel()}`)
@@ -919,7 +1037,7 @@ export function DesignWorkspace({
               designSaving ||
               designWorking ||
               designDoc === null ||
-              designTab !== 'design'
+              (designTab !== 'design' && designTab !== 'acceptance')
             }
             title="Save the design document (Ctrl+S)"
           >
@@ -928,7 +1046,12 @@ export function DesignWorkspace({
           <button
             className="ghost"
             onClick={discardDesign}
-            disabled={!designDirty || designSaving || designWorking || designTab !== 'design'}
+            disabled={
+              !designDirty ||
+              designSaving ||
+              designWorking ||
+              (designTab !== 'design' && designTab !== 'acceptance')
+            }
             title="Discard unsaved edits and reload the saved document"
           >
             Discard
@@ -984,15 +1107,6 @@ export function DesignWorkspace({
           disabled={designWorking}
         >
           Acceptance
-        </button>
-        <button
-          type="button"
-          className={designTab === 'eval' ? 'seg on' : 'seg'}
-          aria-pressed={designTab === 'eval'}
-          onClick={() => selectDesignTab('eval')}
-          disabled={designWorking}
-        >
-          Eval
         </button>
       </div>
       {!projectRoot ? (
@@ -1135,16 +1249,33 @@ export function DesignWorkspace({
             <div className="acceptance-actions">
               <button
                 className="ghost"
+                onClick={openAcceptancePopup}
+                disabled={designDoc === null || designWorking}
+                title="Open the acceptance matrix in a large popup with editable requirement text and a chat assistant"
+              >
+                Open editor
+              </button>
+              <button
+                className="ghost"
                 onClick={() => void loadMatrix()}
-                disabled={matrixLoading || matrixExporting}
+                disabled={matrixLoading || matrixExporting || designDirty}
+                title={
+                  designDirty
+                    ? 'Save or discard design changes first, then refresh.'
+                    : 'Reload the acceptance matrix from the saved design, plans and runs'
+                }
               >
                 {matrixLoading ? 'Refreshing…' : 'Refresh'}
               </button>
               <button
                 className="primary"
                 onClick={() => void exportMatrixPdf()}
-                disabled={!matrix || matrixExporting || matrixLoading}
-                title="Export the acceptance matrix as a PDF"
+                disabled={!matrix || matrixExporting || matrixLoading || designDirty}
+                title={
+                  designDirty
+                    ? 'Save or discard design changes first, then export.'
+                    : 'Export the acceptance matrix as a PDF'
+                }
               >
                 {matrixExporting ? 'Exporting…' : 'Export PDF'}
               </button>
@@ -1161,85 +1292,9 @@ export function DesignWorkspace({
               which requirement IDs each step satisfies.
             </p>
           ) : matrix ? (
-            <div className="acceptance-list">
-              {matrix.requirements.map((row) => (
-                <div
-                  key={row.requirementId}
-                  className={`acceptance-row ${row.status}`}
-                  data-requirement={row.requirementId}
-                >
-                  <div className="acceptance-row-head">
-                    <span className="acceptance-id">{row.requirementId}</span>
-                    <span className="acceptance-section">{row.section || 'not in design'}</span>
-                    <span className={`acceptance-badge ${row.status}`}>
-                      {ACCEPTANCE_STATUS_LABEL[row.status]}
-                    </span>
-                  </div>
-                  <div className="acceptance-text">{row.text}</div>
-                  {row.steps.length ? (
-                    <div className="acceptance-evidence">
-                      {row.steps.map((evidence) => (
-                        <div
-                          key={`${evidence.planId}:${evidence.stepId}`}
-                          className="acceptance-step"
-                        >
-                          <div className="acceptance-step-title">
-                            <strong>
-                              {evidence.stepLabel} {evidence.stepTitle}
-                            </strong>
-                            <span className="hint">
-                              {evidence.stepStatus}
-                              {evidence.gateStatus ? ` · gate ${evidence.gateStatus}` : ''}
-                              {evidence.verificationStatus
-                                ? ` · verify ${evidence.verificationStatus}`
-                                : ''}
-                            </span>
-                          </div>
-                          {evidence.files.length > 0 && (
-                            <div className="acceptance-files">
-                              {evidence.files.slice(0, 5).map((file) => (
-                                <code key={file}>{file}</code>
-                              ))}
-                              {evidence.files.length > 5 && (
-                                <span className="hint">+{evidence.files.length - 5}</span>
-                              )}
-                            </div>
-                          )}
-                          {evidence.checks.length > 0 && (
-                            <div className="acceptance-checks">
-                              {evidence.checks.map((check) => (
-                                <span key={check.name} className={`check-${check.status}`}>
-                                  {check.name} {check.status}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          <AcceptanceScreenshots evidence={evidence} />
-                        </div>
-                      ))}
-                    </div>
-                  ) : row.walkthroughs?.length ? null : (
-                    <div className="hint">No plan step declares this requirement yet.</div>
-                  )}
-                  {row.walkthroughs?.length ? (
-                    <AcceptanceWalkthroughs walkthroughs={row.walkthroughs} />
-                  ) : null}
-                  <div className="acceptance-citation">{row.citation}</div>
-                </div>
-              ))}
-            </div>
+            <AcceptanceRows matrix={matrix} />
           ) : null}
         </div>
-      ) : designTab === 'eval' ? (
-        <EvalPanel
-          report={evalReport}
-          running={evalRunning}
-          progress={evalProgress}
-          error={evalError}
-          notice={evalNotice}
-          onRun={() => void runEval()}
-          onStop={stopEval}
-        />
       ) : (
         <>
           <div className="design-editor-bar">
@@ -1400,6 +1455,157 @@ export function DesignWorkspace({
                       <span className="hint">
                         {designDraft.length.toLocaleString()} characters
                       </span>
+                    </div>
+                    <DesignChatSection
+                      chat={designChat}
+                      progress={designProgress}
+                      ask={designAsk}
+                      onAskChange={setDesignAsk}
+                      mode={designChatMode}
+                      onModeChange={setDesignChatMode}
+                      effectiveMode={effectiveChatMode}
+                      busy={designBusy}
+                      activityBusy={activityBusy}
+                      working={designWorking}
+                      hasDoc={designDoc !== null}
+                      onKeyDown={onDesignAskKey}
+                      onSubmit={() => void reviseDesign()}
+                      onCancel={() => void window.smartide.designReviseCancel()}
+                      large
+                    />
+                  </div>
+                </div>
+              </section>
+            </div>,
+            document.body
+          )
+        : null}
+      {acceptanceOpen && designDoc
+        ? createPortal(
+            <div
+              className="design-editor-scrim"
+              onMouseDown={() => setAcceptanceOpen(false)}
+            >
+              <section
+                className="design-editor-dialog acceptance-editor-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Acceptance criteria editor"
+                onMouseDown={(event) => event.stopPropagation()}
+                onKeyDown={(event) => {
+                  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                    event.preventDefault()
+                    void saveDesign()
+                  }
+                }}
+              >
+                <header className="design-editor-dialog-head">
+                  <div className="design-editor-dialog-title">
+                    <h2>Acceptance criteria</h2>
+                    {projectRoot && (
+                      <span className="design-scope" title={projectRoot}>
+                        Project: {projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? projectRoot}
+                      </span>
+                    )}
+                  </div>
+                  <div className="design-actions">
+                    {(designDirty || designStatus) && (
+                      <span className={`design-state ${designDirty ? 'dirty' : ''}`}>
+                        {designDirty ? 'Unsaved changes' : designStatus}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className={designDirty ? 'primary' : 'ghost'}
+                      onClick={() => void saveDesign()}
+                      disabled={!designDirty || designSaving || designWorking}
+                      title="Save the design document (Ctrl+S)"
+                    >
+                      {designSaving ? 'Saving…' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={discardDesign}
+                      disabled={!designDirty || designSaving || designWorking}
+                      title="Discard unsaved edits and reload the saved document"
+                    >
+                      Discard
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => void loadMatrix()}
+                      disabled={matrixLoading || matrixExporting || designDirty}
+                      title={
+                        designDirty
+                          ? 'Save or discard design changes first, then refresh.'
+                          : 'Reload the acceptance matrix from the saved design, plans and runs'
+                      }
+                    >
+                      {matrixLoading ? 'Refreshing…' : 'Refresh'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => void exportMatrixPdf()}
+                      disabled={!matrix || matrixExporting || matrixLoading || designDirty}
+                      title={
+                        designDirty
+                          ? 'Save or discard design changes first, then export.'
+                          : 'Export the acceptance matrix as a PDF'
+                      }
+                    >
+                      {matrixExporting ? 'Exporting…' : 'Export PDF'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => setAcceptanceOpen(false)}
+                      aria-label="Close acceptance editor"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </header>
+                <div className="design-editor-dialog-body">
+                  <aside className="design-editor-side" aria-label="Task coverage">
+                    <DesignAskPanels
+                      coverage={askCoverage}
+                      loading={askCoverageLoading}
+                      error={askCoverageError}
+                      allowHide={false}
+                    />
+                  </aside>
+                  <div className="design-editor-main acceptance-editor-main">
+                    {matrixError && <p className="acceptance-error">{matrixError}</p>}
+                    {matrixNotice && <p className="hint">{matrixNotice}</p>}
+                    {matrixLoading && !matrix ? (
+                      <p className="hint">Building acceptance matrix…</p>
+                    ) : matrix && matrix.requirements.length === 0 ? (
+                      <p className="hint">
+                        No numbered requirements found yet. Add FR-1 / NFR-1 items, security
+                        guardrails and evaluation points to the design document, save it, then
+                        generate a plan that declares which requirement IDs each step satisfies.
+                      </p>
+                    ) : matrix ? (
+                      <AcceptanceRows
+                        matrix={matrix}
+                        editable
+                        editDisabled={!matrixBaseValid || designWorking || matrixLoading}
+                        onChangeText={editAcceptanceText}
+                        large
+                      />
+                    ) : null}
+                    <div className="design-editor-dialog-foot">
+                      <span className="hint">
+                        {!matrixBaseValid
+                          ? 'Save or discard the unsaved design changes before editing requirement text.'
+                          : designDirty
+                            ? 'Changes stay in your draft until saved. Ctrl+S saves; Esc closes.'
+                            : 'Edit requirement text in place; Save updates the design document.'}
+                      </span>
+                      <span className="hint">{matrix?.summary ?? ''}</span>
                     </div>
                     <DesignChatSection
                       chat={designChat}

@@ -2,13 +2,14 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import { editor, expect, makeProject, openProject, test, treeRow, userDataDir, type SmartIde } from './support/app'
+import { editor, expect, makeProject, openProject, test, treeRow, userDataDir, type SmartIde, openMayaChat, closeMayaPanel } from './support/app'
 
 function composer(smart: SmartIde) {
   return smart.ide.locator('.chat-compose textarea')
 }
 
 async function ask(smart: SmartIde, text: string): Promise<void> {
+  await openMayaChat(smart)
   await composer(smart).fill(text)
   await composer(smart).press('Enter')
 }
@@ -219,6 +220,7 @@ test.describe('browser agent action loop and screenshot artifacts', () => {
       expect(meta.height).toBeGreaterThan(0)
 
       // Recording shows agent actions and the screenshot thumbnail.
+      await closeMayaPanel(smart)
       await ide.getByRole('button', { name: 'Browser', exact: true }).click()
       await expect(panel).not.toHaveClass(/closed/)
       await panel.getByRole('button', { name: /Stop/ }).click()
@@ -303,6 +305,7 @@ test.describe('workspace checkpoints', () => {
     )
     await ask(smart, 'Second edits')
     await waitTurnDone(smart, 'Second edits done.')
+    await closeMayaPanel(smart)
     await expect
       .poll(() =>
         ide.evaluate(
@@ -459,6 +462,7 @@ test.describe('project rules and persistent project memory', () => {
 
     await ask(smart, 'What command should I run?')
     await waitTurnDone(smart, 'The remembered command is npm test.')
+    await closeMayaPanel(smart)
     const secondRequest = fake.messageRequests[2].body
     expect(secondRequest.system).toContain('## Project memory')
     expect(secondRequest.system).toMatch(/\[command\] \(.+\) Run npm test before shipping\./)

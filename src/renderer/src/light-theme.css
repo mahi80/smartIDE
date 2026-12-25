@@ -1059,3 +1059,10 @@ html[data-theme='light'] .data-table-controls button,
 html[data-theme='light'] .data-table-error button { color: #24292f; background: #f4f6f9; border: 1px solid var(--line); }
 html[data-theme='light'] .data-table-controls select,
 html[data-theme='light'] .data-table-controls input { color: #24292f; background: #f4f6f9; border: 1px solid var(--line); }
+
+html[data-theme='light'] .maya-mode { color: #57606a; background: #f7f8fa; border-color: var(--line); }
+html[data-theme='light'] .maya-mode:hover { color: #1f2328; }
+html[data-theme='light'] .maya-mode.on { color: #116329; background: #dafbe1; border-color: #4ac26b; }
+html[data-theme='light'] .maya-view-tab { color: #57606a; }
+html[data-theme='light'] .maya-view-tab:hover { color: #1f335c; }
+html[data-theme='light'] .maya-view-tab.on { color: #1047c6; border-bottom-color: #1d3fcd; }

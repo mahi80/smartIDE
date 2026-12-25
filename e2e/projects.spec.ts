@@ -10,8 +10,7 @@ import {
   makeProject,
   openProject,
   test,
-  treeRow
-} from './support/app'
+  treeRow, openMayaChat } from './support/app'
 
 function git(...args: string[]): string {
   return execFileSync('git', args, { encoding: 'utf8', env: fixtureGitEnv() }).trim()
@@ -161,7 +160,6 @@ test.describe('projects and file tree', () => {
 
     // Design documents and plan prompts are isolated per project.
     const dock = ide.locator('.ide-chat')
-    await dock.getByRole('tab', { name: 'Design' }).click()
     await expect(dock.locator('.design-scope')).toContainText(basename(second))
     const planPrompt = dock.getByLabel('Plan prompt')
     await planPrompt.fill('Second project plan prompt.')
@@ -196,30 +194,33 @@ test.describe('projects and file tree', () => {
 
     // Conversations are listed, saved and restored per active project.
     await picker.selectOption(first)
-    await dock.getByRole('tab', { name: 'Chat' }).click()
-    const composer = dock.locator('.chat-compose textarea')
-    await dock.getByRole('button', { name: 'Chats' }).click()
-    const nav = dock.locator('.chat-nav')
+    await openMayaChat(smart)
+    const chat = ide.locator('.maya-panel')
+    const composer = chat.locator('.chat-compose textarea')
+    await chat.getByRole('button', { name: 'Chats' }).click()
+    const nav = chat.locator('.chat-nav')
     await expect(nav.locator('.chat-nav-scope')).toHaveText(`Project: ${basename(first)}`)
     await expect(nav.locator('.chat-nav-empty')).toContainText('No conversations in this project')
 
     fake.reply('First project reply.')
     await composer.fill('First project question')
     await composer.press('Enter')
-    await expect(dock.locator('.chat-entry.assistant').last()).toContainText('First project reply.')
+    await expect(chat.locator('.chat-entry.assistant').last()).toContainText('First project reply.')
     await expect(nav.locator('.chat-nav-open')).toHaveCount(1)
     await expect(nav.locator('.chat-nav-title')).toContainText('First project question')
 
     await picker.selectOption(second)
+    await openMayaChat(smart)
+    await chat.getByRole('button', { name: 'Chats' }).click()
     await expect(nav.locator('.chat-nav-scope')).toHaveText(`Project: ${basename(second)}`)
     await expect(nav.locator('.chat-nav-empty')).toContainText('No conversations in this project')
-    await expect(dock.locator('.chat-entry')).toHaveCount(0)
-    await expect(dock.locator('.chat-user-bubble')).toHaveCount(0)
+    await expect(chat.locator('.chat-entry')).toHaveCount(0)
+    await expect(chat.locator('.chat-user-bubble')).toHaveCount(0)
 
     fake.reply('Second project reply.')
-    await dock.locator('.chat-compose textarea').fill('Second project question')
-    await dock.locator('.chat-compose textarea').press('Enter')
-    await expect(dock.locator('.chat-entry.assistant').last()).toContainText('Second project reply.')
+    await composer.fill('Second project question')
+    await composer.press('Enter')
+    await expect(chat.locator('.chat-entry.assistant').last()).toContainText('Second project reply.')
     await expect(nav.locator('.chat-nav-open')).toHaveCount(1)
     await expect(nav.locator('.chat-nav-title')).toContainText('Second project question')
 
@@ -231,13 +232,17 @@ test.describe('projects and file tree', () => {
     expect(secondList[0].title).toContain('Second project question')
 
     await picker.selectOption(first)
+    await openMayaChat(smart)
+    await chat.getByRole('button', { name: 'Chats' }).click()
     await expect(nav.locator('.chat-nav-scope')).toHaveText(`Project: ${basename(first)}`)
     await expect(nav.locator('.chat-nav-title')).toContainText('First project question')
-    await expect(dock.locator('.chat-entry.assistant').last()).toContainText('First project reply.')
+    await expect(chat.locator('.chat-entry.assistant').last()).toContainText('First project reply.')
 
     await picker.selectOption(second)
+    await openMayaChat(smart)
+    await chat.getByRole('button', { name: 'Chats' }).click()
     await expect(nav.locator('.chat-nav-title')).toContainText('Second project question')
-    await expect(dock.locator('.chat-entry.assistant').last()).toContainText('Second project reply.')
+    await expect(chat.locator('.chat-entry.assistant').last()).toContainText('Second project reply.')
   })
 
   test('clicking a file opens it in a new editor tab', async ({ smart }) => {

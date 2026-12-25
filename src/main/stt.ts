@@ -4,9 +4,10 @@ import { IPC } from '../shared/ipc'
 import type { SttProvider, SttResult, SttStateInfo, SttStatus } from '../shared/types'
 import { resolveGroqKey } from './settings'
 
-const DEFAULT_MODEL = 'Xenova/whisper-base.en'
+const LOCAL_FALLBACK_MODEL = 'Xenova/whisper-base.en'
 const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
 const GROQ_MODEL = 'whisper-large-v3-turbo'
+const GROQ_TIMEOUT_MS = 12_000
 const GROQ_PROMPT =
   'Technical interview about agentic AI. Terms: LangGraph, MCP, A2A, agent, tool call, rate limiter, token bucket, prompt injection, hallucination, guardrails, observability, authentication, authorization, semantic memory, episodic memory, checkpointing, Azure Front Door, APIM, Entra ID, PostgreSQL, Kubernetes, Redis, RBAC, policy engine, kill switch.'
 
@@ -52,7 +53,7 @@ export class SttService {
   private transcriber: Asr | null = null
   private loading: Promise<Asr> | null = null
   private queue: Promise<unknown> = Promise.resolve()
-  private readonly model = process.env.SMARTIDE_STT_MODEL?.trim() || DEFAULT_MODEL
+  private readonly model = process.env.SMARTIDE_STT_MODEL?.trim() || LOCAL_FALLBACK_MODEL
 
   constructor(private readonly send: (channel: string, ...args: unknown[]) => void) {}
 
@@ -159,7 +160,8 @@ export class SttService {
     const response = await net.fetch(GROQ_URL, {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}` },
-      body: form
+      body: form,
+      signal: AbortSignal.timeout(GROQ_TIMEOUT_MS)
     })
     if (!response.ok) {
       const detail = await response.text().catch(() => '')

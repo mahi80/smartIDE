@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
-import { expect, makeProject, openProject, test } from './support/app'
+import { expect, makeProject, openProject, test, openMayaChat } from './support/app'
 
 function tool(name: string, input: Record<string, unknown> = {}) {
   return { blocks: [{ type: 'tool_use' as const, name, input }] }
@@ -52,6 +52,7 @@ test.describe('maya browser observation', () => {
       await expect(panel.locator('.maya-see')).toContainText('Browser: no tabs open.')
 
       fake.enqueue(tool('browser_open', { url: pageUrl }), reply('Opened the page.'))
+      await openMayaChat(smart)
       const compose = ide.locator('.chat-compose textarea')
       await compose.fill('/browser Open the diagnostics page')
       await compose.press('Enter')
@@ -60,6 +61,7 @@ test.describe('maya browser observation', () => {
         { timeout: 30_000 }
       )
       await expect(ide.locator('.chat-working')).toHaveCount(0)
+      await panel.getByRole('tab', { name: 'Agent', exact: true }).click()
 
       await expect(panel.locator('.maya-see')).toContainText(
         `Browser: 1 tab open — active "Diagnostics Demo" — ${pageUrl}.`
@@ -170,6 +172,7 @@ test.describe('maya browser observation', () => {
 
       // Mock interview: open the candidate's browser page, then feed a mock interviewer question.
       fake.enqueue(tool('browser_open', { url: pageUrl }), reply('Opened the page.'))
+      await openMayaChat(smart)
       const compose = ide.locator('.chat-compose textarea')
       await compose.fill('/browser Open the interview page')
       await compose.press('Enter')
