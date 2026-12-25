@@ -14,7 +14,8 @@ function statusLine(status: LicenseStatus | null): string {
   if (!status) return 'Checking the licence…'
   if (status.state === 'licensed') {
     const since = new Date(status.licensedAt ?? status.trialStartedAt).toLocaleDateString()
-    return `Licensed on this machine · since ${since}`
+    const plan = status.plan ? ` · ${status.plan}` : ''
+    return `Licensed on this machine${plan} · since ${since}`
   }
   if (status.state === 'expired') return 'The 3-month free trial has ended.'
   return `Free trial · ${status.daysLeft} day${status.daysLeft === 1 ? '' : 's'} left`

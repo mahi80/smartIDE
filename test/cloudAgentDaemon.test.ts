@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { expiredState, sealState } from '../src/main/licenseCore.ts'
 
 const DAEMON = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'cloud', 'agentd.mjs')
 const TOKEN = 'cloud-test-token-0123456789'
@@ -182,6 +183,8 @@ function baseEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env }
   for (const key of [
     'SMARTIDE_CLOUD_TOKEN',
+    'SMARTIDE_LICENSE_KEY',
+    'SMARTIDE_LICENSE_FILE',
     'SMARTIDE_CLOUD_DATA',
     'SMARTIDE_CLOUD_HOST',
     'SMARTIDE_CLOUD_PORT',
@@ -269,6 +272,27 @@ async function api(
   return { status: response.status, data }
 }
 
+function runDaemonExpectExit(env: Record<string, string>): Promise<{ code: number | null; output: string }> {
+  return new Promise((resolvePromise) => {
+    const child: ChildProcess = spawn(
+      process.execPath,
+      ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', DAEMON],
+      { env: baseEnv(env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+    )
+    let out = ''
+    const timer = setTimeout(() => child.kill(), 15_000)
+    const onData = (chunk: Buffer): void => {
+      out += chunk.toString('utf8')
+    }
+    child.stdout?.on('data', onData)
+    child.stderr?.on('data', onData)
+    child.once('exit', (code) => {
+      clearTimeout(timer)
+      resolvePromise({ code, output: out })
+    })
+  })
+}
+
 async function waitForJob(
   base: string,
   id: string,
@@ -293,6 +317,18 @@ test('cloud daemon runs confined coding jobs over HTTP with auth, provider loops
   const repo = makeFixtureRepo(join(workspace, 'source-repo'))
   const dataDir = join(workspace, 'data')
   const dataDir2 = join(workspace, 'data-restart')
+  const licenceFile = join(workspace, 'licence-state.json')
+  const licenceNow = Date.now()
+  writeFileSync(
+    licenceFile,
+    sealState({
+      firstRunAt: licenceNow - 1_000,
+      lastSeenAt: licenceNow,
+      highWaterAt: licenceNow,
+      usedMs: 0
+    }),
+    'utf8'
+  )
   const fake = await startFakeProvider()
   const initialHead = git(['-C', repo, 'rev-parse', 'HEAD'])
   let daemon: DaemonHandle | null = null
@@ -300,6 +336,7 @@ test('cloud daemon runs confined coding jobs over HTTP with auth, provider loops
   try {
     daemon = await startDaemon({
       SMARTIDE_CLOUD_TOKEN: TOKEN,
+      SMARTIDE_LICENSE_FILE: licenceFile,
       SMARTIDE_CLOUD_DATA: dataDir,
       SMARTIDE_CLOUD_HOST: '127.0.0.1',
       SMARTIDE_CLOUD_PORT: '0',
@@ -537,6 +574,7 @@ test('cloud daemon runs confined coding jobs over HTTP with auth, provider loops
 
     daemon = await startDaemon({
       SMARTIDE_CLOUD_TOKEN: TOKEN,
+      SMARTIDE_LICENSE_FILE: licenceFile,
       SMARTIDE_CLOUD_DATA: dataDir2,
       SMARTIDE_CLOUD_HOST: '127.0.0.1',
       SMARTIDE_CLOUD_PORT: '0',
@@ -563,6 +601,54 @@ test('cloud daemon runs confined coding jobs over HTTP with auth, provider loops
   } finally {
     if (daemon) await daemon.stop()
     await fake.close()
+    rmSync(workspace, { recursive: true, force: true })
+  }
+})
+
+test('cloud daemon refuses to start without a valid licence state', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'smartide-cloud-licence-'))
+  const base = {
+    SMARTIDE_CLOUD_TOKEN: TOKEN,
+    SMARTIDE_CLOUD_DATA: join(workspace, 'data')
+  }
+  try {
+    const missing = await runDaemonExpectExit({
+      ...base,
+      SMARTIDE_LICENSE_FILE: join(workspace, 'missing.json')
+    })
+    assert.notEqual(missing.code, 0)
+    assert.match(missing.output, /no SmartIDE licence or trial/i)
+
+    const expiredFile = join(workspace, 'expired.json')
+    writeFileSync(expiredFile, sealState(expiredState()), 'utf8')
+    const expired = await runDaemonExpectExit({ ...base, SMARTIDE_LICENSE_FILE: expiredFile })
+    assert.notEqual(expired.code, 0)
+    assert.match(expired.output, /trial has ended/i)
+
+    const tamperedFile = join(workspace, 'tampered.json')
+    writeFileSync(
+      tamperedFile,
+      JSON.stringify({ v: 2, data: { firstRunAt: 1000, lastSeenAt: 1000, usedMs: 0 }, sig: 'forged' }),
+      'utf8'
+    )
+    const tampered = await runDaemonExpectExit({ ...base, SMARTIDE_LICENSE_FILE: tamperedFile })
+    assert.notEqual(tampered.code, 0)
+    assert.match(tampered.output, /damaged or has been edited/i)
+
+    const missingKey = await runDaemonExpectExit({
+      ...base,
+      SMARTIDE_LICENSE_FILE: expiredFile,
+      SMARTIDE_LICENSE_KEY: ''
+    })
+    assert.notEqual(missingKey.code, 0)
+
+    const badKey = await runDaemonExpectExit({
+      ...base,
+      SMARTIDE_LICENSE_KEY: 'SMARTIDE-not-a-real-key.signature'
+    })
+    assert.notEqual(badKey.code, 0)
+    assert.match(badKey.output, /licence key/i)
+  } finally {
     rmSync(workspace, { recursive: true, force: true })
   }
 })
