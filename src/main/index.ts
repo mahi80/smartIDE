@@ -42,6 +42,9 @@ import type {
   MayaAnswersCommand,
   MayaAnswersState,
   MayaAskRequest,
+  MayaSurfaceSnapshot,
+  PlanTaskEdit,
+  PlanVersion,
   MayaGapRequest,
   MayaGuideRequest,
   MeetInputEvent,
@@ -114,7 +117,10 @@ import { exportKnowledgeBundle } from './knowledgeBundle'
 import { normalizeChatAttachments } from '../shared/chatAttachments'
 import { normalizeAppOpenLink } from '../shared/mcpAppCore'
 import { handleMcpAppRequest } from './mcpApps'
-import { sameRoot } from './projectScope'
+import { sameRoot, scopeDirName } from './projectScope'
+import { trackerClient, trackerSite, issueKey, type TrackerAccount } from './atlassian'
+import { readTracker, saveTracker } from './settings'
+import type { AtlassianStatus, TrackerPost } from '../shared/types'
 import { checkExternalUrl } from '../shared/urlPolicy'
 import { BrowserController } from './browser'
 import { describeSchedule } from '../shared/automationCore'
@@ -1942,6 +1948,108 @@ function registerIpc(): void {
     return result
   })
 
+  const deliveryManager = (event: Electron.IpcMainInvokeEvent, root: string, write = true): PlanManager => {
+    if (!planManager) throw new Error('Plans are not ready.')
+    if (collabGuest?.isActive || event.sender !== mainWindow?.webContents) throw new Error('Planning is host-only.')
+    if (!sameRoot(root, activeDesignRoot())) throw new Error('Reopen the active project before managing its plans.')
+    const blocked = write && blockedMessage()
+    if (blocked) throw new Error(blocked)
+    return planManager
+  }
+  const recentRequests = new Map<string, string>()
+  const posting = new Set<string>()
+  const trackerStatus = (scope: string): AtlassianStatus => {
+    const account = readTracker(scope)
+    return { site: account?.site ?? '', email: account?.email ?? '', issue: account?.issue ?? '',
+      pageId: account?.pageId ?? '', requestUrl: recentRequests.get(scope) ?? '' }
+  }
+  const trackerAccount = (event: Electron.IpcMainInvokeEvent, root: string) => {
+    deliveryManager(event, root)
+    const account = readTracker(scopeDirName(root))
+    if (!account) throw new Error('Connect this workspace to Atlassian Cloud first.')
+    return account
+  }
+  ipcMain.handle(IPC.trackerStatus, (event, root: string) => {
+    deliveryManager(event, root, false)
+    return trackerStatus(scopeDirName(root))
+  })
+  ipcMain.handle(IPC.trackerConnect, async (event, root: string, login: Pick<TrackerAccount, 'site' | 'email' | 'token'> | null) => {
+    deliveryManager(event, root)
+    const scope = scopeDirName(root)
+    if (login === null) saveTracker(scope, null)
+    else {
+      const account = { site: trackerSite(login.site), email: login.email.trim(), token: login.token.trim(), issue: '', pageId: '' }
+      await trackerClient(account, resolveUrlAllowlist()).verify()
+      deliveryManager(event, root)
+      saveTracker(scope, account)
+    }
+    return trackerStatus(scope)
+  })
+  ipcMain.handle(IPC.trackerTasks, (event, root: string, cursor?: string, issue?: string) =>
+    trackerClient(trackerAccount(event, root), resolveUrlAllowlist()).tasks(cursor, issue))
+  ipcMain.handle(IPC.trackerTransitions, (event, root: string, key: string) =>
+    trackerClient(trackerAccount(event, root), resolveUrlAllowlist()).transitions(key))
+  ipcMain.handle(IPC.trackerLink, async (event, root: string, site: string, issue: string, page: string) => {
+    const account = trackerAccount(event, root)
+    if (site !== account.site) throw new Error('Reconnect to the correct site.')
+    const key = issue ? issueKey(issue) : ''
+    const pageId = await trackerClient(account, resolveUrlAllowlist()).resolvePage(page)
+    const current = trackerAccount(event, root)
+    if (current.site !== site || current.email !== account.email || current.token !== account.token ||
+        current.issue !== account.issue || current.pageId !== account.pageId) throw new Error('Workspace links changed. Reopen the tracker.')
+    account.issue = key
+    account.pageId = pageId
+    const scope = scopeDirName(root)
+    saveTracker(scope, account)
+    return trackerStatus(scope)
+  })
+  ipcMain.handle(IPC.trackerPost, async (event, root: string, update: TrackerPost) => {
+    const account = trackerAccount(event, root)
+    const scope = scopeDirName(root)
+    if (posting.has(scope)) throw new Error('An update is already pending.')
+    posting.add(scope)
+    try {
+      const posted = await trackerClient(account, resolveUrlAllowlist()).post(update, async (target, message) => {
+        if (!mainWindow) return false
+        const result = await dialog.showMessageBox(mainWindow, { type: 'question', defaultId: 0, cancelId: 0,
+          buttons: ['Cancel', `Send to ${update.destination}`], message: `Post as ${account.email}?`, detail: `${target}\n\n${message}` })
+        if (result.response !== 1) return false
+        const current = trackerAccount(event, root)
+        return current.site === account.site && current.email === account.email && current.token === account.token &&
+          current.issue === account.issue && current.pageId === account.pageId
+      })
+      if (posted) void mayaMonitor?.recordEpisode({ root, kind: 'review', severity: 'ok', title: `${update.destination} updated`,
+        detail: `${update.destination === 'Jira' ? account.issue : `Page ${account.pageId}`} · ${update.destination === 'Jira' && update.transition ? 'Workflow transition and comment' : 'Comment'}` }, 'tracker-post')
+      return posted
+    } finally {
+      posting.delete(scope)
+    }
+  })
+  const rememberVersion = (version: PlanVersion): PlanVersion => {
+    const { plan, state, revision, baseSha, validation } = version
+    const title = `${state === 'published' ? 'Approved' : 'Drafted'} ${version.version} · revision ${revision}`
+    void mayaMonitor?.recordRequest(`${plan.title} · ${plan.steps.length} steps · ${baseSha.slice(0, 10)} · ${validation.uncovered.length} uncovered`, plan.root, title, 'plan')
+    return version
+  }
+  ipcMain.handle(IPC.plansHistory, (event, root: string) => deliveryManager(event, root, false).history(root))
+  ipcMain.handle(IPC.plansDiscover, (event, root: string, goal: string, mode: import('../shared/mayaTeam').TeamMode) =>
+    deliveryManager(event, root).discover(root, goal, mode))
+  ipcMain.handle(IPC.plansPrepareTeam, (event, root: string, id: string, answers: string[], parentId?: string) =>
+    deliveryManager(event, root).prepareTeam(root, id, answers, parentId).then(rememberVersion))
+  ipcMain.handle(IPC.plansDecideTeam, (event, root: string, id: string, approved: boolean) =>
+    deliveryManager(event, root).decideTeam(root, id, approved))
+  ipcMain.handle(IPC.plansPrepare, (event, root: string, goal: string, parentId?: string) =>
+    deliveryManager(event, root).prepare(root, goal, parentId).then(rememberVersion))
+  ipcMain.handle(IPC.plansRevise, (event, root: string, id: string, changes: PlanTaskEdit[]) =>
+    deliveryManager(event, root).revise(root, id, changes).then(rememberVersion))
+  ipcMain.handle(IPC.plansPublish, (event, root: string, id: string) =>
+    deliveryManager(event, root).publish(root, id).then(rememberVersion))
+  ipcMain.handle(IPC.plansBuild, (event, root: string, id: string) => deliveryManager(event, root).build(root, id))
+  ipcMain.handle(IPC.plansIntegrate, (event, root: string, id: string) => deliveryManager(event, root).integrate(root, id))
+  ipcMain.handle(IPC.plansHold, (event, root: string, id: string, hold: boolean) => deliveryManager(event, root).hold(root, id, hold))
+  ipcMain.handle(IPC.plansReviewUx, (event, root: string, id: string, sha: string, approved: boolean) =>
+    deliveryManager(event, root).reviewUx(root, id, sha, approved))
+
   ipcMain.handle(IPC.plansCreate, async (_event, request: unknown) => {
     if (!planManager) throw new Error('Plans are not ready.')
     if (collabGuest?.isActive) throw new Error('Planning is host-only.')
@@ -3062,15 +3170,7 @@ function registerIpc(): void {
     const doc = String(input.doc ?? '')
     const prompt = String(input.prompt ?? '')
     const scope = scopeArg(input.root) ?? activeDesignRoot()
-    if (scope) {
-      rememberDesignRoot(scope)
-      void mayaMonitor?.recordRequest(
-        prompt || 'Check design coverage',
-        scope,
-        'Coverage check request',
-        'design'
-      )
-    }
+    if (scope) rememberDesignRoot(scope)
     return buildDesignAskCoverage(doc, prompt, await designContextSources(scope, prompt))
   })
 
@@ -3249,6 +3349,12 @@ function registerIpc(): void {
     const scope = mayaScope(root)
     if (!mayaMonitor) return null
     return mayaMonitor.refresh('manual-audit', scope)
+  })
+
+  ipcMain.on(IPC.mayaSurface, (event, snapshot: MayaSurfaceSnapshot) => {
+    if (collabGuest?.isActive || event.sender !== mainWindow?.webContents || !snapshot?.ready) return
+    if (!sameRoot(snapshot.root, activeDesignRoot())) return
+    mayaMonitor?.observeSurface(snapshot)
   })
 
   ipcMain.handle(IPC.mayaMemoryCheckpoint, async (_event, root: unknown) => {
@@ -3583,12 +3689,8 @@ function registerIpc(): void {
     } catch {
       return null
     }
-    const tree = await scanProject(root)
-    if (tree) {
-      rememberDesignRoot(root)
-      void mayaMonitor?.refresh('project-scan', root).catch(() => undefined)
-    }
-    return tree
+    // The explorer also scans background run worktrees. Scanning is not project selection.
+    return scanProject(root)
   })
 
   ipcMain.handle(
@@ -3892,7 +3994,11 @@ function registerIpc(): void {
     IPC.gitCreatePr,
     (_event, root: unknown, title: unknown, base: unknown): Promise<PullRequestResult> => {
       if (collabGuest?.isActive) throw new Error('Git is host-only in a shared session.')
-      return gitCreatePullRequest(String(root ?? ''), String(title ?? ''), String(base ?? ''))
+      const project = String(root ?? '')
+      return gitCreatePullRequest(project, String(title ?? ''), String(base ?? '')).then((result) => {
+        if (result.ok && result.url) recentRequests.set(scopeDirName(project), result.url)
+        return result
+      })
     }
   )
 

@@ -4,9 +4,13 @@ import { join, resolve } from 'node:path'
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api'
 import type {
   MayaArchitectFinding,
+  MayaComplianceAction,
+  MayaComplianceEntry,
   MayaEpisode,
   MayaEpisodeSeverity,
   MayaFindingSeverity,
+  MayaJourneyEvent,
+  MayaJourneyStage,
   MayaMemoryStats,
   MayaSemanticMemory
 } from '../shared/types'
@@ -50,7 +54,30 @@ export interface MayaFindingUpsertResult {
   findings: MayaArchitectFinding[]
   opened: string[]
   resolved: string[]
+  changedKeys: string[]
   changed: boolean
+}
+
+export interface MayaJourneyInput {
+  root: string
+  stage: MayaJourneyStage
+  action: string
+  title: string
+  detail?: string
+  severity?: MayaEpisodeSeverity
+  refId?: string | null
+  createdAt?: number
+}
+
+export interface MayaComplianceInput {
+  root: string
+  checkKey: string
+  action: MayaComplianceAction
+  severity: MayaFindingSeverity
+  title: string
+  detail?: string
+  recommendation?: string
+  createdAt?: number
 }
 
 export interface MayaMemoryCheckpointInfo {
@@ -126,8 +153,64 @@ function rowToFinding(row: Record<string, unknown>): MayaArchitectFinding {
     recommendation: String(row.recommendation ?? ''),
     status: String(row.status ?? 'open') === 'resolved' ? 'resolved' : 'open',
     evidence: parseJsonArray(row.evidence_json),
+    mandatory: boolFlag(row.mandatory),
+    compliance: boolFlag(row.compliance),
     createdAt: Number(row.created_at) || 0,
     updatedAt: Number(row.updated_at) || 0
+  }
+}
+
+function boolFlag(value: unknown): boolean {
+  return value === true || String(value ?? '').toLowerCase() === 'true'
+}
+
+function rowToJourney(row: Record<string, unknown>): MayaJourneyEvent {
+  const severityRaw = String(row.severity ?? 'info')
+  const severity: MayaEpisodeSeverity =
+    severityRaw === 'ok' ||
+    severityRaw === 'warn' ||
+    severityRaw === 'error' ||
+    severityRaw === 'critical'
+      ? severityRaw
+      : 'info'
+  return {
+    id: String(row.id ?? ''),
+    root: String(row.root ?? ''),
+    stage: String(row.stage ?? 'ide') as MayaJourneyStage,
+    action: String(row.action ?? 'change'),
+    title: String(row.title ?? ''),
+    detail: String(row.detail ?? ''),
+    severity,
+    refId: row.ref_id === null || row.ref_id === undefined ? null : String(row.ref_id),
+    createdAt: Number(row.created_at) || 0
+  }
+}
+
+const COMPLIANCE_ACTIONS = new Set<MayaComplianceAction>([
+  'opened',
+  'reopened',
+  'updated',
+  'resolved',
+  'cleared'
+])
+
+function rowToCompliance(row: Record<string, unknown>): MayaComplianceEntry {
+  const severityRaw = String(row.severity ?? 'medium')
+  const severity: MayaFindingSeverity =
+    severityRaw === 'critical' || severityRaw === 'high' || severityRaw === 'low'
+      ? severityRaw
+      : 'medium'
+  const actionRaw = String(row.action ?? 'opened') as MayaComplianceAction
+  return {
+    id: String(row.id ?? ''),
+    root: String(row.root ?? ''),
+    checkKey: String(row.check_key ?? ''),
+    action: COMPLIANCE_ACTIONS.has(actionRaw) ? actionRaw : 'opened',
+    severity,
+    title: String(row.title ?? ''),
+    detail: String(row.detail ?? ''),
+    recommendation: String(row.recommendation ?? ''),
+    createdAt: Number(row.created_at) || 0
   }
 }
 
@@ -193,6 +276,11 @@ export class MayaMemoryStore {
   private readonly baseDir: string
   private readonly dbPath: string
   private dbQueue: Promise<void> = Promise.resolve()
+  private schemaReady = false
+
+  flush(): Promise<void> {
+    return this.dbQueue
+  }
 
   constructor(baseDir: string) {
     this.baseDir = baseDir
@@ -212,13 +300,17 @@ export class MayaMemoryStore {
     return this.enqueueDb(async () => {
       await mkdir(this.baseDir, { recursive: true })
       const instance = await DuckDBInstance.create(this.dbPath)
-      const conn = await instance.connect()
+      let conn: DuckDBConnection | undefined
       try {
-        await this.ensureSchema(conn)
+        conn = await instance.connect()
+        if (!this.schemaReady) {
+          await this.ensureSchema(conn)
+          this.schemaReady = true
+        }
         return await work(conn)
       } finally {
         try {
-          conn.closeSync()
+          conn?.closeSync()
         } catch {
           /* already closed */
         }
@@ -265,8 +357,34 @@ export class MayaMemoryStore {
       recommendation VARCHAR NOT NULL,
       status VARCHAR NOT NULL,
       evidence_json VARCHAR NOT NULL,
+      mandatory BOOLEAN DEFAULT FALSE,
+      compliance BOOLEAN DEFAULT FALSE,
       created_at BIGINT NOT NULL,
       updated_at BIGINT NOT NULL
+    )`)
+    await conn.run('ALTER TABLE maya_findings ADD COLUMN IF NOT EXISTS mandatory BOOLEAN DEFAULT FALSE')
+    await conn.run('ALTER TABLE maya_findings ADD COLUMN IF NOT EXISTS compliance BOOLEAN DEFAULT FALSE')
+    await conn.run(`CREATE TABLE IF NOT EXISTS maya_journey (
+      id VARCHAR PRIMARY KEY,
+      root VARCHAR NOT NULL,
+      stage VARCHAR NOT NULL,
+      action VARCHAR NOT NULL,
+      title VARCHAR NOT NULL,
+      detail VARCHAR NOT NULL,
+      severity VARCHAR NOT NULL,
+      ref_id VARCHAR,
+      created_at BIGINT NOT NULL
+    )`)
+    await conn.run(`CREATE TABLE IF NOT EXISTS maya_compliance_log (
+      id VARCHAR PRIMARY KEY,
+      root VARCHAR NOT NULL,
+      check_key VARCHAR NOT NULL,
+      action VARCHAR NOT NULL,
+      severity VARCHAR NOT NULL,
+      title VARCHAR NOT NULL,
+      detail VARCHAR NOT NULL,
+      recommendation VARCHAR NOT NULL,
+      created_at BIGINT NOT NULL
     )`)
     await conn.run(`CREATE TABLE IF NOT EXISTS maya_memory_checkpoints (
       id VARCHAR PRIMARY KEY,
@@ -406,6 +524,128 @@ export class MayaMemoryStore {
     return episode
   }
 
+  async recordJourney(input: MayaJourneyInput): Promise<MayaJourneyEvent> {
+    const root = normalizeRoot(input.root)
+    if (!root) throw new Error('Maya journey events require a workspace root.')
+    const now = Number(input.createdAt) || Date.now()
+    const stageRaw = String(input.stage ?? 'ide') as MayaJourneyStage
+    const stage: MayaJourneyStage = (
+      ['design', 'plan', 'acceptance', 'ide', 'run', 'memory', 'review', 'compliance', 'chat'] as const
+    ).includes(stageRaw)
+      ? stageRaw
+      : 'ide'
+    const severityRaw = input.severity ?? 'info'
+    const severity: MayaEpisodeSeverity =
+      severityRaw === 'ok' ||
+      severityRaw === 'warn' ||
+      severityRaw === 'error' ||
+      severityRaw === 'critical'
+        ? severityRaw
+        : 'info'
+    const event: MayaJourneyEvent = {
+      id: newId('jrn'),
+      root,
+      stage,
+      action: sanitizeMemoryText(input.action, 60).toLowerCase().replace(/\s+/g, '-') || 'change',
+      title: sanitizeMemoryText(input.title, 160) || '(change)',
+      detail: sanitizeMemoryText(input.detail, 600),
+      severity,
+      refId: input.refId ? sanitizeMemoryText(input.refId, 120) : null,
+      createdAt: now
+    }
+    await this.withDb(async (conn) => {
+      await conn.run(
+        'INSERT INTO maya_journey (id, root, stage, action, title, detail, severity, ref_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          event.id,
+          event.root,
+          event.stage,
+          event.action,
+          event.title,
+          event.detail,
+          event.severity,
+          event.refId ?? null,
+          event.createdAt
+        ]
+      )
+    })
+    return event
+  }
+
+  async listJourney(rootInput?: string | null, limit = 80): Promise<MayaJourneyEvent[]> {
+    const root = rootInput ? normalizeRoot(rootInput) : ''
+    const cap = Math.max(1, Math.min(500, Math.floor(limit) || 80))
+    const rows = await this.withDb(async (conn) => {
+      const sql = root
+        ? 'SELECT * FROM maya_journey WHERE root = ? ORDER BY created_at DESC, id DESC LIMIT ?'
+        : 'SELECT * FROM maya_journey ORDER BY created_at DESC, id DESC LIMIT ?'
+      return (
+        await conn.runAndReadAll(sql, root ? [root, cap] : [cap])
+      ).getRowObjects() as Array<Record<string, unknown>>
+    })
+    return rows.map(rowToJourney)
+  }
+
+  private async writeCompliance(
+    conn: DuckDBConnection,
+    input: MayaComplianceInput,
+    now: number
+  ): Promise<MayaComplianceEntry> {
+    const root = normalizeRoot(input.root)
+    const severity: MayaFindingSeverity =
+      input.severity === 'critical' || input.severity === 'high' || input.severity === 'low'
+        ? input.severity
+        : 'medium'
+    const action = COMPLIANCE_ACTIONS.has(input.action) ? input.action : 'opened'
+    const entry: MayaComplianceEntry = {
+      id: newId('cmp'),
+      root,
+      checkKey: sanitizeMemoryText(input.checkKey, 160) || 'compliance',
+      action,
+      severity,
+      title: sanitizeMemoryText(input.title, 160) || 'Compliance issue',
+      detail: sanitizeMemoryText(input.detail, 600),
+      recommendation: sanitizeMemoryText(input.recommendation, 400),
+      createdAt: Number(input.createdAt) || now
+    }
+    await conn.run(
+      'INSERT INTO maya_compliance_log (id, root, check_key, action, severity, title, detail, recommendation, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        entry.id,
+        entry.root,
+        entry.checkKey,
+        entry.action,
+        entry.severity,
+        entry.title,
+        entry.detail,
+        entry.recommendation,
+        entry.createdAt
+      ]
+    )
+    return entry
+  }
+
+  async recordCompliance(input: MayaComplianceInput): Promise<MayaComplianceEntry> {
+    const root = normalizeRoot(input.root)
+    if (!root) throw new Error('Maya compliance log entries require a workspace root.')
+    const now = Number(input.createdAt) || Date.now()
+    return this.withDb((conn) => this.writeCompliance(conn, { ...input, root }, now))
+  }
+
+  async listCompliance(rootInput?: string | null, limit = 40): Promise<MayaComplianceEntry[]> {
+    const root = rootInput ? normalizeRoot(rootInput) : ''
+    const cap = Math.max(1, Math.min(500, Math.floor(limit) || 40))
+    const rows = await this.withDb(async (conn) => {
+      const sql = root
+        ? 'SELECT * FROM maya_compliance_log WHERE root = ? ORDER BY created_at DESC, id DESC LIMIT ?'
+        : 'SELECT * FROM maya_compliance_log ORDER BY created_at DESC, id DESC LIMIT ?'
+      return (
+        await conn.runAndReadAll(sql, root ? [root, cap] : [cap])
+      ).getRowObjects() as Array<Record<string, unknown>>
+    })
+    return rows.map(rowToCompliance)
+  }
+
   async rememberSemantic(input: MayaSemanticInput): Promise<MayaSemanticMemory> {
     const root = normalizeRoot(input.root)
     if (!root) throw new Error('Maya semantic memory requires a workspace root.')
@@ -447,7 +687,7 @@ export class MayaMemoryStore {
   ): Promise<MayaFindingUpsertResult> {
     const root = normalizeRoot(rootInput)
     if (!root) {
-      return { findings: [], opened: [], resolved: [], changed: false }
+      return { findings: [], opened: [], resolved: [], changedKeys: [], changed: false }
     }
     const uniqueDrafts = new Map<string, MayaFindingDraft>()
     for (const draft of drafts) {
@@ -465,6 +705,7 @@ export class MayaMemoryStore {
       }
       const opened: string[] = []
       const resolved: string[] = []
+      const changedKeys: string[] = []
       let changed = false
       const openFindings: MayaArchitectFinding[] = []
       await conn.run('BEGIN TRANSACTION')
@@ -479,33 +720,165 @@ export class MayaMemoryStore {
             draft.severity === 'low'
               ? draft.severity
               : 'medium'
+          const mandatory = draft.mandatory === true
+          const compliance = draft.compliance === true
           const title = sanitizeMemoryText(draft.title, 160) || checkKey
           const detail = sanitizeMemoryText(draft.detail, 600)
           const recommendation = sanitizeMemoryText(draft.recommendation, 400)
-          const evidence = (draft.evidence ?? []).map((item) => sanitizeMemoryText(item, 200)).filter(Boolean).slice(0, 20)
+          const evidence = (draft.evidence ?? [])
+            .map((item) => sanitizeMemoryText(item, 200))
+            .filter(Boolean)
+            .slice(0, 20)
           const evidenceJson = JSON.stringify(evidence)
           const createdAt = previous?.createdAt ?? now
           if (!previous) {
             await conn.run(
-              'INSERT INTO maya_findings (id, root, check_key, severity, title, detail, recommendation, status, evidence_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-              [id, root, checkKey, severity, title, detail, recommendation, 'open', evidenceJson, createdAt, now]
+              'INSERT INTO maya_findings (id, root, check_key, severity, title, detail, recommendation, status, evidence_json, mandatory, compliance, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              [
+                id,
+                root,
+                checkKey,
+                severity,
+                title,
+                detail,
+                recommendation,
+                'open',
+                evidenceJson,
+                mandatory,
+                compliance,
+                createdAt,
+                now
+              ]
             )
             opened.push(checkKey)
             changed = true
+            if (compliance) {
+              await this.writeCompliance(
+                conn,
+                {
+                  root,
+                  checkKey,
+                  action: 'opened',
+                  severity,
+                  title,
+                  detail,
+                  recommendation,
+                  createdAt: now
+                },
+                now
+              )
+            }
           } else {
             const wasOpen = previous.status === 'open'
             if (!wasOpen) opened.push(checkKey)
-            const differs = differsSafe(previous, severity, title, detail, recommendation, evidenceJson)
-            if (differs) changed = true
-            await conn.run(
-              'UPDATE maya_findings SET severity = ?, title = ?, detail = ?, recommendation = ?, status = ?, evidence_json = ?, updated_at = ? WHERE id = ?',
-              [severity, title, detail, recommendation, 'open', evidenceJson, differs ? now : previous.updatedAt, id]
+            const differs = differsSafe(
+              previous,
+              severity,
+              title,
+              detail,
+              recommendation,
+              evidenceJson,
+              mandatory,
+              compliance
             )
+            if (differs) changed = true
+            if (wasOpen && differs) changedKeys.push(checkKey)
+            const updatedAt = differs ? now : previous.updatedAt
+            await conn.run(
+              'UPDATE maya_findings SET severity = ?, title = ?, detail = ?, recommendation = ?, status = ?, evidence_json = ?, mandatory = ?, compliance = ?, updated_at = ? WHERE id = ?',
+              [
+                severity,
+                title,
+                detail,
+                recommendation,
+                'open',
+                evidenceJson,
+                mandatory,
+                compliance,
+                updatedAt,
+                id
+              ]
+            )
+            const previousCompliance = previous.compliance === true
+            if (!wasOpen) {
+              if (compliance) {
+                await this.writeCompliance(
+                  conn,
+                  {
+                    root,
+                    checkKey,
+                    action: 'reopened',
+                    severity,
+                    title,
+                    detail,
+                    recommendation,
+                    createdAt: now
+                  },
+                  now
+                )
+              } else if (previousCompliance) {
+                await this.writeCompliance(
+                  conn,
+                  {
+                    root,
+                    checkKey,
+                    action: 'cleared',
+                    severity,
+                    title,
+                    detail: 'The finding was reopened without a compliance flag.',
+                    recommendation,
+                    createdAt: now
+                  },
+                  now
+                )
+              }
+            } else if (differs) {
+              if (compliance) {
+                await this.writeCompliance(
+                  conn,
+                  {
+                    root,
+                    checkKey,
+                    action: previousCompliance ? 'updated' : 'opened',
+                    severity,
+                    title,
+                    detail,
+                    recommendation,
+                    createdAt: now
+                  },
+                  now
+                )
+              } else if (previousCompliance) {
+                await this.writeCompliance(
+                  conn,
+                  {
+                    root,
+                    checkKey,
+                    action: 'cleared',
+                    severity,
+                    title,
+                    detail: 'This finding is no longer flagged as compliance-sensitive.',
+                    recommendation,
+                    createdAt: now
+                  },
+                  now
+                )
+              }
+            }
           }
           const previousForTimestamp = existing.get(checkKey)
           const timestampChanged =
             !previousForTimestamp ||
-            differsSafe(previousForTimestamp, severity, title, detail, recommendation, evidenceJson)
+            differsSafe(
+              previousForTimestamp,
+              severity,
+              title,
+              detail,
+              recommendation,
+              evidenceJson,
+              mandatory,
+              compliance
+            )
           openFindings.push({
             id,
             checkKey,
@@ -515,8 +888,10 @@ export class MayaMemoryStore {
             recommendation,
             status: 'open',
             evidence,
+            mandatory,
+            compliance,
             createdAt,
-            updatedAt: timestampChanged ? now : previousForTimestamp.updatedAt
+            updatedAt: timestampChanged ? now : (previousForTimestamp?.updatedAt ?? now)
           })
         }
         for (const previous of existing.values()) {
@@ -528,6 +903,22 @@ export class MayaMemoryStore {
             ])
             resolved.push(previous.checkKey)
             changed = true
+            if (previous.compliance === true) {
+              await this.writeCompliance(
+                conn,
+                {
+                  root,
+                  checkKey: previous.checkKey,
+                  action: 'resolved',
+                  severity: previous.severity,
+                  title: previous.title,
+                  detail: previous.detail,
+                  recommendation: previous.recommendation,
+                  createdAt: now
+                },
+                now
+              )
+            }
           }
         }
         await conn.run('COMMIT')
@@ -539,7 +930,7 @@ export class MayaMemoryStore {
         const rank = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]
         return rank !== 0 ? rank : a.checkKey.localeCompare(b.checkKey)
       })
-      return { findings: sortFindings(openFindings), opened, resolved, changed }
+      return { findings: sortFindings(openFindings), opened, resolved, changedKeys, changed }
     })
   }
 
@@ -610,21 +1001,37 @@ export class MayaMemoryStore {
           [root]
         )
       ).getRowObjects() as Array<Record<string, unknown>>
+      const journeyRows = (
+        await conn.runAndReadAll(
+          'SELECT * FROM maya_journey WHERE root = ? ORDER BY created_at DESC LIMIT 60',
+          [root]
+        )
+      ).getRowObjects() as Array<Record<string, unknown>>
+      const complianceRows = (
+        await conn.runAndReadAll(
+          'SELECT * FROM maya_compliance_log WHERE root = ? ORDER BY created_at DESC LIMIT 60',
+          [root]
+        )
+      ).getRowObjects() as Array<Record<string, unknown>>
       const counts = (
         await conn.runAndReadAll(
           `SELECT
             (SELECT COUNT(*) FROM maya_episodes WHERE root = ?) AS episodes,
             (SELECT COUNT(*) FROM maya_semantic WHERE root = ?) AS semantics,
-            (SELECT COUNT(*) FROM maya_findings WHERE root = ? AND status = 'open') AS findings`,
-          [root, root, root]
+            (SELECT COUNT(*) FROM maya_findings WHERE root = ? AND status = 'open') AS findings,
+            (SELECT COUNT(*) FROM maya_journey WHERE root = ?) AS journey,
+            (SELECT COUNT(*) FROM maya_compliance_log WHERE root = ?) AS compliance`,
+          [root, root, root, root, root]
         )
       ).getRowObjects() as Array<Record<string, unknown>>
       const episodeCount = Number(counts[0]?.episodes ?? 0)
       const semanticCount = Number(counts[0]?.semantics ?? 0)
       const findingCount = Number(counts[0]?.findings ?? 0)
+      const journeyCount = Number(counts[0]?.journey ?? 0)
+      const complianceCount = Number(counts[0]?.compliance ?? 0)
       const id = newId('mcp')
       const state = {
-        version: 1,
+        version: 2,
         root,
         sessionId,
         label,
@@ -633,11 +1040,15 @@ export class MayaMemoryStore {
         counts: {
           episodes: episodeCount,
           semantics: semanticCount,
-          findings: findingCount
+          findings: findingCount,
+          journey: journeyCount,
+          compliance: complianceCount
         },
         episodes: episodes.map(rowToEpisode),
         semantic: semantics.map(rowToSemantic),
-        findings: findingRows.map(rowToFinding)
+        findings: findingRows.map(rowToFinding),
+        journey: journeyRows.map(rowToJourney),
+        compliance: complianceRows.map(rowToCompliance)
       }
       const stateJson = JSON.stringify(state)
       await conn.run(
@@ -698,7 +1109,11 @@ export class MayaMemoryStore {
           (SELECT COUNT(*) FROM maya_semantic${where('root')}) AS semantic,
           (SELECT COUNT(*) FROM maya_findings${where('root')}${root ? ' AND' : ' WHERE'} status = 'open') AS open_findings,
           (SELECT COUNT(*) FROM maya_memory_checkpoints${where('root')}) AS checkpoints,
-          (SELECT MAX(created_at) FROM maya_memory_checkpoints${where('root')}) AS last_checkpoint_at`,
+          (SELECT MAX(created_at) FROM maya_memory_checkpoints${where('root')}) AS last_checkpoint_at,
+          (SELECT COUNT(*) FROM maya_journey${where('root')}) AS journey,
+          (SELECT MAX(created_at) FROM maya_journey${where('root')}) AS last_journey_at,
+          (SELECT COUNT(*) FROM maya_compliance_log${where('root')}) AS compliance,
+          (SELECT MAX(created_at) FROM maya_compliance_log${where('root')}) AS last_compliance_at`,
         params
       )
       const latest = await conn.runAndReadAll(
@@ -715,23 +1130,30 @@ export class MayaMemoryStore {
       semantic: Number(row.semantic ?? 0),
       openFindings: Number(row.open_findings ?? 0),
       checkpoints: Number(row.checkpoints ?? 0),
+      journey: Number(row.journey ?? 0),
+      compliance: Number(row.compliance ?? 0),
       lastEpisodeAt: numberOrNull(row.last_episode_at),
       lastCheckpointAt: numberOrNull(row.last_checkpoint_at),
-      lastCheckpointLabel: rows.latestRow ? String(rows.latestRow.label ?? '') || null : null
+      lastCheckpointLabel: rows.latestRow ? String(rows.latestRow.label ?? '') || null : null,
+      lastJourneyAt: numberOrNull(row.last_journey_at),
+      lastComplianceAt: numberOrNull(row.last_compliance_at)
     }
   }
 
   async buildContext(rootInput?: string | null, maxChars = 3_200): Promise<string> {
     const root = rootInput || null
-    const [episodes, semantics, findings, stats] = await Promise.all([
+    const [episodes, semantics, findings, journey, compliance, stats] = await Promise.all([
       this.recentEpisodes(root, 10),
       this.listSemantics(root, 12),
       this.listFindings(root, false),
+      this.listJourney(root, 12),
+      this.listCompliance(root, 8),
       this.stats(root)
     ])
     const lines: string[] = []
     const memory =
-      stats.episodes > 0 || stats.semantic > 0 || stats.openFindings > 0 || stats.checkpoints > 0
+      stats.episodes > 0 || stats.semantic > 0 || stats.openFindings > 0 || stats.checkpoints > 0 ||
+      stats.journey > 0 || stats.compliance > 0
         ? `DuckDB memory totals: ${stats.episodes} episode(s), ${stats.semantic} semantic fact(s), ${stats.openFindings} open finding(s), ${stats.checkpoints} checkpoint(s).`
         : 'DuckDB memory is empty for this workspace so far.'
     lines.push(memory)
@@ -739,6 +1161,14 @@ export class MayaMemoryStore {
       lines.push(
         `Latest memory checkpoint: "${stats.lastCheckpointLabel ?? 'Memory checkpoint'}" at ${stamp(stats.lastCheckpointAt)}.`
       )
+    }
+    if (stats.journey > 0) {
+      lines.push(
+        `Journey log: ${stats.journey} event(s) tracked across design, plan, acceptance and IDE.`
+      )
+    }
+    if (stats.compliance > 0) {
+      lines.push(`Compliance log: ${stats.compliance} entry(ies) recorded.`)
     }
     if (episodes.length) {
       lines.push('Episodic memory (newest first):')
@@ -761,8 +1191,27 @@ export class MayaMemoryStore {
     if (open.length) {
       lines.push('Open tech-architect findings:')
       for (const finding of open) {
+        const flags = `${finding.mandatory === true ? ', MANDATORY' : ''}${finding.compliance === true ? ', COMPLIANCE' : ''}`
         lines.push(
-          `- (${finding.severity}) ${finding.title}${finding.detail ? ` — ${finding.detail}` : ''}${finding.recommendation ? ` | Fix: ${finding.recommendation}` : ''}`
+          `- (${finding.severity}${flags}) ${finding.title}${finding.detail ? ` — ${finding.detail}` : ''}${finding.recommendation ? ` | Fix: ${finding.recommendation}` : ''}`
+        )
+      }
+    }
+    if (journey.length) {
+      lines.push('Journey (oldest to newest):')
+      for (const event of journey.slice().reverse()) {
+        const detail = event.detail ? ` — ${event.detail}` : ''
+        lines.push(
+          `- [${stamp(event.createdAt)}] ${event.stage}/${event.action}: ${event.title}${detail}`
+        )
+      }
+    }
+    if (compliance.length) {
+      lines.push('Compliance log (newest first):')
+      for (const entry of compliance) {
+        const detail = entry.detail ? ` — ${entry.detail}` : ''
+        lines.push(
+          `- [${stamp(entry.createdAt)}] ${entry.action} (${entry.severity}) ${entry.title}${detail}`
         )
       }
     }
@@ -778,7 +1227,9 @@ function differsSafe(
   title: string,
   detail: string,
   recommendation: string,
-  evidenceJson: string
+  evidenceJson: string,
+  mandatory: boolean,
+  compliance: boolean
 ): boolean {
   if (!previous) return true
   return (
@@ -787,6 +1238,8 @@ function differsSafe(
     previous.title !== title ||
     previous.detail !== detail ||
     previous.recommendation !== recommendation ||
-    JSON.stringify(previous.evidence) !== evidenceJson
+    JSON.stringify(previous.evidence) !== evidenceJson ||
+    (previous.mandatory === true) !== mandatory ||
+    (previous.compliance === true) !== compliance
   )
 }

@@ -8,19 +8,29 @@ import type {
   AcceptanceStatus,
   AcceptanceWalkthrough,
   DesignAskCoverage,
+  DesignAskItem,
   DesignDoc,
   DesignReview,
-  DesignSourceInfo
+  DesignSourceInfo,
+  RequirementKind
 } from '../../shared/types'
-import { applyAcceptanceTextEdit } from '../../shared/acceptanceEdit'
+import {
+  applyAcceptanceLineDelete,
+  applyAcceptanceTextEdit,
+  composeAcceptanceCriterion,
+  inferAcceptanceKind,
+  insertAcceptanceCriterion,
+  type AcceptanceInsertExisting
+} from '../../shared/acceptanceEdit'
 import {
   classifyDesignChatMode,
   type DesignChatMode,
   type ResolvedDesignChatMode
 } from '../../shared/designChatIntent'
-import { DesignAskPanels } from './DesignAskPanels'
+import { DesignAskPanels, type DesignAskPanelKey } from './DesignAskPanels'
 import { DesignReviewPanel } from './DesignReviewPanel'
-import { readPlanPrompt, writePlanPrompt } from './designScope'
+import { readPlanPrompt, sameProjectRoot, writePlanPrompt } from './designScope'
+import FinalPlan from './FinalPlan'
 
 interface DesignChatItem {
   id: number
@@ -65,6 +75,58 @@ const ACCEPTANCE_STATUS_LABEL: Record<AcceptanceStatus, string> = {
   pending: 'pending',
   failed: 'failed',
   uncovered: 'uncovered'
+}
+
+const NEW_CRITERION_KINDS: Array<{ value: RequirementKind; label: string; placeholder: string }> = [
+  {
+    value: 'functional',
+    label: 'Functional (FR)',
+    placeholder:
+      'e.g. A support agent opens a ticket and sees a one-sentence summary with a citation; if omitted, triage takes longer and sign-off cannot be evidenced.'
+  },
+  {
+    value: 'non-functional',
+    label: 'Non-functional (NFR)',
+    placeholder:
+      'e.g. p95 response latency stays under 2s under 20 concurrent ticket opens; if omitted, slow releases reach users and SLA targets stay unproven.'
+  },
+  {
+    value: 'security',
+    label: 'Security (SEC)',
+    placeholder:
+      'e.g. Customer secrets are redacted from prompts and logs, proven by negative tests; if omitted, data can leak and compliance audits fail.'
+  },
+  {
+    value: 'evaluation',
+    label: 'Evaluation (EVAL)',
+    placeholder:
+      'e.g. Deep evaluation runs on a golden held-out dataset and reports precision, recall and F1; if omitted, metrics can mislead and regressions ship.'
+  },
+  {
+    value: 'other',
+    label: 'Other (REQ)',
+    placeholder: 'Describe the observable criterion, its evidence and the business impact if omitted.'
+  }
+]
+
+function summarizeMatrix(rows: AcceptanceRow[], previous: AcceptanceMatrix): AcceptanceMatrix {
+  const total = rows.length
+  const covered = rows.filter((row) => row.status !== 'uncovered').length
+  const verified = rows.filter((row) => row.status === 'verified').length
+  const walked = rows.filter((row) => row.status === 'walked').length
+  const failed = rows.filter((row) => row.status === 'failed').length
+  const parts = [`${covered}/${total} requirements covered`, `${verified} verified`]
+  if (walked) parts.push(`${walked} walked`)
+  if (failed) parts.push(`${failed} failing`)
+  return {
+    ...previous,
+    requirements: rows,
+    total,
+    covered,
+    verified,
+    walked,
+    summary: parts.join(' · ')
+  }
 }
 
 let nextId = 1
@@ -181,12 +243,18 @@ function AcceptanceRows({
   editable = false,
   editDisabled = false,
   onChangeText,
+  onDeleteRow,
+  focusId,
+  onFocusHandled,
   large = false
 }: {
   matrix: AcceptanceMatrix
   editable?: boolean
   editDisabled?: boolean
   onChangeText?: (row: AcceptanceRow, text: string) => void
+  onDeleteRow?: (row: AcceptanceRow) => void
+  focusId?: string | null
+  onFocusHandled?: () => void
   large?: boolean
 }): ReactElement {
   return (
@@ -205,12 +273,34 @@ function AcceptanceRows({
               <span className={`acceptance-badge ${row.status}`}>
                 {ACCEPTANCE_STATUS_LABEL[row.status]}
               </span>
+              {editable && sourceEditable && onDeleteRow ? (
+                <button
+                  type="button"
+                  className="ghost acceptance-delete"
+                  onClick={() => onDeleteRow(row)}
+                  disabled={editDisabled}
+                  aria-label={`Delete requirement ${row.requirementId}`}
+                  title="Delete this criterion from the design draft"
+                >
+                  Delete
+                </button>
+              ) : null}
             </div>
             {editable && sourceEditable ? (
               <textarea
                 className="acceptance-text-edit"
                 value={row.text}
                 onChange={(event) => onChangeText?.(row, event.target.value)}
+                ref={(element) => {
+                  if (element && focusId === row.requirementId) {
+                    element.focus()
+                    const end = element.value.length
+                    element.setSelectionRange(end, end)
+                  }
+                }}
+                onFocus={() => {
+                  if (focusId === row.requirementId) onFocusHandled?.()
+                }}
                 disabled={editDisabled}
                 rows={2}
                 spellCheck={false}
@@ -436,6 +526,9 @@ export function DesignWorkspace({
   const [reviewOpen, setReviewOpen] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
   const [acceptanceOpen, setAcceptanceOpen] = useState(false)
+  const [finalOpen, setFinalOpen] = useState(false)
+  const [startGuided, setStartGuided] = useState(false)
+  const matrixRequest = useRef(0)
   const [reviewRunning, setReviewRunning] = useState(false)
   const [reviewError, setReviewError] = useState<string | null>(null)
   const [reviewWebSearch, setReviewWebSearch] = useState(true)
@@ -446,6 +539,11 @@ export function DesignWorkspace({
   const [matrixError, setMatrixError] = useState<string | null>(null)
   const [matrixExporting, setMatrixExporting] = useState(false)
   const [matrixNotice, setMatrixNotice] = useState<string | null>(null)
+  const [newCriterionKind, setNewCriterionKind] = useState<RequirementKind>('functional')
+  const [newCriterionText, setNewCriterionText] = useState('')
+  const [newCriterionDeepen, setNewCriterionDeepen] = useState(true)
+  const [focusRequirementId, setFocusRequirementId] = useState<string | null>(null)
+  const retiredIdsRef = useRef<Set<string>>(new Set())
   const [planPrompt, setPlanPrompt] = useState(() => readPlanPrompt(projectRoot))
   const [sources, setSources] = useState<DesignSourceInfo[]>([])
   const [sourcesBusy, setSourcesBusy] = useState(false)
@@ -465,6 +563,9 @@ export function DesignWorkspace({
   const designBusyRef = useRef(false)
   const designDirty = designDoc !== null && designDraft !== designDoc.text
   const designWorking = designBusy || activityBusy || reviewRunning
+  const criterionEditDisabled = !matrixBaseValid || designWorking || matrixLoading
+  const newCriterionPlaceholder =
+    NEW_CRITERION_KINDS.find((item) => item.value === newCriterionKind)?.placeholder ?? ''
   const reviewStale = review !== null && reviewBaseDoc !== null && designDraft !== reviewBaseDoc
   const effectiveChatMode = classifyDesignChatMode(designAsk, designChatMode)
   designDocRef.current = designDoc
@@ -483,7 +584,15 @@ export function DesignWorkspace({
     setReviewOpen(false)
     setEditorOpen(false)
     setAcceptanceOpen(false)
+    setFinalOpen(false)
+    setStartGuided(false)
+    matrixRequest.current++
+    setMatrix(null)
     setMatrixBaseValid(false)
+    setMatrixNotice(null)
+    setNewCriterionText('')
+    setFocusRequirementId(null)
+    retiredIdsRef.current.clear()
     setReviewRunning(false)
     setReviewError(null)
     if (!projectRoot) {
@@ -583,7 +692,7 @@ export function DesignWorkspace({
   useEffect(() => window.smartide.onDesignBusy((busy: boolean) => setActivityBusy(busy)), [])
 
   useEffect(() => {
-    if (!editorOpen && !reviewOpen && !acceptanceOpen) return
+    if (finalOpen || (!editorOpen && !reviewOpen && !acceptanceOpen)) return
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       event.preventDefault()
@@ -598,7 +707,7 @@ export function DesignWorkspace({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [editorOpen, reviewOpen, acceptanceOpen])
+  }, [editorOpen, reviewOpen, acceptanceOpen, finalOpen])
 
   useEffect(() => {
     if (!projectRoot) return
@@ -639,22 +748,76 @@ export function DesignWorkspace({
     }
   }, [])
 
-  const loadMatrix = async (): Promise<void> => {
+  const loadMatrix = async (background = false): Promise<void> => {
     if (!projectRoot) return
+    const ticket = ++matrixRequest.current
     const draftAtLoad = designDraftRef.current
     const savedAtLoad = designDocRef.current?.text ?? ''
-    setMatrixLoading(true)
-    setMatrixError(null)
+    if (!background) {
+      setMatrixLoading(true)
+      setMatrixNotice(null)
+      setFocusRequirementId(null)
+    }
     try {
       const next = await window.smartide.acceptance.matrix(projectRoot)
+      if (ticket !== matrixRequest.current || draftAtLoad !== designDraftRef.current) return
+      setMatrixError(null)
       setMatrix(next)
       setMatrixBaseValid(draftAtLoad === savedAtLoad)
     } catch (error) {
-      setMatrixError(cleanError(error))
+      if (ticket === matrixRequest.current) setMatrixError(cleanError(error))
     } finally {
-      setMatrixLoading(false)
+      if (ticket === matrixRequest.current) setMatrixLoading(false)
     }
   }
+
+  useEffect(() => {
+    if (!projectRoot || !designDoc) return
+    if (designDraftRef.current === designDoc.text) void loadMatrix(true)
+    let timer: number | undefined
+    const refresh = (): void => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        if (designDraftRef.current === designDoc.text) void loadMatrix(true)
+      }, 250)
+    }
+    const offPlan = window.smartide.plans.onEvent((event) => {
+      if (event.type === 'removed' || sameProjectRoot(projectRoot, event.plan.root)) refresh()
+    })
+    const offRun = window.smartide.runs.onEvent((event) => {
+      if (event.type === 'done' && sameProjectRoot(projectRoot, event.run.root)) refresh()
+    })
+    return () => {
+      window.clearTimeout(timer)
+      offPlan()
+      offRun()
+    }
+  }, [projectRoot, designDoc])
+
+  useEffect(() => {
+    if (!projectRoot || !designDoc) return
+    const activeView = finalOpen ? 'final-plan' : acceptanceOpen ? 'acceptance-editor' : reviewOpen ? 'second-opinion' : editorOpen ? 'design-editor' : designTab
+    const timer = window.setTimeout(() => {
+      const rows = matrix?.requirements.map(({ requirementId, kind, status, orphan, text }) => ({
+        requirementId, kind, status, covered: status !== 'uncovered', orphan: !!orphan, text
+      })) ?? []
+      window.smartide.maya.publishSurface({
+        root: projectRoot, at: Date.now(), ready: true, activeView, busy: designWorking,
+        designSavedChars: designDoc.text.length, designDraft, designDirty, planPrompt,
+        askCoverage: askCoverageLoading || askCoverageError ? null : askCoverage,
+        acceptance: matrix && !matrixError ? {
+          at: matrix.generatedAt, baseValid: matrixBaseValid, rows, total: rows.length,
+          covered: rows.filter((row) => row.covered).length,
+          verified: rows.filter((row) => row.status === 'verified').length,
+          walked: rows.filter((row) => row.status === 'walked').length,
+          uncovered: rows.filter((row) => !row.covered).length,
+          failed: rows.filter((row) => row.status === 'failed').length,
+          orphan: rows.filter((row) => row.orphan).length
+        } : null
+      })
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [projectRoot, designDoc, designDraft, designDirty, planPrompt, askCoverage, askCoverageLoading, askCoverageError, matrix, matrixError, matrixBaseValid, finalOpen, acceptanceOpen, reviewOpen, editorOpen, designTab, designWorking])
 
   const openAcceptancePopup = (): void => {
     setAcceptanceOpen(true)
@@ -678,6 +841,131 @@ export function DesignWorkspace({
     designDraftRef.current = next
     setDesignDraft(next)
     setDesignStatus(null)
+  }
+
+  const addAcceptanceCriterion = (
+    kind: RequirementKind,
+    rawText: string,
+    sourceNote?: string
+  ): AcceptanceRow | null => {
+    if (!matrix || !matrixBaseValid || designWorking) return null
+    const current = designDraftRef.current
+    const existing: AcceptanceInsertExisting[] = [
+      ...matrix.requirements.map((row) => ({
+        requirementId: row.requirementId,
+        sourceKind: row.sourceKind,
+        sourceLine: row.sourceLine,
+        orphan: row.orphan
+      })),
+      ...[...retiredIdsRef.current].map((requirementId) => ({
+        requirementId,
+        orphan: true
+      }))
+    ]
+    const inserted = insertAcceptanceCriterion(current, {
+      kind,
+      text: rawText,
+      existing
+    })
+    if (!inserted) {
+      setMatrixError('Could not add the criterion to the design draft.')
+      return null
+    }
+    designDraftRef.current = inserted.doc
+    setDesignDraft(inserted.doc)
+    setDesignStatus(null)
+    setMatrixError(null)
+    const newRow: AcceptanceRow = {
+      requirementId: inserted.requirementId,
+      kind,
+      text: inserted.text,
+      section: inserted.section,
+      sectionTitle: inserted.sectionTitle,
+      status: 'uncovered',
+      steps: [],
+      citation: `Design ${inserted.section ? `${inserted.section} ` : ''}${inserted.requirementId}, not yet covered by a plan step`,
+      sourceLine: inserted.lineIndex,
+      sourceKind: inserted.sourceKind,
+      ...(inserted.sourceCells ? { sourceCells: inserted.sourceCells } : {})
+    }
+    setMatrix((previous) => {
+      if (!previous) return previous
+      const shifted = previous.requirements.map((row) =>
+        row.sourceLine !== undefined && row.sourceLine >= inserted.lineIndex
+          ? { ...row, sourceLine: row.sourceLine + 1 }
+          : row
+      )
+      const insertAt = shifted.findIndex(
+        (row) => row.orphan || (row.sourceLine !== undefined && row.sourceLine > inserted.lineIndex)
+      )
+      const nextRows = [...shifted]
+      if (insertAt < 0) nextRows.push(newRow)
+      else nextRows.splice(insertAt, 0, newRow)
+      return summarizeMatrix(nextRows, previous)
+    })
+    setFocusRequirementId(inserted.requirementId)
+    setMatrixNotice(
+      `${sourceNote ? `${sourceNote} ` : ''}Added as ${inserted.requirementId}. Edit it here, then Save.`
+    )
+    return newRow
+  }
+
+  const addCriterionFromAsk = (panel: DesignAskPanelKey, item: DesignAskItem): void => {
+    if (!matrix || !matrixBaseValid || designWorking) return
+    const kind = inferAcceptanceKind(item.text)
+    const text = composeAcceptanceCriterion(item.text, kind)
+    if (!text) return
+    const duplicate = matrix.requirements.find(
+      (row) => !row.orphan && row.text.trim().toLowerCase() === text.trim().toLowerCase()
+    )
+    if (duplicate) {
+      setMatrixNotice(`${duplicate.requirementId} already captures this ask; focused for editing.`)
+      setFocusRequirementId(duplicate.requirementId)
+      return
+    }
+    const sourceNote =
+      panel === 'required-behaviors' ? 'Added from required behavior.' : 'Added from key requirement.'
+    addAcceptanceCriterion(kind, text, sourceNote)
+  }
+
+  const addManualCriterion = (): void => {
+    const raw = newCriterionText.trim()
+    if (!raw || !matrix || !matrixBaseValid || designWorking) return
+    const kind = newCriterionKind
+    const text = newCriterionDeepen ? composeAcceptanceCriterion(raw, kind) : raw
+    const row = addAcceptanceCriterion(kind, text, 'Added your criterion.')
+    if (row) setNewCriterionText('')
+  }
+
+  const deleteAcceptanceRow = (row: AcceptanceRow): void => {
+    if (!matrix || !matrixBaseValid || designWorking || row.orphan) return
+    const lineIndex = row.sourceLine
+    if (lineIndex === undefined) return
+    const next = applyAcceptanceLineDelete(designDraftRef.current, row)
+    if (next === null) {
+      setMatrixError(
+        `Could not delete ${row.requirementId}: its source line no longer matches the design draft. Save and refresh, then try again.`
+      )
+      return
+    }
+    retiredIdsRef.current.add(row.requirementId)
+    designDraftRef.current = next
+    setDesignDraft(next)
+    setDesignStatus(null)
+    setMatrixError(null)
+    setMatrix((previous) => {
+      if (!previous) return previous
+      const nextRows = previous.requirements
+        .filter((item) => item.requirementId !== row.requirementId)
+        .map((item) =>
+          item.sourceLine !== undefined && item.sourceLine > lineIndex
+            ? { ...item, sourceLine: item.sourceLine - 1 }
+            : item
+        )
+      return summarizeMatrix(nextRows, previous)
+    })
+    if (focusRequirementId === row.requirementId) setFocusRequirementId(null)
+    setMatrixNotice(`Deleted ${row.requirementId} from the design draft. Save to keep the change.`)
   }
 
   const selectDesignTab = (tab: 'design' | 'plan' | 'acceptance'): void => {
@@ -1108,7 +1396,15 @@ export function DesignWorkspace({
         >
           Acceptance
         </button>
+        <button type="button" className="seg" aria-haspopup="dialog" disabled={!projectRoot || designWorking} onClick={() => setFinalOpen(true)}>
+          Final plan
+        </button>
       </div>
+      {finalOpen && projectRoot && createPortal(
+        <FinalPlan root={projectRoot} prompt={planPrompt} dirty={designDirty} startGuided={startGuided}
+          onClose={() => { setFinalOpen(false); setStartGuided(false) }} />,
+        document.body
+      )}
       {!projectRoot ? (
         <p className="hint design-scope-empty">
           Open a project folder to use the design workspace for that project.
@@ -1116,7 +1412,7 @@ export function DesignWorkspace({
       ) : designTab === 'plan' ? (
         <div className="design-plan">
           <label className="field">
-            <span>Describe your project in 3–4 lines</span>
+            <span>What would you like to build?</span>
             <textarea
               className="design-plan-input"
               value={planPrompt}
@@ -1132,11 +1428,14 @@ export function DesignWorkspace({
               }}
               rows={5}
               spellCheck={false}
-              placeholder="What you are building, the stack, and anything fixed (e.g. Azure, LangGraph, RAG over internal docs)…"
+              placeholder="For example: I run a clinic. Patients should be able to book visits without calling us."
               aria-label="Plan prompt"
               disabled={designWorking}
             />
           </label>
+          <button type="button" className="primary" aria-haspopup="dialog" disabled={designWorking || designSaving || designDirty}
+            onClick={() => { setStartGuided(true); setFinalOpen(true) }}>Build with Maya</button>
+          <p className="hint">{designDirty ? 'Save your design to get started.' : 'Maya uses your idea and saved design to choose a team. You review the plan before work starts.'}</p>
           <div className="design-sources">
             <div className="design-sources-head">
               <span>Source documents — BRD, emails, meeting notes, transcripts</span>
@@ -1558,6 +1857,9 @@ export function DesignWorkspace({
                     >
                       {matrixExporting ? 'Exporting…' : 'Export PDF'}
                     </button>
+                    <button type="button" className="primary" aria-haspopup="dialog" disabled={designWorking || designSaving} onClick={() => setFinalOpen(true)}>
+                      Final plan
+                    </button>
                     <button
                       type="button"
                       className="ghost"
@@ -1575,25 +1877,83 @@ export function DesignWorkspace({
                       loading={askCoverageLoading}
                       error={askCoverageError}
                       allowHide={false}
+                      onPickAskItem={addCriterionFromAsk}
+                      pickDisabled={!matrix || criterionEditDisabled}
                     />
                   </aside>
                   <div className="design-editor-main acceptance-editor-main">
                     {matrixError && <p className="acceptance-error">{matrixError}</p>}
                     {matrixNotice && <p className="hint">{matrixNotice}</p>}
+                    {matrix ? (
+                      <div className="acceptance-add" aria-label="Add acceptance criterion">
+                        <div className="acceptance-add-row">
+                          <select
+                            value={newCriterionKind}
+                            onChange={(event) =>
+                              setNewCriterionKind(event.target.value as RequirementKind)
+                            }
+                            aria-label="New criterion category"
+                            disabled={criterionEditDisabled}
+                          >
+                            {NEW_CRITERION_KINDS.map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                          <label
+                            className="acceptance-add-deepen"
+                            title="Expand short notes into a measurable criterion with functional, non-functional and business impact-if-omitted context"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={newCriterionDeepen}
+                              onChange={(event) => setNewCriterionDeepen(event.target.checked)}
+                              disabled={criterionEditDisabled}
+                            />
+                            <span>Add impact guidance</span>
+                          </label>
+                          <button
+                            type="button"
+                            className="primary"
+                            onClick={addManualCriterion}
+                            disabled={!newCriterionText.trim() || criterionEditDisabled}
+                          >
+                            Add criterion
+                          </button>
+                        </div>
+                        <textarea
+                          value={newCriterionText}
+                          onChange={(event) => setNewCriterionText(event.target.value)}
+                          rows={2}
+                          spellCheck={false}
+                          placeholder={newCriterionPlaceholder}
+                          aria-label="New acceptance criterion"
+                          disabled={criterionEditDisabled}
+                        />
+                        <p className="acceptance-add-hint">
+                          {criterionEditDisabled
+                            ? 'Save or discard the unsaved design changes before adding criteria.'
+                            : 'Write your own criterion, or click an uncovered ask on the left. With impact guidance on, short notes expand into functional, non-functional and business impact-if-omitted criteria.'}
+                        </p>
+                      </div>
+                    ) : null}
                     {matrixLoading && !matrix ? (
                       <p className="hint">Building acceptance matrix…</p>
                     ) : matrix && matrix.requirements.length === 0 ? (
                       <p className="hint">
-                        No numbered requirements found yet. Add FR-1 / NFR-1 items, security
-                        guardrails and evaluation points to the design document, save it, then
-                        generate a plan that declares which requirement IDs each step satisfies.
+                        No criteria yet. Add your own above or click an ask on the left; Save writes
+                        them into the design document so plans can reference their IDs.
                       </p>
                     ) : matrix ? (
                       <AcceptanceRows
                         matrix={matrix}
                         editable
-                        editDisabled={!matrixBaseValid || designWorking || matrixLoading}
+                        editDisabled={criterionEditDisabled}
                         onChangeText={editAcceptanceText}
+                        onDeleteRow={deleteAcceptanceRow}
+                        focusId={focusRequirementId}
+                        onFocusHandled={() => setFocusRequirementId(null)}
                         large
                       />
                     ) : null}
@@ -1603,7 +1963,7 @@ export function DesignWorkspace({
                           ? 'Save or discard the unsaved design changes before editing requirement text.'
                           : designDirty
                             ? 'Changes stay in your draft until saved. Ctrl+S saves; Esc closes.'
-                            : 'Edit requirement text in place; Save updates the design document.'}
+                            : 'Edit text in place, add criteria, or delete them; Save updates the design document.'}
                       </span>
                       <span className="hint">{matrix?.summary ?? ''}</span>
                     </div>

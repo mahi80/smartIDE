@@ -72,6 +72,7 @@ import type {
   MayaGapResult,
   MayaGuideRequest,
   MayaLiveState,
+  MayaSurfaceSnapshot,
   Mode,
   ModelListResult,
   OpenRouterModelListResult,
@@ -79,6 +80,9 @@ import type {
   PhonePairing,
   PhoneStatus,
   PlanCreateRequest,
+  PlanHistory,
+  PlanTaskEdit,
+  PlanVersion,
   PlanEvent,
   PlanInfo,
   PlanStepOptionsRequest,
@@ -235,7 +239,8 @@ contextBridge.exposeInMainWorld('smartide', {
     refreshArchitect: (root?: string | null) =>
       ipcRenderer.invoke(IPC.mayaArchitectRefresh, root ?? null) as Promise<MayaLiveState | null>,
     memoryCheckpoint: (root?: string | null) =>
-      ipcRenderer.invoke(IPC.mayaMemoryCheckpoint, root ?? null) as Promise<MayaLiveState | null>
+      ipcRenderer.invoke(IPC.mayaMemoryCheckpoint, root ?? null) as Promise<MayaLiveState | null>,
+    publishSurface: (snapshot: MayaSurfaceSnapshot) => ipcRenderer.send(IPC.mayaSurface, snapshot)
   },
   mayaAnswers: {
     state: () => ipcRenderer.invoke(IPC.mayaAnswersStateGet) as Promise<MayaAnswersState | null>,
@@ -603,7 +608,32 @@ contextBridge.exposeInMainWorld('smartide', {
       subscribe(IPC.audioLinuxError, callback),
     onLinuxEnded: (callback: () => void) => subscribe(IPC.audioLinuxEnded, callback)
   },
+  tracker: {
+    status: (root: string) => ipcRenderer.invoke(IPC.trackerStatus, root),
+    connect: (root: string, login: { site: string; email: string; token: string } | null) => ipcRenderer.invoke(IPC.trackerConnect, root, login),
+    tasks: (root: string, cursor?: string, issue?: string) => ipcRenderer.invoke(IPC.trackerTasks, root, cursor, issue),
+    link: (root: string, site: string, issue: string, pageId: string) => ipcRenderer.invoke(IPC.trackerLink, root, site, issue, pageId),
+    transitions: (root: string, key: string) => ipcRenderer.invoke(IPC.trackerTransitions, root, key),
+    post: (root: string, update: import('../shared/types').TrackerPost) => ipcRenderer.invoke(IPC.trackerPost, root, update)
+  },
   plans: {
+    history: (root: string) => ipcRenderer.invoke(IPC.plansHistory, root) as Promise<PlanHistory>,
+    discover: (root: string, goal: string, mode: import('../shared/mayaTeam').TeamMode) =>
+      ipcRenderer.invoke(IPC.plansDiscover, root, goal, mode),
+    prepareTeam: (root: string, id: string, answers: string[], parentId?: string) =>
+      ipcRenderer.invoke(IPC.plansPrepareTeam, root, id, answers, parentId),
+    decideTeam: (root: string, id: string, approved: boolean) =>
+      ipcRenderer.invoke(IPC.plansDecideTeam, root, id, approved),
+    prepare: (root: string, goal: string, parentId?: string) =>
+      ipcRenderer.invoke(IPC.plansPrepare, root, goal, parentId) as Promise<PlanVersion>,
+    revise: (root: string, id: string, changes: PlanTaskEdit[]) =>
+      ipcRenderer.invoke(IPC.plansRevise, root, id, changes) as Promise<PlanVersion>,
+    publish: (root: string, id: string) => ipcRenderer.invoke(IPC.plansPublish, root, id) as Promise<PlanVersion>,
+    build: (root: string, id: string) => ipcRenderer.invoke(IPC.plansBuild, root, id) as Promise<PlanInfo>,
+    integrate: (root: string, id: string) => ipcRenderer.invoke(IPC.plansIntegrate, root, id) as Promise<PlanInfo>,
+    hold: (root: string, id: string, hold: boolean) => ipcRenderer.invoke(IPC.plansHold, root, id, hold) as Promise<PlanInfo>,
+    reviewUx: (root: string, id: string, sha: string, approved: boolean) =>
+      ipcRenderer.invoke(IPC.plansReviewUx, root, id, sha, approved) as Promise<PlanInfo>,
     status: () => ipcRenderer.invoke(IPC.plansStatus) as Promise<PlanStoreStatus>,
     list: () => ipcRenderer.invoke(IPC.plansList) as Promise<PlanInfo[]>,
     create: (request: PlanCreateRequest) =>

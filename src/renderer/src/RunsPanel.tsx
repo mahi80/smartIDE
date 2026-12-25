@@ -421,7 +421,7 @@ export function RunsPanel({
   const layers = currentPlan ? planLayers(currentPlan.steps) : []
   const planLabel = (id: string): string =>
     currentPlan?.steps.find((step) => step.id === id)?.label || id
-  const pendingSteps = currentPlan
+  const pendingSteps = currentPlan && !currentPlan.delivery
     ? currentPlan.steps.filter((step) => step.status === 'pending' && !step.runId)
     : []
 
@@ -787,7 +787,12 @@ export function RunsPanel({
                   {planBusy ? 'Resuming…' : 'Resume'}
                 </button>
               )}
-              {currentPlan.status === 'done' && !currentPlan.merged && (
+              {currentPlan.delivery && (
+                <span className="runs-files" title={currentPlan.delivery.branch}>
+                  {currentPlan.delivery.candidateSha ? `Candidate ${currentPlan.delivery.candidateSha.slice(0, 8)}` : 'Manage in Final plan'}
+                </span>
+              )}
+              {currentPlan.status === 'done' && !currentPlan.merged && !currentPlan.delivery && (
                 <button
                   className="ide-mini primary"
                   onClick={() => void planAction('merge')}

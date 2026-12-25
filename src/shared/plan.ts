@@ -133,7 +133,7 @@ function stripTrailingCommas(text: string): string {
   return out
 }
 
-function extractJson(text: string): unknown {
+export function extractJson(text: string): unknown {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
   const body = fenced ? fenced[1] : text
   const start = body.indexOf('{')

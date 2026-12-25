@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, gitOut, makeProject, openProject, test, type SmartIde } from './support/app'
+import type { Locator, TestInfo } from '@playwright/test'
+import { expect, gitOut, launchSmartIde, makeProject, openProject, test, type SmartIde } from './support/app'
+import type { FakeAnthropic } from './support/fakeAnthropic'
 
 async function openRuns(smart: SmartIde) {
   await smart.ide.locator('.ide-actions').getByRole('button', { name: /^Runs/ }).click()
@@ -189,6 +191,451 @@ test.describe('background runs', () => {
     await expect(panel.locator('.runs-notice')).toContainText(/conflict/i, { timeout: 30_000 })
     await expect(panel.locator('.runs-plan .runs-status')).toHaveText('done')
     expect(readFileSync(join(root, 'shared.py'), 'utf8')).toBe('VALUE = "alpha"\n')
+    expect(gitOut(root, 'status', '--porcelain')).toBe('')
+  })
+
+  test('Final plan imports Jira tasks and confirms Jira and Confluence updates separately', async ({ smart }, info) => {
+    test.skip(process.platform === 'linux', 'The Linux test profile uses unencrypted basic storage.')
+    const root = makeProject({ 'app.py': '' }, { git: true })
+    await openProject(smart, root)
+    await smart.app.evaluate(({ dialog }) => {
+      const posts: string[] = []
+      const confirmations: string[] = []
+      Object.assign(globalThis, { trackerTest: { posts, confirmations } })
+      dialog.showMessageBox = async (...args: any[]) => {
+        const detail = args.at(-1).detail
+        if (!detail?.includes('fixture.atlassian.net')) return { response: 0, checkboxChecked: false }
+        confirmations.push(detail)
+        return { response: confirmations.length === 1 ? 0 : 1, checkboxChecked: false }
+      }
+      globalThis.fetch = async (input, options) => {
+        const url = new URL(String(input))
+        if (url.origin !== 'https://fixture.atlassian.net') throw new Error('Unexpected fixture site')
+        const path = url.pathname
+        if (options?.method === 'POST') {
+          posts.push(path + ' ' + options.body)
+          return new Response(null, { status: 204 })
+        }
+        const fields = { summary: 'Test reports', status: { name: 'Open' }, description: { type: 'text', text: 'Add CSV' } }
+        if (path.endsWith('/myself')) return Response.json({ displayName: 'Fixture' })
+        if (path.endsWith('/jql')) return Response.json({ issues: [{ key: 'TEST-1', fields }] })
+        if (path.endsWith('/issue/TEST-2')) return Response.json({ key: 'TEST-2', fields })
+        if (path.endsWith('/transitions')) return Response.json({ transitions: [{ id: '31', name: 'In review' }] })
+        if (path.endsWith('/spaces')) return Response.json({ results: [{ key: 'DEV', homepageId: '1234' }] })
+        if (path.endsWith('/pages/1234')) return Response.json({ title: 'Release log' })
+        throw new Error('Unexpected fixture path')
+      }
+    })
+    const recorded = () => smart.app.evaluate(() => (globalThis as any).trackerTest)
+    const page = smart.ide
+    await page.locator('.design-tabs').getByRole('button', { name: 'Final plan' }).click()
+    const modal = page.getByTestId('final-plan')
+    const goal = modal.getByTestId('final-plan-goal')
+    await goal.fill('Original goal')
+    const open = modal.getByRole('button', { name: 'Jira & Confluence' })
+    await open.click()
+    const tracker = page.getByTestId('tracker')
+    const click = (name: string) => tracker.getByRole('button', { name, exact: true }).click()
+    await tracker.getByLabel('Cloud site').fill('fixture.invalid')
+    await tracker.getByLabel('Account email').fill('tester@example.invalid')
+    await tracker.getByLabel('API token').fill('fake-token-only')
+    await click('Verify and connect')
+    await expect(tracker.getByRole('alert')).toContainText('Atlassian Cloud site')
+    await tracker.getByLabel('Cloud site').fill('fixture.atlassian.net')
+    await click('Verify and connect')
+    await click('Assigned to me')
+    await tracker.getByLabel('Jira tasks').selectOption('TEST-1')
+    await expect(tracker.getByLabel('Issue key')).toHaveValue('TEST-1')
+    await tracker.getByLabel('Issue key').fill('TEST-2')
+    await click('Look up key')
+    await expect(tracker.getByText('TEST-2 · Open · Test reports', { exact: true }).first()).toBeAttached()
+    await tracker.getByLabel('Confluence page ID').fill('https://fixture.atlassian.net/wiki/spaces/DEV/overview')
+    await click('Save links')
+    await expect(tracker.getByLabel('Confluence page ID')).toHaveValue('1234')
+    await tracker.screenshot({ path: info.outputPath('desktop.png') })
+    await click('Append linked task to goal')
+    await expect(goal).toHaveValue('Original goal\n\nTEST-2: Test reports\nAdd CSV')
+    await open.click()
+    await expect(tracker.getByLabel('Issue key')).toHaveValue('TEST-2')
+    expect(await page.evaluate(async (dir) => Object.keys(await window.smartide.tracker.status(dir)), root)).not.toContain('token')
+    await tracker.getByLabel('GitHub PR or GitLab MR URL').fill('https://git.example.invalid/team/repo/pull/42')
+    await tracker.getByLabel('Work completed and checks').fill('CSV export verified')
+    await click('Load Jira workflow')
+    await tracker.getByLabel('Jira transition').selectOption('31')
+    await page.setViewportSize({ width: 420, height: 650 })
+    expect(await tracker.locator('fieldset').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await page.screenshot({ path: info.outputPath('narrow.png') })
+    await click('Review Jira update')
+    await expect(tracker.getByRole('status')).toHaveText('Not sent.')
+    expect((await recorded()).posts).toEqual([])
+    await click('Review Jira update')
+    await expect(tracker.getByRole('status')).toHaveText('Jira updated.')
+    await click('Review Confluence update')
+    await expect(tracker.getByRole('status')).toHaveText('Confluence updated.')
+    const { confirmations, posts } = await recorded()
+    expect(confirmations).toHaveLength(3)
+    expect(confirmations[1]).toContain('TEST-2 · In review')
+    expect(confirmations[2]).toContain('Release log')
+    expect(posts).toHaveLength(2)
+    expect(posts[0]).toMatch(/TEST-2\/transitions .*PR #42.*CSV export verified/)
+    expect(posts[1]).toMatch(/footer-comments .*1234.*PR #42.*CSV export verified/)
+    await click('Disconnect')
+    await expect(tracker.getByLabel('API token')).toHaveValue('')
+    await page.keyboard.press('Escape')
+    await expect(tracker).toHaveCount(0)
+    await expect(goal).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.getByTestId('final-plan-confirm').getByRole('button', { name: 'Cancel' }).click()
+    await expect(goal).toHaveValue(/TEST-2/)
+  })
+
+  test('Final plan freezes a draft, runs its pinned base and integrates away from the active branch', async ({ smart, fake }) => {
+    const root = makeProject({ 'app.py': 'print("app")\n' }, { git: true })
+    const base = gitOut(root, 'rev-parse', 'HEAD').trim()
+    await openProject(smart, root)
+    const plan = {
+      title: 'Reports',
+      contracts: [{ path: 'api.txt', summary: 'Names', content: 'reports' }],
+      steps: [
+        { id: 'report', title: 'Add report', task: 'Write the report', owns: ['report.py'], requirements: ['NFR-1'], dependsOn: [] },
+        { id: 'review', title: 'Check report', task: 'Check the report', owns: ['test.py'], dependsOn: ['report'] }
+      ]
+    }
+    fake.responder = (body) => {
+      if (!body.stream) return { blocks: [{ type: 'text', text: JSON.stringify(plan) }] }
+      if (firstUserText(body).includes('Write report.py') && !lastIsToolResult(body)) {
+        return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'report.py', content: 'print("report")\n' } }] }
+      }
+      return { blocks: [{ type: 'text', text: 'Verdict: approve — no changes' }] }
+    }
+    const page = smart.ide
+    const open = page.locator('.design-tabs').getByRole('button', { name: 'Final plan' })
+    await open.click()
+    const modal = page.getByTestId('final-plan')
+    await modal.getByTestId('final-plan-goal').fill('Create and check reports')
+    await modal.getByTestId('final-plan-prepare').click()
+    await modal.getByTestId('final-plan-task').first().fill('Write report.py for the user')
+    await modal.getByTestId('final-plan-save').click()
+    await expect(modal.getByTestId('final-plan-version').locator('option:checked')).toContainText('Draft 2')
+    await modal.getByTestId('final-plan-publish').click()
+    await expect(modal.getByTestId('final-plan-run')).toBeVisible()
+    await modal.getByTestId('final-plan-fork').click()
+    await expect(modal.getByTestId('final-plan-version').locator('option:checked')).toContainText('v1.1')
+    await page.keyboard.press('Escape')
+    await expect(modal).toHaveCount(0)
+    await open.click()
+    const select = modal.getByTestId('final-plan-version')
+    await expect(select.locator('option')).toHaveCount(4)
+    await select.selectOption({ index: 1 })
+    await expect(select.locator('option:checked')).toContainText('v1.0 · Published')
+    gitOut(root, 'commit', '--allow-empty', '-m', 'Move fixture HEAD')
+    const moved = gitOut(root, 'rev-parse', 'HEAD').trim()
+    expect(moved).not.toBe(base)
+    const accept = page.getByTestId('final-plan-confirm').locator('button[value="accept"]')
+    await modal.getByTestId('final-plan-run').click()
+    await page.keyboard.press('Escape')
+    await expect(modal.getByTestId('final-plan-monitor')).toHaveCount(0)
+    await modal.getByTestId('final-plan-run').click()
+    await accept.click()
+    await modal.getByRole('button', { name: 'Pause new workers' }).click()
+    await modal.getByRole('button', { name: 'Resume scheduling' }).click()
+    const integrate = modal.getByTestId('final-plan-integrate')
+    await expect(integrate).toBeEnabled({ timeout: 60000 })
+    await integrate.click()
+    await accept.click()
+    await expect(modal.getByTestId('final-plan-candidate')).toHaveText(/^[a-f0-9]{40,64}$/, { timeout: 30000 })
+    await modal.getByRole('button', { name: 'Request changes' }).click()
+    await accept.click()
+    await expect(modal.getByTestId('final-plan-pr-notes')).toHaveCount(0)
+    await modal.getByTestId('final-plan-approve-ux').click()
+    await accept.click()
+    await expect(modal.getByTestId('final-plan-pr-notes')).toHaveValue(/Local UX decision: Approved/)
+    await modal.getByRole('button', { name: 'Jira & Confluence' }).click()
+    await expect(page.getByTestId('tracker').getByLabel('Cloud site')).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('tracker')).toHaveCount(0)
+    const dir = await modal.getByTestId('final-plan-worktree').innerText()
+    expect(gitOut(dir, 'merge-base', 'HEAD', moved).trim()).toBe(base)
+    expect(readFileSync(join(dir, 'report.py'), 'utf8')).toContain('report')
+    expect(gitOut(dir, 'log', '--format=%B')).toContain('SmartIDE-Version: v1.0')
+    expect(gitOut(root, 'rev-parse', 'HEAD').trim()).toBe(moved)
+    expect(gitOut(root, 'status', '--porcelain')).toBe('')
+    await modal.getByTestId('final-plan-close').click()
+  })
+
+  function mockGuidedBooking(fake: FakeAnthropic, confirmation: string) {
+    const brief = {
+      summary: 'Reserve an available appointment and show a confirmation.',
+      questions: ['Who can book?'],
+      outcomes: ['A booking for an available slot shows the confirmed time.'],
+      roles: ['fullstack', 'qa'], parallel: 1, risks: [], checkpoints: []
+    }
+    // Security and database are independently eligible after fullstack. Only the team limit serializes them.
+    const steps = [
+      { id: 'fullstack', title: 'Book a slot', task: 'Write the booking confirmation', owns: ['booking.txt'], dependsOn: [] },
+      { id: 'security', title: 'Limit access', task: 'Record the booking access rule', owns: ['access.txt'], dependsOn: ['fullstack'] },
+      { id: 'database', title: 'Define retention', task: 'Record the retention limit', owns: ['retention.txt'], dependsOn: ['fullstack'] },
+      { id: 'qa', title: 'Review bookings', task: 'Check the confirmed slot independently', owns: ['checks.txt'], dependsOn: ['fullstack', 'security', 'database'] }
+    ]
+    const command = 'echo staff-only> access.txt'
+    fake.responder = (body) => {
+      if (!body.stream) {
+        const discovery = typeof body.system === 'string' && body.system.startsWith('You are Maya, the user')
+        const revised = firstUserText(body).includes('synthetic patient records')
+          ? { ...brief, questions: [], outcomes: ['Only staff can confirm an available time.'] } : brief
+        return { blocks: [{ type: 'text', text: JSON.stringify(discovery ? revised : { title: 'Appointment booking', steps }) }] }
+      }
+      const task = firstUserText(body)
+      if (task.includes('Team lead review:')) return { blocks: [{ type: 'text', text: 'Verdict: approve — no changes' }] }
+      const step = steps.find((s) => task.includes(s.task))
+      if (!step) return undefined
+      if (step.id === 'qa') {
+        // Review what actually arrived in QA's worktree, not the planned output.
+        if (!lastIsToolResult(body)) return { blocks: [{ type: 'tool_use', name: 'read_file', input: { path: 'booking.txt' } }] }
+        const result = JSON.stringify(body.messages.at(-1).content)
+        const text = result.includes('Confirmed 10:00')
+          ? 'Evidence: booking.txt confirms the available 10:00 slot.\nVerdict: approve'
+          : 'Evidence: no confirmed appointment time in booking.txt.\nVerdict: blocked'
+        return { blocks: [{ type: 'text', text }] }
+      }
+      if (lastIsToolResult(body)) return { blocks: [{ type: 'text', text: 'Step complete.' }] }
+      if (step.id === 'security') return { blocks: [{ type: 'tool_use', name: 'run_command', input: { command } }] }
+      const content = step.id === 'database' ? '30 days\n' : confirmation
+      return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: step.owns[0], content } }] }
+    }
+    return command
+  }
+
+  async function guidedDelivery(smart: SmartIde, fake: FakeAnthropic, confirmation: string, info?: TestInfo) {
+    const root = makeProject({ 'slots.txt': '10:00\n' }, { git: true })
+    const base = gitOut(root, 'rev-parse', 'HEAD')
+    const page = smart.ide
+    const desktop = { width: 1280, height: 850 }
+    await page.setViewportSize(desktop)
+    await openProject(smart, root)
+    const command = mockGuidedBooking(fake, confirmation)
+
+    async function capture(stage: string, target: Locator) {
+      if (!info) return
+      await target.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: info.outputPath(`${stage}-desktop.png`) })
+      await page.setViewportSize({ width: 420, height: 650 })
+      await target.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: info.outputPath(`${stage}-420.png`) })
+      await page.setViewportSize(desktop)
+    }
+
+    await page.locator('.design-tabs').getByRole('button', { name: 'Plan', exact: true }).click()
+    await page.locator('.design-plan').getByRole('button', { name: 'Build with Maya', exact: true }).click()
+    const guide = page.getByTestId('maya-guide')
+    await expect(guide.getByRole('radio', { name: /^Business/ })).toBeChecked()
+    await guide.getByRole('textbox', { name: 'Your idea' }).fill('Let people book an available appointment.')
+    await guide.getByRole('button', { name: 'Ask Maya' }).click()
+    const question = guide.getByLabel('Who can book?')
+    await expect(question).toBeVisible()
+    await expect(guide.locator('summary')).toContainText('2 specialists')
+    const prepare = guide.getByRole('button', { name: 'Prepare my plan' })
+    await expect(prepare).toBeDisabled()
+    await capture('guide-questions', question)
+    const answer = 'Only staff may book using synthetic patient records.'
+    await question.fill(answer)
+    await prepare.click()
+
+    const modal = page.getByTestId('final-plan')
+    const team = modal.getByTestId('maya-team')
+    await expect(team).toContainText(answer)
+    await expect(team).toContainText('Only staff can confirm an available time.')
+    await expect(team).toContainText('4 specialists · Up to 1 at once')
+    await expect(modal.getByTestId('final-plan-task')).toHaveCount(4)
+    await modal.getByTestId('final-plan-publish').click()
+    const confirm = page.getByTestId('final-plan-confirm')
+    const accept = confirm.locator('button[value="accept"]')
+    const monitor = modal.getByTestId('final-plan-monitor')
+    const decision = monitor.getByTestId('team-decision')
+    const approve = decision.getByRole('button', { name: 'Approve and start' })
+    const runs = () => page.evaluate(() => window.smartide.runs.list())
+    async function startBuild() {
+      await modal.getByTestId('final-plan-run').click()
+      await accept.click()
+      await expect(approve).toBeEnabled({ timeout: 30_000 })
+      await expect(decision).toContainText('who can see it')
+      await expect(decision).toContainText(answer)
+      await expect(modal.getByTestId('final-plan-build').locator('option:checked')).toContainText('waiting for you')
+      await expect(monitor.locator('.fp-worker summary strong')).toHaveText([/pending/, /pending/, /pending/, /pending/])
+      expect(await runs()).toEqual([])
+      return modal.getByTestId('final-plan-build').inputValue()
+    }
+    const firstBuild = await startBuild()
+    await capture('waiting-approval', decision)
+
+    async function rejectAndRetry() {
+      await approve.click()
+      await confirm.getByRole('button', { name: 'Cancel' }).click()
+      await expect(confirm).toHaveCount(0)
+      await expect(approve).toBeEnabled()
+      expect(await runs()).toEqual([])
+      await decision.getByRole('button', { name: 'Request plan changes' }).click()
+      await accept.click()
+      await expect(monitor.locator('.fp-status')).toHaveText('cancelled')
+      expect(await runs()).toEqual([])
+      const retry = await startBuild()
+      expect(retry).not.toBe(firstBuild)
+      return retry
+    }
+
+    async function approveBuild() {
+      await approve.click()
+      await accept.click()
+      const allow = monitor.getByRole('button', { name: 'Allow once' })
+      await expect(allow).toBeVisible({ timeout: 60_000 })
+      await expect(monitor).toContainText(command)
+      await expect(monitor.locator('.fp-worker summary strong')).toHaveText([/done/, /running/, /pending/, /pending/])
+      const waiting = await runs()
+      expect(waiting.map((run) => run.stepId).sort()).toEqual(['fullstack', 'security'])
+      const security = waiting.find((run) => run.stepId === 'security')!
+      expect(security.pendingApproval?.command).toBe(command)
+      expect(existsSync(join(security.worktree!, 'access.txt'))).toBe(false)
+      await allow.click()
+    }
+    return { root, base, modal, monitor, accept, runs, rejectAndRetry, approveBuild }
+  }
+
+  test('guided delivery runs a simple website with only a developer and QA after plan approval', async ({ smart, fake }) => {
+    test.setTimeout(90_000)
+    const root = makeProject({ 'menu.txt': 'Sourdough' }, { git: true })
+    await openProject(smart, root)
+    await disableTeamLeadReview(smart)
+    const brief = { summary: 'Bakery menu', outcomes: ['Read the menu'], roles: ['frontend', 'qa'] }
+    const steps = [
+      { id: 'frontend', title: 'Build menu', task: 'Publish menu locally in index.html', owns: ['index.html'] },
+      { id: 'qa', title: 'Check menu', task: 'Verify the local menu' }
+    ]
+    fake.responder = (body) => {
+      if (!body.stream) {
+        const data = String(body.system).startsWith('You are Maya, the user') ? brief : { title: 'Menu', steps }
+        return { blocks: [{ type: 'text', text: JSON.stringify(data) }] }
+      }
+      if (firstUserText(body).includes('Independent quality reviewer')) {
+        if (!lastIsToolResult(body)) return { blocks: [{ type: 'tool_use', name: 'read_file', input: { path: 'index.html' } }] }
+        const verified = JSON.stringify(body.messages.at(-1).content).includes('Sourdough')
+        return { blocks: [{ type: 'text', text: verified ? 'Found Sourdough on the menu.\nVerdict: approve' : 'Missing bread.\nVerdict: blocked' }] }
+      }
+      if (lastIsToolResult(body)) return { blocks: [{ type: 'text', text: 'Menu ready.' }] }
+      return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'index.html', content: '<h1>Menu</h1><p>Sourdough</p>' } }] }
+    }
+    const build = await smart.ide.evaluate(async (root) => {
+      const plans = window.smartide.plans
+      const session = await plans.discover(root, 'Bakery website', 'business')
+      const draft = await plans.prepareTeam(root, session.id, [])
+      const version = await plans.publish(root, draft.id)
+      return plans.build(root, version.id)
+    }, root)
+    expect(build.team?.brief.roles).toEqual(['frontend', 'qa'])
+    expect(build.team?.brief.checkpoints).toEqual([])
+    expect(build.steps[0].runId).toBeTruthy()
+    await expect.poll(() => smart.ide.evaluate(async () => (await window.smartide.plans.list())[0]?.status), { timeout: 55_000 }).toBe('done')
+    const result = await smart.ide.evaluate(({ root, id }) => window.smartide.plans.integrate(root, id), { root, id: build.id })
+    expect(readFileSync(join(result.delivery!.directory, 'index.html'), 'utf8')).toContain('Sourdough')
+    expect(existsSync(join(root, 'index.html'))).toBe(false)
+  })
+
+  test('guided delivery keeps enterprise approval pending across restart and resume', async ({ fake }) => {
+    test.setTimeout(120_000)
+    const root = makeProject({ 'menu.txt': 'Bakery' }, { git: true })
+    const first = await launchSmartIde(fake)
+    const brief = { summary: 'Bakery menu', outcomes: ['Read the menu'], roles: ['frontend', 'qa'] }
+    const steps = ['frontend', 'security', 'operations', 'qa'].map((id) => ({ id, title: id, task: `Check the menu for ${id}` }))
+    fake.responder = (body) => {
+      if (body.stream) return undefined
+      const data = String(body.system).startsWith('You are Maya, the user') ? brief : { title: 'Menu', steps }
+      return { blocks: [{ type: 'text', text: JSON.stringify(data) }] }
+    }
+    try {
+      await openProject(first, root)
+      const build = await first.ide.evaluate(async (root) => {
+        const plans = window.smartide.plans
+        const session = await plans.discover(root, 'Bakery website', 'enterprise')
+        const draft = await plans.prepareTeam(root, session.id, [])
+        const version = await plans.publish(root, draft.id)
+        return plans.build(root, version.id)
+      }, root)
+      expect(build.team?.brief.checkpoints).toEqual([expect.stringMatching(/accountable owner/)])
+      expect(build.steps.every((step) => !step.runId)).toBe(true)
+      await first.app.close()
+      const second = await launchSmartIde(fake, { home: first.home })
+      try {
+        const resumed = await second.ide.evaluate((id) => window.smartide.plans.resume(id), build.id)
+        expect(resumed.team).toEqual(build.team)
+        expect(resumed.delivery?.teamDecision).toBeUndefined()
+        expect(resumed.status).toBe('running')
+        expect(await second.ide.evaluate(() => window.smartide.runs.list())).toEqual([])
+        const rejected = await second.ide.evaluate(({ root, id }) => window.smartide.plans.decideTeam(root, id, false), { root, id: build.id })
+        expect(rejected.status).toBe('cancelled')
+      } finally {
+        await second.close()
+      }
+    } finally {
+      await first.close()
+    }
+  })
+
+  test('guided delivery waits for a decision, retries a rejected build and integrates serial workers after QA', async ({ smart, fake }, info) => {
+    test.setTimeout(180_000)
+    const { root, base, modal, accept, runs, rejectAndRetry, approveBuild } =
+      await guidedDelivery(smart, fake, 'Confirmed 10:00\n', info)
+    const build = await rejectAndRetry()
+    await approveBuild()
+    const integrate = modal.getByTestId('final-plan-integrate')
+    await expect(integrate).toBeEnabled({ timeout: 60_000 })
+    const workers = (await runs()).filter((run) => !run.leadReview).sort((a, b) => a.createdAt - b.createdAt)
+    expect(workers.map((run) => run.stepId)).toEqual(['fullstack', 'security', 'database', 'qa'])
+    const roles = ['Application developer', 'Privacy and access specialist', 'Database specialist', 'Independent quality reviewer']
+    const requests = fake.messageRequests.filter(({ body }) => body.stream)
+    const prompts = requests.map(({ body }) => firstUserText(body))
+    const qaRequest = requests.find(({ body }) => firstUserText(body).includes('Independent quality reviewer'))
+    expect(qaRequest?.body.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(['list_files', 'read_file', 'run_command', 'search_files'])
+    expect(requests.every(({ body }) => !body.tools?.some((tool: { name: string }) => tool.name === 'delegate_subagent'))).toBe(true)
+    for (const [i, worker] of workers.entries()) {
+      expect(worker.planId).toBe(build)
+      expect(worker.status).toBe('done')
+      expect(prompts.find((prompt) => prompt.includes(worker.task))).toContain(roles[i])
+      if (i) expect(worker.startedAt).toBeGreaterThanOrEqual(workers[i - 1].finishedAt!)
+    }
+    expect(workers.at(-1)?.summary).toMatch(/Evidence: .*10:00.*\nVerdict: approve$/)
+    await integrate.click()
+    await accept.click()
+    await expect(modal.getByTestId('final-plan-candidate')).toHaveText(/^[a-f0-9]{40,64}$/, { timeout: 30_000 })
+    const dir = await modal.getByTestId('final-plan-worktree').innerText()
+    expect(gitOut(dir, 'rev-parse', 'HEAD^{tree}')).toBe(gitOut(dir, 'rev-parse', `${workers.at(-1)!.baseSha}^{tree}`))
+    expect(readFileSync(join(dir, 'booking.txt'), 'utf8').trim()).toBe('Confirmed 10:00')
+    expect(readFileSync(join(dir, 'access.txt'), 'utf8').trim()).toBe('staff-only')
+    expect(readFileSync(join(dir, 'retention.txt'), 'utf8').trim()).toBe('30 days')
+    const review = modal.locator('.fp-review')
+    await review.getByText('Independent review', { exact: true }).click()
+    await expect(review.getByText(/10:00.*Verdict: approve/s)).toBeVisible()
+    await review.getByRole('button', { name: 'Request changes', exact: true }).click()
+    await accept.click()
+    await expect(review.getByRole('status')).toContainText('Changes requested')
+    await expect(modal.getByTestId('final-plan-pr-notes')).toHaveCount(0)
+    await modal.getByTestId('final-plan-approve-ux').click()
+    await accept.click()
+    await expect(modal.getByTestId('final-plan-pr-notes')).toHaveValue(/Local UX decision: Approved/)
+    expect(gitOut(root, 'rev-parse', 'HEAD')).toBe(base)
+    expect(gitOut(root, 'status', '--porcelain')).toBe('')
+    await modal.getByTestId('final-plan-close').click()
+  })
+
+  test('guided delivery blocks integration and UX review when independent QA reports a failure', async ({ smart, fake }) => {
+    test.setTimeout(150_000)
+    const { root, base, modal, monitor, runs, approveBuild } = await guidedDelivery(smart, fake, 'Confirmed\n')
+    await approveBuild()
+    await expect(monitor.locator('.fp-status')).toHaveText('failed', { timeout: 60_000 })
+    await expect(monitor.locator('[data-step-id="qa"] summary')).toContainText('Gate failed')
+    expect((await runs()).find((run) => run.stepId === 'qa')?.summary).toMatch(/\nVerdict: blocked$/)
+    await expect(modal.getByTestId('final-plan-integrate')).toHaveCount(0)
+    await expect(modal.getByTestId('final-plan-candidate')).toHaveText('Not integrated')
+    await expect(modal.getByTestId('final-plan-approve-ux')).toHaveCount(0)
+    expect(gitOut(root, 'rev-parse', 'HEAD')).toBe(base)
     expect(gitOut(root, 'status', '--porcelain')).toBe('')
   })
 

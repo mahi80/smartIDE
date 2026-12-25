@@ -230,6 +230,43 @@ test('failed runs, verification, plans and step gates are high findings', () => 
   assert.equal(byKey.get('step-failed:p1:s1')?.severity, 'high')
 })
 
+test('guided builds require approval only after local setup, independent of worker scheduling', () => {
+  const build = plan([], {
+    status: 'running',
+    team: { mode: 'business', answers: ['private answer'], brief: {
+      checkpoints: ['private checkpoint'], questions: ['private question'], summary: 'private summary',
+      outcomes: [], risks: [], roles: ['qa'], parallel: 1
+    } }
+  })
+  const check = () => audit({ plans: [build] }).find((item) => item.checkKey === 'team-checkpoint:p1')
+  assert.equal(check(), undefined)
+  build.delivery = { versionId: 'v1', planId: 'source', version: 'v1', buildNumber: 2, directory: 'builds/b2',
+    baseSha: 'a'.repeat(40), target: 'main', branch: 'candidate', leadReview: true }
+  const waiting = check()
+  assert.ok(waiting?.mandatory)
+  assert.equal(waiting.severity, 'high')
+  assert.match(waiting.title, /Build 2.*approval/)
+  assert.match(waiting.detail, /local setup.*no workers/i)
+  assert.match(waiting.recommendation, /Design → Final plan → Builds.*approve or request changes/)
+  assert.doesNotMatch(JSON.stringify(waiting), /private/)
+  build.delivery.hold = true
+  assert.deepEqual(check(), waiting)
+  for (const approved of [true, false]) {
+    build.delivery.teamDecision = { approved, at: NOW }
+    assert.equal(check(), undefined)
+  }
+  delete build.delivery.teamDecision
+  for (const status of ['draft', 'interrupted', 'cancelled', 'failed', 'done'] as const) {
+    build.status = status
+    assert.equal(check(), undefined)
+  }
+  build.status = 'running'
+  build.team!.brief.checkpoints = []
+  assert.equal(check(), undefined)
+  delete build.team
+  assert.equal(check(), undefined)
+})
+
 test('work without a design document is high; substantial design without ids is medium', () => {
   const missing = audit({ plans: [plan([step('s1', [])])] })
   assert.equal(missing.find((draft) => draft.checkKey === 'design-missing')?.severity, 'high')
@@ -259,7 +296,9 @@ test('uncovered, orphan and failing requirements are detected from plan steps', 
     plans: [plan([step('s1', ['FR-1', 'FR-2', 'FR-9'])])]
   })
   const orphanFinding = orphan.find((draft) => draft.checkKey === 'orphan-requirements')
-  assert.equal(orphanFinding?.severity, 'medium')
+  assert.equal(orphanFinding?.severity, 'high')
+  assert.equal(orphanFinding?.mandatory, true)
+  assert.equal(orphanFinding?.compliance, true)
   assert.match(orphanFinding?.detail ?? '', /FR-9/)
 
   const failing = audit({
@@ -294,6 +333,48 @@ test('code-changing runs without tests and browser errors are medium findings', 
   const browser = drafts.find((draft) => draft.checkKey === 'browser-errors')
   assert.equal(browser?.severity, 'medium')
   assert.match(browser?.detail ?? '', /2 console errors and 1 failed network request/)
+})
+
+test('draft removals, missing asks, plan references and acceptance gaps are mandatory', () => {
+  const designText = '## Requirements\n- FR-1: Sign in\n- SEC-1: Protect user data'
+  const surface = {
+    root: '/repo', ready: true, designDirty: true, designDraft: 'FR-1: Sign in',
+    planPrompt: 'Cover FR-1, sec-8, SEC-8 and EVAL-1.9',
+    askCoverage: {
+      sources: ['plan'], keyRequirements: [{ text: 'Show totals', source: 'plan', evidence: '', covered: true }],
+      requiredBehaviors: [{ text: 'Audit activity password=private-value', source: 'plan', evidence: '', covered: false }]
+    },
+    acceptance: {
+      at: NOW, baseValid: true, total: 1, covered: 0, verified: 0, walked: 0, failed: 1, uncovered: 0, orphan: 0,
+      rows: [{ requirementId: 'EVAL-3', kind: 'evaluation' as const, text: 'Check thresholds',
+        status: 'failed' as const, covered: false, orphan: false }]
+    }
+  }
+  const plans = [plan([step('s1', ['FR-1', 'SEC-1'])])]
+  const drafts = audit({ designText, surface, plans })
+  assert.deepEqual(drafts.map((draft) => draft.checkKey).sort(), [
+    'asks-missing', 'draft-acceptance-gaps', 'draft-removes-requirements', 'plan-prompt-requirements-missing'
+  ])
+  assert.ok(drafts.every((draft) => draft.mandatory && draft.compliance && draft.severity === 'high'))
+  assert.deepEqual(drafts.find((draft) => draft.checkKey === 'plan-prompt-requirements-missing')?.evidence, ['SEC-8', 'EVAL-1.9'])
+  assert.doesNotMatch(JSON.stringify(drafts), /private-value|Show totals/)
+  for (const patch of [{ ready: false }, { root: '/other' }, { busy: true }]) {
+    assert.deepEqual(audit({ designText, plans, surface: { ...surface, ...patch } }), [])
+  }
+  assert.deepEqual(audit({ designText, plans, surface: {
+    designDraft: '', designDirty: false, acceptance: { ...surface.acceptance, baseValid: false }
+  } }), [])
+})
+
+test('ordinary missing asks are mandatory but not compliance-sensitive; empty plans cannot hide gaps', () => {
+  const drafts = audit({
+    designText: 'FR-1: Display totals', plans: [plan([])],
+    askCoverage: { sources: [], keyRequirements: [{ text: 'Display chart', covered: false, source: 'plan', evidence: '' }], requiredBehaviors: [] }
+  })
+  const asks = drafts.find((item) => item.checkKey === 'asks-missing')
+  assert.equal(asks?.mandatory, true)
+  assert.equal(asks?.compliance, false)
+  assert.equal(drafts.find((item) => item.checkKey === 'requirements-uncovered')?.mandatory, true)
 })
 
 test('summarizeArchitect derives verdicts from open findings', () => {

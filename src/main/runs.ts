@@ -72,6 +72,7 @@ export interface RunVerifier {
 }
 
 interface RunRecord {
+  guided?: 'worker' | 'review'
   info: RunInfo
   agent: IdeChatAgent | null
   finished: boolean
@@ -161,7 +162,7 @@ export class RunManager {
         ? request.merge
             .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
             .map((item) => item.trim())
-            .slice(0, 8)
+            .slice(0, 10)
         : []
       await this.serialize(async () => {
         await gitAddWorktree(root, worktree, branch as string, base)
@@ -205,6 +206,7 @@ export class RunManager {
       agent: null,
       finished: false,
       output: '',
+      guided: request?.guided ? (request.stepId === 'qa' || request.leadReview ? 'review' : 'worker') : undefined,
       directive: typeof request?.directive === 'string' ? request.directive.slice(0, 20_000) : null,
       autoApprove: request?.autoApprove === true,
       maxIterations:
@@ -272,6 +274,7 @@ export class RunManager {
   steer(id: string, text: string): RunInfo {
     const record = this.records.get(id)
     if (!record) throw new Error('Run not found.')
+    if (record.guided) throw new Error('Use Final plan → Change the goal with Maya to review a change to this approved assignment.')
     const note = String(text ?? '')
       .replace(/\r\n/g, '\n')
       .trim()
@@ -450,6 +453,7 @@ export class RunManager {
         maxIterations: Math.min(record.maxIterations ?? 20, 20),
         provider: record.provider,
         model: record.model,
+        guided: record.guided,
         subagent: record.subagent
       })
       .catch((error) => {
@@ -537,6 +541,7 @@ export class RunManager {
         maxIterations: record.maxIterations ?? undefined,
         provider: record.provider,
         model: record.model,
+        guided: record.guided,
         subagent: record.subagent
       })
       .catch((error) => {
@@ -658,6 +663,7 @@ export class RunManager {
           maxIterations: Math.max(record.maxIterations ?? 12, 12),
           provider: record.provider,
           model: record.model,
+          guided: record.guided,
           subagent: record.subagent
         })
         .catch((error) => {
@@ -687,16 +693,20 @@ export class RunManager {
         record.info.changedFiles = changes.files
       } catch (failure) {
         logError('runs', failure)
+        if (record.guided === 'review' && status === 'done') {
+          record.info.status = 'failed'
+          record.info.error = 'Could not verify that the reviewer left the files unchanged.'
+        }
       }
     }
     logLine(
       'runs',
-      `finished ${record.info.id} status=${status} files=${record.info.changedFiles.length}`
+      `finished ${record.info.id} status=${record.info.status} files=${record.info.changedFiles.length}`
     )
     this.emit({ type: 'status', run: this.snapshot(record) })
     this.emit({ type: 'done', run: this.snapshot(record) })
     this.queue = this.queue.filter((queued) => queued !== record.info.id)
-    if (status === 'done' && this.leadEnabled?.() && shouldAutoLeadReview(record.info)) {
+    if (record.info.status === 'done' && this.leadEnabled?.() && shouldAutoLeadReview(record.info)) {
       void this.spawnLead(record).catch((error) => logError('runs', error))
     }
     this.pump()

@@ -898,6 +898,7 @@ export class IdeChatAgent {
   private usingSecondaryRound = false
   private roundOutputChars = 0
   private allowDelegate = true
+  private guidedTools?: Anthropic.Tool[]
   private childAgents = new Set<IdeChatAgent>()
   private decisionReuse: DecisionReuseCache | null = null
   private certifiedChainEnabled = false
@@ -1049,6 +1050,7 @@ export class IdeChatAgent {
       model?: string | null
       subagent?: string | null
       allowDelegate?: boolean
+      guided?: 'worker' | 'review'
     }
   ): Promise<void> {
     const emit = sink ?? this.send
@@ -1155,7 +1157,10 @@ export class IdeChatAgent {
     this.chatSink = sink ?? null
     this.compatTarget = compatTarget
     this.bedrockConfig = bedrockConfig
-    this.allowDelegate = options?.allowDelegate !== false
+    this.guidedTools = options?.guided === 'review'
+      ? TOOLS.filter((tool) => ['list_files', 'read_file', 'search_files', 'run_command'].includes(tool.name))
+      : options?.guided ? TOOLS : undefined
+    this.allowDelegate = !this.guidedTools && options?.allowDelegate !== false
     this.planAllowed = Boolean(this.createPlan) && options?.allowPlan !== false
     this.autoApprove = options?.autoApprove === true
     this.permissionPreset = resolvePermissionPreset()
@@ -1163,7 +1168,8 @@ export class IdeChatAgent {
     this.roots = roots
     this.graphRoots = await analyzableRoots(roots).catch(() => [])
     this.activeRoot = pickActiveRoot(roots, context.activePath, context.activeRoot)
-    rememberDesignRoot(this.activeRoot)
+    // Background agents have their own event sink; their worktrees must not retarget Maya.
+    if (!sink) rememberDesignRoot(this.activeRoot)
     this.activeDirtyPath =
       context.dirty && context.activePath ? resolve(context.activePath) : null
     const btwMode = context.btw === true
@@ -1250,7 +1256,7 @@ export class IdeChatAgent {
       sections.push(formatSkillsForPrompt(attachedSkills))
       logLine('chat', `skills attached: ${attachedSkills.map((skill) => skill.name).join(', ')}`)
     }
-    await this.connectMcpServers(roots)
+    if (!this.guidedTools) await this.connectMcpServers(roots)
     if (this.mcpToolDefs.length) sections.push(MCP_PROMPT)
     const systemPrompt = sections.join('\n\n')
     const subagentsAvailable = delegateMode && listSubagents().length > 0
@@ -1274,7 +1280,7 @@ export class IdeChatAgent {
         if (this.cancelRequested) break
         const response = await this.streamRound(
           systemPrompt,
-          [...baseTools, ...this.mcpToolDefs],
+          this.guidedTools ?? [...baseTools, ...this.mcpToolDefs],
           apiKey,
           fallbackKey,
           direct
@@ -1446,6 +1452,7 @@ export class IdeChatAgent {
       this.usingSecondaryRound = false
       this.roundOutputChars = 0
       this.allowDelegate = true
+      this.guidedTools = undefined
       this.childAgents.clear()
       this.maxIterations = MAX_ITERATIONS
       this.pendingNotes = []
@@ -2267,6 +2274,9 @@ export class IdeChatAgent {
     input: Record<string, unknown>,
     callId?: string
   ): Promise<ToolResult> {
+    if (this.guidedTools && !this.guidedTools.some((tool) => tool.name === name)) {
+      return { text: 'This tool is outside your approved assignment.', summary: 'blocked', isError: true }
+    }
     const reuse = this.decisionReuse
     if (!reuse?.isEnabled) return this.dispatchTool(name, input, callId)
     if (!isReusableTool(name)) {
@@ -2828,7 +2838,7 @@ export class IdeChatAgent {
       logLine('chat', `permission preset blocked command: ${command.slice(0, 120)}`)
       return { text: access.reason ?? 'The permission preset blocks this command.', summary: 'blocked', isError: true }
     }
-    const autoApproved = access.mode === 'allow' || (this.autoApprove && isCommandAutoApproved(command))
+    const autoApproved = !this.guidedTools && (access.mode === 'allow' || (this.autoApprove && isCommandAutoApproved(command)))
     if (autoApproved) {
       logLine('chat', `auto-approved command: ${command.slice(0, 120)}`)
     } else {

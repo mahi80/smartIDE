@@ -164,6 +164,13 @@ export async function readDesignDoc(root?: string | null): Promise<{ path: strin
   }
 }
 
+export async function readPlanDesign(root: string): Promise<{ text: string; guidedText: string }> {
+  const { text } = await readDesignDoc(root)
+  const example = await readFile(bundledResourcePath('design.md'), 'utf8').catch(() => '')
+  const unchanged = text.replace(/\r\n/g, '\n').trim() === example.replace(/\r\n/g, '\n').trim()
+  return { text, guidedText: unchanged ? '' : text }
+}
+
 export async function saveDesignDoc(
   text: string,
   root?: string | null

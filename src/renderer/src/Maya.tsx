@@ -204,6 +204,98 @@ function SignalList({ signals }: { signals: MayaSignal[] }): ReactElement {
   )
 }
 
+function SurfaceSummary({
+  surface,
+  signals
+}: {
+  surface: MayaLiveState['surface']
+  signals: MayaSignal[]
+}): ReactElement {
+  return (
+    <div className="maya-surface">
+      <div className="maya-arch-head">
+        <h3 className="maya-arch-title">Design workspace</h3>
+        {surface.activeView && <span className="maya-flag">{surface.activeView}</span>}
+      </div>
+      <SignalList signals={signals} />
+      {(surface.designRequirementIds.length > 0 || surface.askCompletedAt !== null) && (
+        <details>
+          <summary>Requirements and sources</summary>
+          {surface.designRequirementIds.length > 0 && (
+            <p>Requirement IDs: {surface.designRequirementIds.join(', ')}</p>
+          )}
+          {surface.askCompletedAt !== null && (
+            <p>
+              {surface.askKeyRequirements} key requirements · {surface.askRequiredBehaviors} required behaviors
+              {surface.askSources.length > 0 && ` · Sources: ${surface.askSources.join(', ')}`}
+            </p>
+          )}
+          {surface.askMissingItems.length > 0 && (
+            <ul aria-label="Missing asks">
+              {surface.askMissingItems.map((item, index) => <li key={index}>{item}</li>)}
+            </ul>
+          )}
+        </details>
+      )}
+    </div>
+  )
+}
+
+function HistoryList({
+  label,
+  entries
+}: {
+  label: 'Journey timeline' | 'Compliance log'
+  entries: MayaLiveState['journey'] | MayaLiveState['compliance']
+}): ReactElement {
+  const [expanded, setExpanded] = useState(false)
+  const previewSize = 4
+  const visible = expanded ? entries : entries.slice(0, previewSize)
+  return (
+    <div className="maya-history">
+      <h3 className="maya-arch-title">{label}</h3>
+      <ol aria-label={label}>
+        {visible.map((entry) => {
+          const journey = 'stage' in entry
+          const recommendation = !journey && entry.recommendation
+          const resolved = !journey && (entry.action === 'resolved' || entry.action === 'cleared')
+          const summary = (
+            <>
+              <span className="maya-history-meta">
+                {formatClock(entry.createdAt)} · {journey && `${entry.stage} · `}{entry.action} · {entry.severity}
+              </span>{' '}
+              {entry.title}
+            </>
+          )
+          return (
+            <li key={entry.id} className={`sev-${resolved ? 'ok' : entry.severity}`}>
+              {entry.detail || recommendation ? (
+                <details>
+                  <summary>{summary}</summary>
+                  {entry.detail && <p>{entry.detail}</p>}
+                  {recommendation && <p>Recommendation: {recommendation}</p>}
+                </details>
+              ) : summary}
+            </li>
+          )
+        })}
+      </ol>
+      {!entries.length && <span className="maya-arch-more">No entries yet.</span>}
+      {entries.length > previewSize && (
+        <button
+          type="button"
+          className="ghost"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? 'Hide' : 'Show'} older {label === 'Journey timeline' ? 'events' : 'compliance entries'}{' '}
+          ({entries.length - previewSize})
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function Maya({
   projectRoot,
   chatPanel
@@ -329,7 +421,8 @@ export function Maya({
         designStreaming,
         now,
         browser: browserState,
-        architect: live?.architect ?? null
+        architect: live?.architect ?? null,
+        surface: live?.surface ?? null
       }),
     [
       chatStreaming,
@@ -1317,6 +1410,8 @@ export function Maya({
   if (hidden) return <></>
 
   const viewsAvailable = memoryOn && interviewOn
+  const surfaceSignals = status.signals.filter((signal) => signal.source === 'surface')
+  const findings = live?.architect.findings.filter((finding) => finding.status === 'open') ?? []
   return (
     <>
       <button
@@ -1458,81 +1553,86 @@ export function Maya({
               </>
             )}
             <div className="maya-agent-view" hidden={viewsAvailable && tab !== 'agent'}>
-            <p className="maya-speech" aria-live="polite">
-              {status.speech}
-            </p>
-            <section className="maya-see" aria-label="What Maya sees">
-              <div className="maya-see-title">What I see</div>
-              <SignalList signals={status.signals} />
-            </section>
-            <section className="maya-architect" aria-label="Tech architect review">
-              <div className="maya-arch-head">
-                <span className="maya-arch-title">Tech architect</span>
-                <span
-                  className={`maya-arch-verdict verdict-${live?.architect.verdict ?? 'idle'}`}
-                >
-                  {live?.architect.verdict ?? 'checking'}
-                </span>
+              <div className="maya-monitor" role="region" aria-label="Maya monitor" tabIndex={0}>
+                <p className="maya-speech" aria-live="polite">
+                  {status.speech}
+                </p>
+                <section className="maya-see" aria-label="What Maya sees">
+                  <h2 className="maya-see-title">What I see</h2>
+                  <SignalList signals={status.signals.filter((signal) => !signal.source)} />
+                  {live?.surface && surfaceSignals.length > 0 && (
+                    <SurfaceSummary surface={live.surface} signals={surfaceSignals} />
+                  )}
+                </section>
+                <section className="maya-architect" aria-label="Tech architect review">
+                  <div className="maya-arch-head">
+                    <h2 className="maya-arch-title">Tech architect</h2>
+                    <span className={`maya-arch-verdict verdict-${live?.architect.verdict ?? 'idle'}`}>
+                      {live?.architect.verdict ?? 'checking'}
+                    </span>
+                  </div>
+                  <p className="maya-arch-summary">
+                    {live?.architect.summary ?? 'Watching the build and auditing it as it changes.'}
+                  </p>
+                  {findings.length > 0 && (
+                    <ul className="maya-arch-findings">
+                      {findings.map((finding) => (
+                        <li key={finding.id} className={`maya-arch-finding sev-${finding.severity}`}>
+                          <div className="maya-finding-flags">
+                            <span className={`maya-sev sev-${finding.severity}`}>{finding.severity}</span>
+                            {finding.mandatory && <span className="maya-flag">Mandatory</span>}
+                            {finding.compliance && <span className="maya-flag">Compliance logged</span>}
+                          </div>
+                          <strong>{finding.title}</strong>
+                          <span className="maya-arch-detail">{finding.detail}</span>
+                          {finding.recommendation && <em>Fix: {finding.recommendation}</em>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {live && (
+                    <div className="maya-arch-memory">
+                      DuckDB memory: {live.memory.episodes} episodes · {live.memory.semantic}{' '}
+                      semantic · {live.memory.checkpoints} checkpoints · last checkpoint{' '}
+                      {formatClock(live.memory.lastCheckpointAt)} · {live.memory.journey} journey events ·{' '}
+                      {live.memory.compliance} compliance entries
+                    </div>
+                  )}
+                  <div className="maya-arch-actions">
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={liveBusy !== null}
+                      onClick={auditArchitect}
+                    >
+                      {liveBusy === 'audit' ? 'Auditing…' : 'Audit now'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={liveBusy !== null}
+                      onClick={checkpointMemory}
+                    >
+                      {liveBusy === 'checkpoint' ? 'Saving…' : 'Checkpoint memory'}
+                    </button>
+                  </div>
+                  {live && live.recent.length > 0 && (
+                    <ul className="maya-arch-recent" aria-label="Recent memory events">
+                      {live.recent.slice(0, 4).map((episode) => (
+                        <li key={episode.id} className={`sev-${episode.severity}`}>
+                          {formatClock(episode.createdAt)} · {episode.title}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {live && (
+                    <>
+                      <HistoryList label="Journey timeline" entries={live.journey} />
+                      <HistoryList label="Compliance log" entries={live.compliance} />
+                    </>
+                  )}
+                </section>
               </div>
-              <p className="maya-arch-summary">
-                {live?.architect.summary ?? 'Watching the build and auditing it as it changes.'}
-              </p>
-              {live && live.architect.findings.length > 0 && (
-                <ul className="maya-arch-findings">
-                  {live.architect.findings.slice(0, 5).map((finding) => (
-                    <li key={finding.id} className={`maya-arch-finding sev-${finding.severity}`}>
-                      <span className={`maya-sev sev-${finding.severity}`}>
-                        {finding.severity}
-                      </span>
-                      <div>
-                        <strong>{finding.title}</strong>
-                        <span className="maya-arch-detail">{finding.detail}</span>
-                        <em>Fix: {finding.recommendation}</em>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {live && live.architect.findings.length > 5 && (
-                <span className="maya-arch-more">
-                  +{live.architect.findings.length - 5} more open finding(s)
-                </span>
-              )}
-              {live && (
-                <div className="maya-arch-memory">
-                  DuckDB memory: {live.memory.episodes} episodes · {live.memory.semantic}{' '}
-                  semantic · {live.memory.checkpoints} checkpoints · last checkpoint{' '}
-                  {formatClock(live.memory.lastCheckpointAt)}
-                </div>
-              )}
-              <div className="maya-arch-actions">
-                <button
-                  type="button"
-                  className="ghost"
-                  disabled={liveBusy !== null}
-                  onClick={auditArchitect}
-                >
-                  {liveBusy === 'audit' ? 'Auditing…' : 'Audit now'}
-                </button>
-                <button
-                  type="button"
-                  className="ghost"
-                  disabled={liveBusy !== null}
-                  onClick={checkpointMemory}
-                >
-                  {liveBusy === 'checkpoint' ? 'Saving…' : 'Checkpoint memory'}
-                </button>
-              </div>
-              {live && live.recent.length > 0 && (
-                <ul className="maya-arch-recent" aria-label="Recent memory events">
-                  {live.recent.slice(0, 4).map((episode) => (
-                    <li key={episode.id} className={`sev-${episode.severity}`}>
-                      {formatClock(episode.createdAt)} · {episode.title}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
             <div className="maya-quick">
               <button
                 type="button"

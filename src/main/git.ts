@@ -492,8 +492,8 @@ export async function gitCurrentBranch(root: string): Promise<string> {
   return out
 }
 
-export async function gitHasTrackedChanges(root: string): Promise<boolean> {
-  const out = await git(root, ['status', '--porcelain', '--untracked-files=no'], READ_TIMEOUT_MS)
+export async function gitHasTrackedChanges(root: string, includeUntracked = false): Promise<boolean> {
+  const out = await git(root, ['status', '--porcelain', includeUntracked ? '--untracked-files=normal' : '--untracked-files=no'], READ_TIMEOUT_MS)
   return out.trim().length > 0
 }
 
@@ -651,6 +651,23 @@ export async function gitCommitWorktree(dir: string, message: string): Promise<b
     120_000
   )
   return true
+}
+
+export async function gitDeliveryCommit(dir: string, message: string, paths?: string[]): Promise<string> {
+  if (paths) await git(dir, ['add', '--', ...paths], READ_TIMEOUT_MS)
+  else await stageWorktree(dir)
+  const staged = await git(dir, ['diff', '--cached', '--name-only', '-z'], READ_TIMEOUT_MS)
+  const files = staged.split('\0').filter(Boolean)
+  if (files.some((path) => /(?:^|\/)(?:\.env(?:\.(?!example$)[^/]*)?|credentials\.json|id_rsa|[^/]+\.(?:pem|pfx|key))$/i.test(path))) {
+    throw new Error('Review sensitive files in the build worktree before committing.')
+  }
+  if (files.length) await git(dir, [...(await identityArgs(dir)), 'commit', '-m', message], 120_000)
+  return gitHeadSha(dir)
+}
+
+export async function gitIntegrateCommit(dir: string, sha: string, message: string): Promise<void> {
+  if (!/^[a-f0-9]{40,64}$/.test(sha)) throw new Error('Missing verified step commit.')
+  await git(dir, [...(await identityArgs(dir)), 'merge', '--no-ff', '-m', message, sha], NETWORK_TIMEOUT_MS)
 }
 
 export async function gitCommitPaths(

@@ -1,10 +1,11 @@
 import type {
   BrowserSnapshot,
+  MayaArchitectFinding,
   MayaArchitectState,
-  MayaArchitectVerdict,
   MayaGap,
   MayaGapReport,
   MayaMood,
+  MayaSurfaceState,
   PlanStatus,
   RunStatus,
   TranscriptEntry
@@ -14,9 +15,17 @@ export const MAYA_HAPPY_MS = 8_000
 export const MAYA_ERROR_MS = 60_000
 export const MAYA_RUN_ALERT_MS = 300_000
 export const MAYA_PLAN_ALERT_MS = 300_000
+export const MAYA_TEAM_CHECKPOINT_PREFIX = 'team-checkpoint:'
 export const MAX_PLAN_PROMPT_CHARS = 4_000
 const MAX_GAP_DESIGN_CHARS = 28_000
 const MAX_GAP_SOURCE_CHARS = 16_000
+
+const FINDING_RANK = { critical: 0, high: 2, medium: 3, low: 4 }
+
+// Keep a required user decision visible even in a long list of high findings.
+export function mayaFindingRank({ severity, checkKey }: Pick<MayaArchitectFinding, 'severity' | 'checkKey'>): number {
+  return severity === 'high' && checkKey.startsWith(MAYA_TEAM_CHECKPOINT_PREFIX) ? 1 : FINDING_RANK[severity]
+}
 
 export interface MayaRunSnapshot {
   id: string
@@ -91,11 +100,13 @@ export interface MayaSnapshot {
   now: number
   browser?: MayaBrowserSnapshot | null
   architect?: MayaArchitectState | null
+  surface?: MayaSurfaceState | null
 }
 
 export interface MayaSignal {
   tone: 'ok' | 'warn' | 'error' | 'info'
   text: string
+  source?: 'surface' | 'finding'
 }
 
 export interface MayaStatus {
@@ -109,12 +120,76 @@ function count(n: number): string {
   return n.toLocaleString('en-US')
 }
 
+function surfaceSignals(surface: MayaSurfaceState): MayaSignal[] {
+  const signals: MayaSignal[] = []
+  const add = (tone: MayaSignal['tone'], text: string): void => {
+    signals.push({ source: 'surface', tone, text })
+  }
+  add(
+    surface.designSavedChars ? 'ok' : 'warn',
+    surface.designSavedChars
+      ? `Design document: ${count(surface.designSavedChars)} characters saved.`
+      : 'Design document: not generated yet.'
+  )
+  add(
+    surface.designDirty ? 'warn' : 'info',
+    `Design draft: ${count(surface.designDraftChars)} characters (${surface.designDirty ? 'unsaved changes' : 'no unsaved changes'}), ${count(surface.designRequirements)} requirements.`
+  )
+  add(
+    surface.planPromptChars ? 'ok' : 'info',
+    surface.planPromptChars
+      ? `Plan prompt: ${count(surface.planPromptChars)} characters, ${count(surface.planPromptLines)} line${surface.planPromptLines === 1 ? '' : 's'}.`
+      : 'Plan prompt: empty.'
+  )
+  if (surface.askCompletedAt === null) {
+    add('info', 'Ask coverage: not checked yet.')
+  } else {
+    const missing = surface.askMissingItems.slice(0, 3).map((item) => cleanField(item, 100))
+    add(
+      surface.askMissing ? 'warn' : surface.askTotal ? 'ok' : 'info',
+      `Ask coverage: ${surface.askCovered}/${surface.askTotal} covered, ${surface.askMissing} missing${missing.length ? `: ${missing.join('; ')}` : '.'}`
+    )
+  }
+  if (surface.acceptanceAt === null) {
+    add('info', 'Acceptance: not checked yet.')
+  } else {
+    const uncertain = !surface.acceptanceBaseValid || surface.acceptanceUncovered || surface.acceptanceOrphan
+    add(
+      surface.acceptanceFailed ? 'error' : uncertain ? 'warn' : surface.acceptanceTotal ? 'ok' : 'info',
+      `Acceptance: ${surface.acceptanceCovered}/${surface.acceptanceTotal} covered, ${surface.acceptanceVerified} verified, ${surface.acceptanceUncovered} uncovered, ${surface.acceptanceFailed} failed, ${surface.acceptanceOrphan} orphaned.${surface.acceptanceBaseValid ? '' : ' Baseline unavailable; recheck before relying on these counts.'}`
+    )
+  }
+  return signals
+}
+
+function checkpointMessage(finding: MayaArchitectFinding): string {
+  return `${finding.title}. ${finding.detail} ${finding.recommendation}`
+}
+
+function findingAdvice(finding: MayaArchitectFinding): string {
+  const fix = finding.recommendation.trim() || 'Review the finding in Tech architect and choose a fix.'
+  const parts = [`${finding.title} — Fix: ${fix}${/[.!?]$/.test(fix) ? '' : '.'}`]
+  if (finding.mandatory && !/developer decides|developer makes the final call/i.test(fix)) {
+    parts.push('As the developer, you decide how to resolve it.')
+  }
+  if (finding.compliance && !/logged in the compliance log/i.test(fix)) {
+    parts.push('Compliance logged.')
+  }
+  return parts.join(' ')
+}
+
 export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
   const now = snapshot.now
+  const surface = snapshot.surface?.attachedAt != null ? snapshot.surface : null
   const signals: MayaSignal[] = []
   const alerts: string[] = []
   const works: string[] = []
   const done: string[] = []
+  const architect = snapshot.architect
+  const open = architect?.lastCheckedAt != null && Array.isArray(architect.findings)
+    ? architect.findings.filter((finding) => finding.status === 'open').sort((a, b) => mayaFindingRank(a) - mayaFindingRank(b))
+    : []
+  const checkpoints = open.filter((finding) => finding.checkKey.startsWith(MAYA_TEAM_CHECKPOINT_PREFIX))
 
   if (snapshot.chatStreaming) {
     works.push('The assistant is working on a reply.')
@@ -168,6 +243,8 @@ export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
   }
 
   for (const plan of snapshot.plans) {
+    // The renderer's lightweight plan snapshot says running even before workers may start.
+    if (plan.status === 'running' && checkpoints.some((item) => item.checkKey === MAYA_TEAM_CHECKPOINT_PREFIX + plan.id)) continue
     if (plan.status === 'running' || plan.status === 'interrupted') {
       const text = `Plan "${plan.title}": ${plan.stepsDone}/${plan.stepsTotal} steps done (${plan.status}).`
       works.push(text)
@@ -189,16 +266,20 @@ export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
     works.push('The design document is being generated.')
     signals.push({ tone: 'info', text: 'Design document: generating…' })
   }
-  signals.push(
-    snapshot.designChars > 0
-      ? { tone: 'ok', text: `Design document: ${count(snapshot.designChars)} characters.` }
-      : { tone: 'warn', text: 'Design document: not generated yet.' }
-  )
-  signals.push(
-    snapshot.planPromptChars > 0
-      ? { tone: 'ok', text: `Plan prompt: ${count(snapshot.planPromptChars)} characters.` }
-      : { tone: 'info', text: 'Plan prompt: empty.' }
-  )
+  if (surface) {
+    signals.push(...surfaceSignals(surface))
+  } else {
+    signals.push(
+      snapshot.designChars > 0
+        ? { tone: 'ok', text: `Design document: ${count(snapshot.designChars)} characters.` }
+        : { tone: 'warn', text: 'Design document: not generated yet.' }
+    )
+    signals.push(
+      snapshot.planPromptChars > 0
+        ? { tone: 'ok', text: `Plan prompt: ${count(snapshot.planPromptChars)} characters.` }
+        : { tone: 'info', text: 'Plan prompt: empty.' }
+    )
+  }
 
   const browser = snapshot.browser
   if (browser) {
@@ -241,42 +322,29 @@ export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
     }
   }
 
-  const criticals: string[] = []
-  const architect = snapshot.architect
+  // The report is bounded, but every open finding participates in mood priority.
+  const critical = open.find((finding) => finding.severity === 'critical')
+  const checkpoint = checkpoints[0]
+  const mandatoryGap = open.find((finding) => finding.severity === 'high' && finding.mandatory)
   if (architect && architect.lastCheckedAt !== null) {
-    const findings = Array.isArray(architect.findings) ? architect.findings : []
-    const open = findings.filter((finding) => finding.status === 'open')
-    const verdictLabel: Record<MayaArchitectVerdict, string> = {
-      clear: 'clear',
-      watch: 'watch',
-      concern: 'concern',
-      critical: 'critical'
-    }
-    const verdictTone: MayaSignal['tone'] =
-      architect.verdict === 'critical'
-        ? 'error'
-        : architect.verdict === 'concern'
-          ? 'warn'
-          : architect.verdict === 'watch'
-            ? 'warn'
-            : 'ok'
+    const high = open.find((finding) => finding.severity === 'high' && !finding.mandatory)
+    if (high) alerts.push(high.title)
     signals.push({
-      tone: verdictTone,
-      text: `Tech architect: ${verdictLabel[architect.verdict] ?? architect.verdict}${architect.summary ? ` — ${architect.summary}` : ''}`
+      tone: architect.verdict === 'critical' ? 'error' : architect.verdict === 'clear' ? 'ok' : 'warn',
+      text: `Tech architect: ${architect.verdict}${architect.summary ? ` — ${architect.summary}` : ''}`
     })
     for (const finding of open.slice(0, 8)) {
-      const text = `Tech architect (${finding.severity}): ${finding.title}${finding.detail ? ` — ${finding.detail}` : ''}${finding.recommendation ? ` — Fix: ${finding.recommendation}` : ''}`
-      if (finding.severity === 'critical') {
-        criticals.push(finding.title)
-        signals.push({ tone: 'error', text })
-      } else if (finding.severity === 'high') {
-        alerts.push(finding.title)
-        signals.push({ tone: 'error', text })
-      } else if (finding.severity === 'medium') {
-        signals.push({ tone: 'warn', text })
-      } else {
-        signals.push({ tone: 'info', text })
+      const { severity, title, detail, recommendation } = finding
+      if (checkpoints.includes(finding)) {
+        signals.push({ source: 'finding', tone: 'error', text: checkpointMessage(finding) })
+        continue
       }
+      const flags = `${finding.mandatory ? ', mandatory' : ''}${finding.compliance ? ', compliance logged' : ''}`
+      signals.push({
+        source: 'finding',
+        tone: severity === 'low' ? 'info' : severity === 'medium' ? 'warn' : 'error',
+        text: `Tech architect (${severity}${flags}): ${title}${detail ? ` — ${detail}` : ''}${recommendation ? ` — Fix: ${recommendation}` : ''}`
+      })
     }
     if (open.length > 8) {
       signals.push({
@@ -286,33 +354,42 @@ export function buildMayaStatus(snapshot: MayaSnapshot): MayaStatus {
     }
   }
 
-  let mood: MayaMood = 'idle'
-  if (criticals.length) mood = 'angry'
-  else if (alerts.length) mood = 'alert'
-  else if (works.length) mood = 'working'
-  else if (done.length) mood = 'happy'
-  else if (snapshot.runs.length === 0 && snapshot.plans.length === 0) {
-    signals.push({ tone: 'info', text: 'Nothing is running right now.' })
-  }
-
+  let mood: MayaMood
   let headline: string
   let speech: string
-  if (mood === 'angry') {
+  if (critical) {
+    mood = 'angry'
     headline = 'Critical problem'
-    speech = `I'm angry — fix this now: ${criticals[0]}`
-  } else if (mood === 'alert') {
+    speech = `I'm angry — fix this now: ${findingAdvice(critical)}`
+  } else if (checkpoint) {
+    mood = 'alert'
+    headline = 'Build approval needed'
+    speech = checkpointMessage(checkpoint)
+  } else if (alerts.length) {
+    mood = 'alert'
     headline = 'Needs attention'
     speech = `I need your attention: ${alerts[0]}`
-  } else if (mood === 'working') {
+  } else if (works.length) {
+    mood = 'working'
     headline = 'Working'
     speech = `I'm watching: ${works[0]}`
-  } else if (mood === 'happy') {
+  } else if (mandatoryGap) {
+    mood = 'alert'
+    headline = 'Mandatory gap'
+    speech = `Mandatory gap: ${findingAdvice(mandatoryGap)}`
+  } else if (done.length) {
+    mood = 'happy'
     headline = 'All good'
     speech = `That went well: ${done[0]}`
   } else {
+    mood = 'idle'
+    if (snapshot.runs.length === 0 && snapshot.plans.length === 0) {
+      signals.push({ tone: 'info', text: 'Nothing is running right now.' })
+    }
     headline = 'Standing by'
+    const hasDesign = surface ? surface.designSavedChars || surface.designDraftChars : snapshot.designChars
     speech =
-      snapshot.designChars === 0 && snapshot.planPromptChars === 0
+      !hasDesign && !(surface?.planPromptChars ?? snapshot.planPromptChars)
         ? "Hi, I'm Maya. Add a plan prompt or upload a BRD in Design, and I'll flag anything missing."
         : 'Nothing needs attention right now. Ask me to check the plan and design for gaps.'
   }
@@ -324,7 +401,13 @@ export function statusReportText(status: MayaStatus): string {
 }
 
 export function buildMayaContext(status: MayaStatus, maxLines = 14): string {
-  return status.signals
+  // Long run histories must not crowd the current design or urgent findings out of chat.
+  const priority = (signal: MayaSignal): boolean =>
+    signal.source === 'surface' || (signal.source === 'finding' && signal.tone === 'error')
+  const signals = status.signals.length > maxLines
+    ? [...status.signals.filter(priority), ...status.signals.filter((signal) => !priority(signal))]
+    : status.signals
+  return signals
     .slice(0, maxLines)
     .map((signal) => `- ${signal.text}`)
     .join('\n')
@@ -364,7 +447,9 @@ export const MAYA_HELP_TEXT = [
   '- I watch the IDE while you work: the assistant reply, background runs, approvals waiting, the plan prompt and the design document.',
   '- I also watch the Browser panel: open tabs, the active page and its text, console errors and warnings, failed network requests, downloads and walkthrough recording.',
   '- "Check plan & design" reviews the plan prompt, uploaded BRD/notes and saved design document for missing or conflicting requirements.',
-  '- I continuously monitor the workspace as a tech architect: failed runs, failed verification, missing or uncovered requirements, orphan requirements and secret-file risks. Critical risks turn me angry; I stay accountable for what gets built.',
+  '- I track the design draft separately from the saved document, the plan prompt, ask coverage and acceptance checks. The Journey timeline shows recent changes.',
+  '- As tech architect I flag failed runs, verification failures, uncovered requirements, orphan references and secret-file risks. Critical risks turn me angry.',
+  '- For mandatory gaps I suggest a fix. You decide whether to fix the gap or document an exception. The Compliance log tracks compliance-sensitive findings and resolutions.',
   '- I keep everything I observe in a DuckDB memory as episodic events and semantic facts, and I save my own memory checkpoints so I can recall what happened and what is risky.',
   '- "What\'s running?" lists active runs, approvals and doc status.',
   '- "Pause everything" stops the current assistant reply, the design rewrite and pauses running agents — only after you approve.',
@@ -512,7 +597,8 @@ export function appendPlanRequirement(current: string, addition: string): Append
 }
 
 export const MAYA_CHAT_SYSTEM = `You are Maya, the floating assistant inside the SmartIDE desktop app.
-You see a live summary of what the IDE is doing (assistant activity, background runs, approvals waiting, plan prompt and design document status) and a brief of the saved design document.
+You see a live summary of assistant activity, background runs, approvals, the plan prompt and design document status, plus a brief of the saved design document. When available, distinguish the unsaved design draft from the saved document, ask coverage from acceptance checks, and covered requirements from verified ones.
+For mandatory gaps, name the missing requirement or risk and suggest a concrete fix. The developer decides whether to fix it or document an exception. Mention the compliance log only when the context shows a logged finding. Use journey events as history, not proof that an issue is still open.
 You also see a live observation of the Browser panel: open tabs, the active tab's title and URL, a short excerpt of the visible page text, console errors and warnings, failed network requests, downloads and walkthrough recording state. When the user asks about the browser, the page, console errors or network activity, answer from those browser lines. Never claim to control the browser; you only observe and suggest.
 You also receive the interviewer transcript so far and recent screenshots of the candidate's screen (web IDE, shared screen, editor and browser), oldest first with the last image being the current screen; treat them together as your continuous memory of what the interviewer asked and what was shown.
 You also receive your DuckDB memory context: episodic events, semantic facts and open tech-architect findings saved across the session. Use it to stay accountable as a tech architect: point out risks, failed work, uncovered requirements and anything going wrong in what is being built.

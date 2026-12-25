@@ -572,6 +572,9 @@ function architect(
     title: string
     checkKey?: string
     status?: 'open' | 'resolved'
+    mandatory?: boolean
+    compliance?: boolean
+    recommendation?: string
   }>,
   lastCheckedAt: number | null = 999_000
 ) {
@@ -590,7 +593,9 @@ function architect(
       severity: item.severity,
       title: item.title,
       detail: 'Detail text',
-      recommendation: 'Fix it',
+      recommendation: item.recommendation ?? 'Fix it',
+      mandatory: item.mandatory,
+      compliance: item.compliance,
       status: item.status ?? ('open' as const),
       evidence: [],
       createdAt: 1,
@@ -600,6 +605,147 @@ function architect(
     lastCheckedAt
   }
 }
+
+const surface: NonNullable<MayaSnapshot['surface']> = {
+  attachedAt: 990_000,
+  updatedAt: 999_000,
+  designSavedChars: 1200,
+  designDraftChars: 1450,
+  designDirty: true,
+  designRequirements: 3,
+  designRequirementIds: ['FR-1', 'FR-2', 'SEC-1'],
+  planPromptChars: 80,
+  planPromptLines: 2,
+  askCompletedAt: 995_000,
+  askSources: ['BRD.md'],
+  askKeyRequirements: 2,
+  askRequiredBehaviors: 1,
+  askCovered: 2,
+  askTotal: 3,
+  askMissing: 1,
+  askMissingItems: ['Record audit events'],
+  acceptanceAt: 998_000,
+  acceptanceBaseValid: true,
+  acceptanceTotal: 3,
+  acceptanceCovered: 2,
+  acceptanceVerified: 1,
+  acceptanceUncovered: 1,
+  acceptanceFailed: 1,
+  acceptanceOrphan: 1,
+  activeView: 'design'
+}
+
+test('live surface distinguishes saved and draft design, asks and acceptance even with many runs', () => {
+  const status = buildMayaStatus(snapshot({
+    surface,
+    runs: Array.from({ length: 18 }, () => run({ status: 'done' }))
+  }))
+  const context = buildMayaContext(status)
+  assert.match(context, /Design document: 1,200 characters saved/)
+  assert.match(context, /Design draft: 1,450 characters .*unsaved.*3 requirements/)
+  assert.match(context, /Plan prompt: 80 characters, 2 lines/)
+  assert.match(context, /Ask coverage: 2\/3 covered, 1 missing: Record audit events/)
+  assert.match(context, /Acceptance: 2\/3 covered, 1 verified, 1 uncovered, 1 failed, 1 orphan/)
+  assert.ok(status.signals.some((signal) => signal.tone === 'error' && signal.text.startsWith('Acceptance:')))
+  assert.ok(status.signals.some((signal) => signal.tone === 'warn' && signal.text.startsWith('Ask coverage:')))
+  assert.doesNotMatch(status.speech, /upload a BRD/)
+})
+
+test('detached surface falls back to local counts; unknown checks never imply success', () => {
+  const detached = buildMayaStatus(snapshot({
+    designChars: 100, planPromptChars: 20, surface: { ...surface, attachedAt: null }
+  }))
+  assert.match(statusReportText(detached), /Design document: 100 characters/)
+  assert.match(statusReportText(detached), /Plan prompt: 20 characters/)
+  assert.doesNotMatch(statusReportText(detached), /Design draft|Ask coverage|Acceptance/)
+  const pending = buildMayaStatus(snapshot({
+    surface: { ...surface, askCompletedAt: null, acceptanceAt: null }
+  }))
+  assert.match(statusReportText(pending), /Ask coverage: not checked/)
+  assert.match(statusReportText(pending), /Acceptance: not checked/)
+  const invalid = buildMayaStatus(snapshot({
+    surface: { ...surface, acceptanceBaseValid: false, acceptanceFailed: 0, acceptanceUncovered: 0, acceptanceOrphan: 0 }
+  }))
+  assert.ok(invalid.signals.some((signal) => signal.tone === 'warn' && /Baseline unavailable/.test(signal.text)))
+})
+
+test('seeded mandatory watch remains idle even with uncovered requirements', () => {
+  const status = buildMayaStatus(snapshot({
+    surface: { ...surface, acceptanceFailed: 0, acceptanceOrphan: 0, askCompletedAt: null },
+    architect: architect([{
+      checkKey: 'design-not-planned', severity: 'medium', mandatory: true,
+      title: 'Design requirements are not planned yet'
+    }])
+  }))
+  assert.equal(status.mood, 'idle')
+  assert.match(statusReportText(status), /Tech architect: watch/)
+  assert.match(statusReportText(status), /medium, mandatory/)
+})
+
+const mandatoryGap = {
+  severity: 'high' as const,
+  mandatory: true,
+  title: 'SEC-1 missing from the design',
+  recommendation: 'Add SEC-1 to the design.'
+}
+
+test('mandatory gaps offer a fix and leave the decision to the developer; only flagged gaps claim logging', () => {
+  const status = buildMayaStatus(snapshot({
+    architect: architect([{ ...mandatoryGap, compliance: true }]),
+    lastOutcome: { kind: 'success', message: 'Done.', at: 999_000 }
+  }))
+  assert.equal(status.mood, 'alert')
+  assert.match(status.headline, /mandatory gap/i)
+  assert.match(status.speech, /SEC-1 missing.*Add SEC-1 to the design.*you decide/i)
+  assert.match(status.speech, /compliance logged/i)
+  assert.match(buildMayaContext(status), /mandatory, compliance logged/i)
+  const ordinary = buildMayaStatus(snapshot({ architect: architect([mandatoryGap]) }))
+  assert.doesNotMatch(ordinary.speech + statusReportText(ordinary), /compliance/i)
+  const resolved = architect([{ ...mandatoryGap, status: 'resolved' }])
+  assert.equal(buildMayaStatus(snapshot({ architect: resolved })).mood, 'idle')
+  assert.match(MAYA_HELP_TEXT, /journey timeline/i)
+  assert.match(MAYA_CHAT_SYSTEM, /developer decides/i)
+})
+
+test('active work outranks soft mandatory alerts, but approvals and critical risks still interrupt', () => {
+  const review = architect([mandatoryGap])
+  for (const work of [{ chatStreaming: true }, { designStreaming: true }, { runs: [run()] }]) {
+    const status = buildMayaStatus(snapshot({ architect: review, ...work }))
+    assert.equal(status.mood, 'working')
+    assert.match(buildMayaContext(status), /SEC-1 missing/)
+  }
+  const approval = { designStreaming: true, chatApprovalCommand: 'npm test' }
+  assert.match(buildMayaStatus(snapshot({ architect: review, ...approval })).speech, /npm test/)
+  const critical = architect([
+    ...Array.from({ length: 8 }, () => mandatoryGap),
+    { severity: 'critical', title: 'Critical change', mandatory: true, compliance: true }
+  ])
+  const status = buildMayaStatus(snapshot({ architect: critical, ...approval }))
+  assert.equal(status.mood, 'angry')
+  assert.match(status.speech, /Critical change.*compliance logged/i)
+  assert.match(buildMayaContext(status), /Critical change/)
+})
+
+test('a mandatory build checkpoint interrupts other activity outside Design until resolved, below critical risks', () => {
+  const checkpoint = { severity: 'high' as const, mandatory: true, checkKey: 'team-checkpoint:p1',
+    title: 'Build 2 needs your approval', recommendation: 'Open Design → Final plan → Builds to approve or request changes.' }
+  const activity = snapshot({ plans: [plan({ updatedAt: 1 })], chatStreaming: true, chatApprovalCommand: 'npm test',
+    runs: Array.from({ length: 15 }, () => run()), surface: { ...surface, activeView: 'editor' } })
+  const findings = [...Array.from({ length: 10 }, () => mandatoryGap), checkpoint]
+  const waiting = buildMayaStatus({ ...activity, architect: architect(findings) })
+  assert.equal(waiting.mood, 'alert')
+  assert.match(waiting.headline, /build approval/i)
+  assert.match(waiting.speech, /Build 2.*Design → Final plan → Builds.*approve or request changes/)
+  assert.doesNotMatch(statusReportText(waiting), /steps done \(running\)/)
+  assert.match(buildMayaContext(waiting), /approve or request changes/)
+  const critical = buildMayaStatus({ ...activity, architect: architect([...findings, { severity: 'critical', title: 'Key changed' }]) })
+  assert.equal(critical.mood, 'angry')
+  assert.match(critical.speech, /Key changed/)
+  assert.match(buildMayaContext(critical), /approve or request changes/)
+  const resumed = buildMayaStatus(snapshot({ plans: [plan()], architect: architect([{ ...checkpoint, status: 'resolved' }]) }))
+  assert.equal(resumed.mood, 'working')
+  assert.match(resumed.speech, /steps done/)
+})
 
 test('critical architect finding makes Maya angry and explains the fix', () => {
   const status = buildMayaStatus(

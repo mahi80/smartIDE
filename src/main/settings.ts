@@ -37,6 +37,7 @@ interface StoredSettings {
   vertexCredsEnc?: string
   bedrockCredsEnc?: string
   groqKeyEnc?: string
+  atlassianEnc?: Record<string, string>
   githubTokenEnc?: string
   gitlabTokenEnc?: string
   githubEnterpriseUrl?: string
@@ -422,6 +423,28 @@ function resolveGitToken(envNames: string[], stored: string | undefined): string
   } catch {
     return null
   }
+}
+
+export function readTracker(scope: string): import('./atlassian').TrackerAccount | null {
+  const encrypted = readSettings().atlassianEnc?.[scope]
+  if (!encrypted) return null
+  try {
+    return JSON.parse(safeStorage.decryptString(Buffer.from(encrypted, 'base64')))
+  } catch {
+    throw new Error('Unable to unlock Atlassian credentials. Reconnect this workspace.')
+  }
+}
+
+export function saveTracker(scope: string, account: import('./atlassian').TrackerAccount | null): void {
+  const settings = readSettings()
+  const accounts = settings.atlassianEnc ??= {}
+  if (account) {
+    if (!safeStorage.isEncryptionAvailable() || (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
+      throw new Error('Encrypted credential storage is unavailable on this system.')
+    }
+    accounts[scope] = safeStorage.encryptString(JSON.stringify(account)).toString('base64')
+  } else delete accounts[scope]
+  writeSettings(settings)
 }
 
 export function resolveGithubToken(): string | null {

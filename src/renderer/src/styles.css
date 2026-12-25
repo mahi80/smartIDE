@@ -1426,6 +1426,7 @@ body.resizing-y {
 
 .design-tabs {
   flex: none;
+  flex-wrap: wrap;
 }
 
 .design-plan {
@@ -1750,6 +1751,99 @@ body.resizing-y {
 .acceptance-editor-main .acceptance-list {
   gap: 10px;
   padding-right: 4px;
+}
+
+.acceptance-add {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  background: rgba(7, 9, 13, 0.45);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.acceptance-add-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.acceptance-add-row select {
+  padding: 4px 6px;
+  font-size: 11px;
+  color: #d7ddeb;
+  background: rgba(7, 9, 13, 0.65);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.acceptance-add-row button {
+  margin-left: auto;
+  padding: 5px 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.acceptance-add-deepen {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.acceptance-add-deepen input {
+  margin: 0;
+}
+
+.acceptance-add textarea {
+  width: 100%;
+  min-height: 46px;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #d7ddeb;
+  background: rgba(7, 9, 13, 0.58);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  resize: vertical;
+  field-sizing: content;
+  max-height: none;
+}
+
+.acceptance-add textarea:focus {
+  outline: none;
+  border-color: rgba(111, 141, 255, 0.65);
+  box-shadow: 0 0 0 2px rgba(111, 141, 255, 0.14);
+}
+
+.acceptance-add textarea:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.acceptance-add-hint {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.acceptance-delete {
+  margin-left: auto;
+  padding: 2px 7px;
+  font-size: 10px;
+  color: #ff9b9b;
+  border-color: rgba(255, 122, 122, 0.35);
+}
+
+.acceptance-delete:hover:not(:disabled) {
+  background: rgba(255, 122, 122, 0.12);
 }
 
 .acceptance-editor-main .acceptance-row {
@@ -2515,6 +2609,50 @@ body.resizing-y {
   max-height: clamp(56px, 10vh, 126px);
   overflow-y: auto;
   user-select: text;
+}
+
+.design-ask-pick-note {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.design-ask-item.pickable {
+  transition: background 0.12s ease;
+}
+
+.design-ask-item.pickable:hover {
+  background: rgba(111, 141, 255, 0.1);
+}
+
+.design-ask-item.pickable:hover .design-ask-text {
+  color: #fff;
+}
+
+.design-ask-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.design-ask-pick:focus-visible {
+  outline: 2px solid rgba(111, 141, 255, 0.65);
+  outline-offset: 1px;
+}
+
+.design-ask-pick:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 .design-ask-list::-webkit-scrollbar {
@@ -9872,22 +10010,40 @@ body.maya-resizing {
   flex: none;
 }
 
-.maya-see {
-  flex: none;
-  max-height: 128px;
+.maya-monitor {
+  flex: 1 0 120px;
   overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding-right: 2px;
+}
+
+.maya-monitor > * + * {
+  margin-top: 8px;
+}
+
+.maya-monitor:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.maya-see {
   padding: 6px 8px;
   background: #0f131b;
   border: 1px solid var(--line);
   border-radius: 8px;
 }
 
-.maya-see-title {
+.maya-see-title,
+.maya-arch-title {
+  margin: 0;
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+.maya-see-title {
   margin-bottom: 4px;
 }
 
@@ -9940,10 +10096,8 @@ body.maya-resizing {
 }
 
 .maya-architect {
-  flex: none;
-  max-height: 178px;
-  overflow-y: auto;
   padding: 7px 8px;
+  color: #e6e9f0;
   background: #0f131b;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -9959,12 +10113,62 @@ body.maya-resizing {
   gap: 6px;
 }
 
-.maya-arch-title {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
+.maya-architect .maya-arch-title,
+.maya-history-meta {
+  color: #aab4c8;
+}
+
+.maya-surface,
+.maya-history {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.maya-surface .maya-arch-head {
+  margin-bottom: 4px;
+}
+
+.maya-monitor summary {
+  cursor: pointer;
+  min-height: 24px;
+  padding-block: 4px;
+}
+
+.maya-monitor details p {
+  margin: 2px 0 4px;
+  white-space: pre-wrap;
+}
+
+.maya-surface ul:not(.maya-signals) {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.maya-history ol {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.maya-history li {
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+  margin-top: 4px;
+}
+
+.maya-history :is(.sev-warn, .sev-medium) {
+  border-color: #d29922;
+}
+
+.maya-history :is(.sev-critical, .sev-high, .sev-error) {
+  border-color: #f85149;
+}
+
+.maya-history .sev-ok {
+  border-color: #3fb950;
 }
 
 .maya-arch-verdict {
@@ -10019,17 +10223,26 @@ body.maya-resizing {
 
 .maya-arch-finding {
   display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  font-size: 10.8px;
-  line-height: 1.38;
+  flex-direction: column;
+  gap: 2px;
+  padding-block: 3px;
+  font-size: 11px;
+  line-height: 1.4;
 }
 
-.maya-arch-finding > div {
+.maya-finding-flags {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.maya-flag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--line);
 }
 
 .maya-arch-finding strong {
@@ -10100,7 +10313,9 @@ body.maya-resizing {
   gap: 4px;
 }
 
-.maya-arch-actions button {
+.maya-arch-actions button,
+.maya-history button {
+  min-height: 24px;
   padding: 3px 7px;
   font-size: 10.5px;
 }
@@ -10111,11 +10326,8 @@ body.maya-resizing {
 }
 
 .maya-arch-recent li {
-  font-size: 10px;
+  font-size: 10.5px;
   color: #aab4c8;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .maya-arch-recent li.sev-error,
@@ -11942,6 +12154,17 @@ body.maya-resizing {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.maya-agent-view .maya-log {
+  flex: 1 0 100px;
+}
+
+.maya-agent-view .maya-log:has(.maya-empty) {
+  flex: none;
+  min-height: 0;
 }
 
 .maya-panel-view {

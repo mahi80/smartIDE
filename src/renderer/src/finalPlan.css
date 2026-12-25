@@ -1,0 +1,204 @@
+dialog.fp-dialog {
+  --fp-panel: color-mix(in srgb, var(--text) 3%, var(--bg));
+  --fp-tint: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  --fp-ink: color-mix(in srgb, var(--accent) 68%, var(--text));
+  --fp-border: color-mix(in srgb, var(--text) 20%, var(--bg));
+  margin: auto;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--fp-border);
+  border-radius: 12px;
+  box-shadow: 0 24px 80px color-mix(in srgb, var(--bg) 60%, transparent);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-app-region: no-drag;
+}
+
+dialog.fp-dialog:modal { overscroll-behavior: contain; }
+
+dialog.fp-dialog::backdrop {
+  background: color-mix(in srgb, var(--bg) 68%, transparent);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.final-plan[open] {
+  display: flex;
+  flex-direction: column;
+  width: calc(100vw - 36px);
+  height: calc(100dvh - 36px);
+  max-width: none;
+  max-height: none;
+}
+
+dialog.fp-guide[open], dialog.fp-tracker[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(730px, calc(100vw - 32px));
+  max-height: calc(100dvh - 36px);
+}
+.fp-guide form { display: flex; flex-direction: column; min-height: 0; }
+.fp-guide .fp-scroll { flex: 0 1 auto; overflow: auto; }
+.fp-guide textarea[rows='5'] { min-height: 120px; }
+.fp-guide .fp-head { justify-content: space-between; }
+.fp-guide footer.fp-head { border-top: 1px solid var(--line); border-bottom: 0; }
+.fp-guide button[type='submit'] { margin-left: auto; }
+.fp-guide fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.fp-guide legend { padding: 0; font-weight: 600; }
+.fp-guide textarea { margin-top: 4px; }
+.fp-guide fieldset:not(.fp-stack) label { display: flex; align-items: start; gap: 8px; margin-top: 8px; font-weight: 400; }
+.fp-dialog.fp-guide input[type='radio'] { width: auto; min-height: 0; flex: none; margin: 3px 0; accent-color: var(--accent); }
+.fp-tracker fieldset { flex: 0 1 auto; min-width: 0; border: 0; margin: 0; }
+.fp-tracker .fp-head { justify-content: space-between; }
+.fp-tracker .fp-scroll > select { flex: none; }
+.fp-tracker label, .fp-tracker .fp-row > * { min-width: 0; }
+.fp-tracker label { display: grid; gap: 4px; }
+.fp-tracker .fp-row > label { flex: 1 1 130px; }
+.fp-tracker .fp-row { align-items: end; }
+.fp-tracker textarea { min-height: 115px; }
+.fp-review .demo-controls { flex-wrap: wrap; }
+
+dialog.fp-confirm {
+  width: min(420px, calc(100vw - 24px));
+  padding: 18px;
+}
+
+.fp-confirm form { justify-content: flex-end; margin-top: 16px; }
+.fp-dialog :is(h1, h2, h3, p, dl, dd) { margin: 0; }
+.fp-dialog :is(h1, h2, h3, label) { font-weight: 600; }
+.fp-dialog h1 { font-size: 15px; }
+.fp-dialog h2 { font-size: 14px; }
+.fp-dialog h3 { font-size: 12.5px; }
+.fp-dialog p + p, .fp-dialog :is(h1, h2, h3) + p { margin-top: 5px; }
+.fp-dialog code, .fp-dialog input { font: 11.5px/1.5 var(--mono); }
+.fp-dialog ul { padding-left: 18px; margin: 6px 0; }
+.fp-dialog li + li { margin-top: 4px; }
+.fp-dialog button { min-height: 28px; border-radius: 6px; }
+
+dialog.fp-dialog button.fp-primary,
+html dialog.fp-dialog button.fp-primary:hover:not(:disabled),
+dialog.fp-dialog button[aria-pressed='true'] {
+  background: var(--fp-ink);
+  border-color: var(--fp-ink);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+html dialog.fp-dialog button.fp-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fp-ink) 85%, var(--text));
+}
+
+.fp-dialog :is(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--fp-border);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 6px 8px;
+  -webkit-app-region: no-drag;
+}
+
+.fp-dialog :is(select, textarea) { font: inherit; }
+.fp-dialog select { flex: 1 1 140px; font-size: 12px; }
+.fp-dialog :is(textarea, input) { display: block; width: 100%; }
+.fp-dialog textarea {
+  field-sizing: content;
+  min-height: 66px;
+  max-height: 35dvh;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.fp-dialog :is(button, summary, input, textarea, select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.fp-dialog summary {
+  padding: 4px 0;
+  min-height: 26px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.fp-dialog summary::marker, .fp-dialog summary:hover, .fp-dialog details[open] > summary {
+  color: var(--fp-ink);
+}
+
+.fp-dialog details[open] > summary { margin-bottom: 5px; }
+.fp-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fp-stack { display: flex; flex-direction: column; gap: 10px; }
+.fp-stack > * { flex: none; min-width: 0; }
+.fp-meta, .fp-root { color: var(--muted); font-size: 11.5px; }
+.fp-head { padding: 11px 14px; border-bottom: 1px solid var(--line); }
+.fp-root { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-dialog .fp-root { font-size: 11px; }
+.fp-switch { display: none; }
+.fp-notice, .fp-note { padding: 7px 12px; font-size: 12px; }
+.fp-dialog .fp-notice { flex: none; max-height: 20dvh; overflow: auto; margin: 0; }
+.fp-notice:not(.danger), .fp-note { background: var(--fp-tint); border-inline-start: 3px solid var(--accent); }
+.fp-empty { width: min(680px, 100%); margin: auto; padding: 20px; overflow: auto; }
+.fp-empty textarea { min-height: 120px; }
+
+.fp-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 34%);
+  min-height: 0;
+}
+
+.fp-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.fp-builds { background: var(--fp-panel); border-inline-start: 1px solid var(--line); }
+.fp-toolbar { min-height: 52px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.fp-scroll { flex: 1; min-height: 0; overflow: auto; padding: 14px; scrollbar-width: thin; }
+.fp-scope, .fp-change p { white-space: pre-wrap; }
+.fp-scope, .fp-change, .fp-validation ul { max-height: 26dvh; overflow: auto; }
+.fp-disclosure, .fp-validation { padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; }
+.fp-validation { background: var(--fp-panel); padding-top: 9px; }
+.fp-validation .fp-row { justify-content: space-between; font-size: 12px; }
+.fp-validation details { border-top: 1px solid var(--line); margin-top: 7px; padding-top: 3px; }
+.fp-validation details p { margin-block: 6px; }
+.fp-change { padding: 6px; border-top: 1px solid var(--line); }
+.fp-change del { color: var(--muted); }
+.fp-change ins { color: var(--fp-ink); text-decoration: none; }
+.fp-assignment { border-top: 1px solid var(--line); margin-top: 10px; padding: 12px 0 4px; }
+.fp-assignment h3 { font-size: 13px; }
+.fp-assignment h3 span { color: var(--fp-ink); margin-right: 5px; }
+.fp-assignment label { display: block; font-size: 12px; margin: 8px 0 4px; }
+.fp-assignment label span { font-weight: 400; }
+.fp-dialog progress { accent-color: var(--accent); display: block; width: 100%; height: 8px; margin: 6px 0; }
+.fp-status { color: var(--fp-ink); text-transform: capitalize; }
+.fp-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 10px; font-size: 12px; }
+.fp-facts dt { color: var(--muted); }
+.fp-worker { margin-top: 6px; padding-top: 3px; border-top: 1px solid var(--line); }
+.fp-worker summary { font-weight: 400; }
+.fp-worker summary strong { margin-right: 4px; }
+.fp-review { padding: 12px 0; border-top: 1px solid var(--line); font-size: 12px; }
+
+@media (max-width: 870px) {
+  dialog.final-plan[open] { width: calc(100vw - 12px); height: calc(100dvh - 12px); }
+  .fp-body { grid-template-columns: minmax(0, 1fr); }
+  .fp-switch { display: flex; padding: 8px 10px 0; }
+  .fp-show-monitor .fp-plan, .fp-body:not(.fp-show-monitor) .fp-builds { display: none; }
+  .fp-builds { border: none; }
+  .fp-scroll, .fp-head, .fp-toolbar { padding: 10px; }
+}
+
+@media (max-width: 540px) {
+  .fp-toolbar select { flex-basis: calc(100% - 100px); }
+  .fp-toolbar label { font-size: 12px; }
+  .fp-head { gap: 5px; }
+  .fp-dialog .fp-root { visibility: hidden; }
+}
+
+@media (max-height: 460px) {
+  .fp-body, .fp-scroll { flex: none; }
+  .fp-scroll { overflow: visible; }
+}

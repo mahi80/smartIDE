@@ -1,13 +1,18 @@
 import type {
   AcceptanceWalkthrough,
+  DesignAskCoverage,
+  DesignAskItem,
   MayaArchitectFinding,
   MayaArchitectState,
   MayaArchitectVerdict,
   MayaFindingSeverity,
+  MayaSurfaceSnapshot,
   PlanInfo,
   RunInfo
 } from '../shared/types'
+import { MAYA_TEAM_CHECKPOINT_PREFIX, mayaFindingRank } from '../shared/mayaCore.ts'
 import { buildAcceptanceMatrix, parseDesignRequirements } from './acceptanceCore.ts'
+import { sameRoot } from './projectScope.ts'
 
 export interface MayaFindingDraft {
   checkKey: string
@@ -16,6 +21,8 @@ export interface MayaFindingDraft {
   detail: string
   recommendation: string
   evidence?: string[]
+  mandatory?: boolean
+  compliance?: boolean
 }
 
 export interface MayaAuditBrowser {
@@ -31,13 +38,19 @@ export interface MayaAuditInput {
   runs: RunInfo[]
   walkthroughs?: AcceptanceWalkthrough[]
   browser?: MayaAuditBrowser | null
+  planPrompt?: string
+  askCoverage?: DesignAskCoverage | null
+  surface?: MayaSurfaceSnapshot | null
 }
 
-const SEVERITY_RANK: Record<MayaFindingSeverity, number> = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-  low: 3
+export const TEAM_CHECKPOINT_ACTION = 'Open Design → Final plan → Builds to approve or request changes.'
+
+export function teamCheckpointState(plan: PlanInfo): 'waiting' | 'approved' | 'changes-requested' | null {
+  if (!plan.delivery || !plan.team?.brief.checkpoints.length) return null
+  // A request for changes can arrive on the same update that cancels the build.
+  const decision = plan.delivery.teamDecision
+  if (decision) return decision.approved ? 'approved' : 'changes-requested'
+  return plan.status === 'running' ? 'waiting' : null
 }
 
 const SECRET_NAMES = new Set([
@@ -72,13 +85,15 @@ export function isSecretPath(value: string): boolean {
 
 const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]*:\/\/)([^\s/@]+)@/gi
 const TOKEN_PATTERN =
-  /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|sk-or-v1-[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{12,}|ASIA[0-9A-Z]{12,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{20,})\b/g
-const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/-]{8,}=*/gi
+  /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|sk-or-v1-[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{12,}|ASIA[0-9A-Z]{12,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{20,})\b/g
+const BEARER_PATTERN = /\b(Bearer\s+|Authorization\s*:\s*Basic\s+)[A-Za-z0-9._~+/-]+=*/gi
 const ASSIGNMENT_PATTERN =
-  /\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd|authorization|private[_-]?key)\b(\s*["']?\s*[:=]\s*)(["'][^"']*["']|[^\s,;]+)/gi
+  /\b((?:[\w-]+[_-])?(?:api[_-]?key|(?:access|refresh|auth)?token|(?:client)?secret|password|passwd|pwd|authorization|private[_-]?key))\b(\s*["']?\s*[:=]\s*)("[^"]*"?|'[^']*'?|[^\s,;]+)/gi
 
 export function sanitizeMemoryText(value: unknown, max = 600): string {
   let text = String(value ?? '')
+  text = text.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[redacted]')
+  text = text.replace(/(--(?:password|token|api[-_]key|secret)\s+)("[^"]*"?|'[^']*'?|\S+)/gi, '$1[redacted]')
   text = text.replace(URL_CREDENTIALS, '$1[redacted]@')
   text = text.replace(TOKEN_PATTERN, '[redacted]')
   text = text.replace(BEARER_PATTERN, '$1[redacted]')
@@ -149,6 +164,40 @@ function clip(value: string, max: number): string {
   return clean.length <= max ? clean : `${clean.slice(0, Math.max(0, max - 1)).trimEnd()}…`
 }
 
+const REQUIREMENT_ID_PATTERN = /\b(?:FR|NFR|SEC|EVAL|REQ|INF)-\d+(?:\.\d+)*\b/gi
+
+export function extractRequirementIds(text: string): string[] {
+  const matches = String(text ?? '').match(REQUIREMENT_ID_PATTERN) ?? []
+  return [...new Set(matches.map((id) => id.toUpperCase()))]
+}
+
+export const COMPLIANCE_SENSITIVE_PATTERN =
+  /\b(?:security|secure|privacy|pii|phi|pci|gdpr|hipaa|soc\s?2|iso\s?27001|compliance|compliant|audit(?:ing|ed)?|audit\s+logs?|encrypt(?:ion|ed)?|redact(?:ion|ed)?|mask(?:ing|ed)?|secrets?|credentials?|passwords?|tokens?|auth(?:entication|orization)?|access\s+control|least\s+privilege|rbac|consent|retention|tamper(?:proof)?|fraud|kyc|aml|sanction|golden\s+(?:data\s?set|dataset)|held[- ]out|eval(?:uation|s)?|precision|recall|f1(?:\s+score)?|threshold|benchmark|calibration)\b/i
+
+export function isComplianceSensitiveText(value: string): boolean {
+  return COMPLIANCE_SENSITIVE_PATTERN.test(String(value ?? ''))
+}
+
+function isComplianceSensitiveId(id: string): boolean {
+  return /^(?:SEC|EVAL)-/i.test(String(id ?? ''))
+}
+
+function isComplianceSensitiveAsk(item: DesignAskItem): boolean {
+  const text = `${item.text} ${item.source}`
+  return isComplianceSensitiveText(text) || extractRequirementIds(text).some(isComplianceSensitiveId)
+}
+
+// An absent renderer result isn't evidence that a previously reported gap was fixed.
+export function surfaceCheckUnknown(key: string, surface?: MayaSurfaceSnapshot | null): boolean {
+  switch (key) {
+    case 'asks-missing': return !surface?.askCoverage
+    case 'plan-prompt-requirements-missing': return typeof surface?.planPrompt !== 'string'
+    case 'draft-removes-requirements': return typeof surface?.designDraft !== 'string'
+    case 'draft-acceptance-gaps': return !surface?.acceptance?.baseValid
+    default: return false
+  }
+}
+
 export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
   const drafts: MayaFindingDraft[] = []
   const plans = Array.isArray(input.plans) ? input.plans : []
@@ -174,7 +223,9 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
       detail: `${plural(secretHits.length, 'secret-risk file change')} detected: ${secretHits.slice(0, 6).join('; ')}${secretHits.length > 6 ? '; …' : ''}. File contents were not read.`,
       recommendation:
         'Stop and inspect the change immediately, revert it if a secret was written, and rotate any exposed key or token before continuing.',
-      evidence: secretHits.slice(0, 12)
+      evidence: secretHits.slice(0, 12),
+      mandatory: true,
+      compliance: true
     })
   }
 
@@ -187,7 +238,8 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
         title: `Run "${title}" failed`,
         detail: clip(run.error || run.summary || 'The agent run ended in a failed state without an error message.', 500),
         recommendation: 'Read the failure output, fix the root cause, rerun the step and verify the result before moving on.',
-        evidence: [run.id]
+        evidence: [run.id],
+        mandatory: true
       })
     }
     const verification = run.verification
@@ -198,13 +250,25 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
         title: `Demo verification ${verification.status} for run "${title}"`,
         detail: clip(verification.summary || verification.error || 'The verification report ended in a failing state.', 500),
         recommendation: 'Fix the failing demo checks and rerun verification until the run is verified.',
-        evidence: [run.id, ...(verification.checks ?? []).filter((check) => check.status === 'failed').map((check) => `${check.name}: ${check.detail ?? ''}`).slice(0, 6)]
+        evidence: [run.id, ...(verification.checks ?? []).filter((check) => check.status === 'failed').map((check) => `${check.name}: ${check.detail ?? ''}`).slice(0, 6)],
+        mandatory: true
       })
     }
   }
 
   for (const plan of plans) {
     const title = clip(plan.title || plan.id, 120)
+    if (teamCheckpointState(plan) === 'waiting') {
+      drafts.push({
+        checkKey: MAYA_TEAM_CHECKPOINT_PREFIX + plan.id,
+        severity: 'high',
+        title: `Build ${plan.delivery!.buildNumber} needs your approval`,
+        detail: 'Local setup is complete. No workers will start until you approve.',
+        recommendation: TEAM_CHECKPOINT_ACTION,
+        evidence: [plan.id],
+        mandatory: true
+      })
+    }
     if (plan.status === 'failed') {
       drafts.push({
         checkKey: `plan-failed:${plan.id}`,
@@ -212,7 +276,8 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
         title: `Plan "${title}" failed`,
         detail: clip(plan.error || 'The plan ended in a failed state.', 500),
         recommendation: 'Review which step failed, fix the underlying issue and resume or rerun the plan.',
-        evidence: [plan.id]
+        evidence: [plan.id],
+        mandatory: true
       })
     } else if (plan.status === 'interrupted') {
       drafts.push({
@@ -221,7 +286,8 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
         title: `Plan "${title}" is interrupted`,
         detail: 'The plan stopped before completing every step.',
         recommendation: 'Inspect the interrupted step and resume or rerun the plan.',
-        evidence: [plan.id]
+        evidence: [plan.id],
+        mandatory: true
       })
     }
     for (const step of plan.steps ?? []) {
@@ -239,7 +305,8 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
             500
           ),
           recommendation: 'Fix the failing gate checks and rerun the step before marking it done.',
-          evidence: [plan.id, step.id, ...failedChecks.map((check) => check.name).slice(0, 6)]
+          evidence: [plan.id, step.id, ...failedChecks.map((check) => check.name).slice(0, 6)],
+          mandatory: true
         })
       }
       if (step.status === 'failed') {
@@ -249,7 +316,8 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
           title: `Plan step "${label}" failed`,
           detail: 'The step ended in a failed state.',
           recommendation: 'Open the step output, fix the cause and rerun the step.',
-          evidence: [plan.id, step.id]
+          evidence: [plan.id, step.id],
+          mandatory: true
         })
       }
     }
@@ -257,6 +325,10 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
 
   const activePlans = plans.filter((plan) => plan.status !== 'cancelled')
   const activeRuns = runs.filter((run) => run.status !== 'cancelled')
+  const savedRequirements = hasDesign ? parseDesignRequirements(designText) : []
+  const savedRequirementIds = new Set(savedRequirements.map((requirement) => requirement.id))
+  const failedIds = new Set<string>()
+  const uncoveredIds = new Set<string>()
 
   if (!hasDesign) {
     if (activePlans.length > 0 || activeRuns.length > 0) {
@@ -266,13 +338,19 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
         title: 'Work exists without a saved design document',
         detail: `${plural(activePlans.length, 'plan')} and ${plural(activeRuns.length, 'run')} exist, but the design document is empty.`,
         recommendation: 'Generate and save the design document so implementation can be traced back to requirements.',
-        evidence: activePlans.slice(0, 4).map((plan) => clip(plan.title || plan.id, 100))
+        evidence: activePlans.slice(0, 4).map((plan) => clip(plan.title || plan.id, 100)),
+        mandatory: true,
+        compliance: true
       })
     }
   } else {
-    const requirements = parseDesignRequirements(designText)
+    const requirements = savedRequirements
     const matrix = buildAcceptanceMatrix(designText, activePlans, activeRuns, input.now, walkthroughs)
     const openRows = matrix.requirements.filter((row) => !row.orphan)
+    for (const row of openRows) {
+      if (row.status === 'failed') failedIds.add(row.requirementId)
+      if (row.status === 'uncovered') uncoveredIds.add(row.requirementId)
+    }
 
     if (requirements.length === 0 && designText.trim().length >= 120) {
       drafts.push({
@@ -281,7 +359,8 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
         title: 'Design document has no traceable requirements',
         detail: 'The saved design is substantial but contains no FR/NFR/SEC/EVAL requirement ids or requirement bullets.',
         recommendation: 'Add numbered requirements so plan steps and verification can be traced to them.',
-        evidence: [clip(designText.trim().slice(0, 160), 160)]
+        evidence: [`${designText.length} characters`],
+        mandatory: true
       })
     }
 
@@ -292,14 +371,13 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
         title: 'Design requirements are not planned yet',
         detail: `The design defines ${plural(requirements.length, 'requirement')} but no plan or run covers them yet.`,
         recommendation: 'Generate a plan that maps every requirement to an implementation step.',
-        evidence: requirements.slice(0, 6).map((requirement) => requirement.id)
+        evidence: requirements.slice(0, 6).map((requirement) => requirement.id),
+        mandatory: true,
+        compliance: requirements.some(({ id, text }) => isComplianceSensitiveId(id) || isComplianceSensitiveText(text))
       })
     }
 
-    const stepsWithRequirements = activePlans.flatMap((plan) =>
-      (plan.steps ?? []).filter((step) => (step.requirements ?? []).length > 0)
-    )
-    if (stepsWithRequirements.length > 0 && activePlans.some((plan) => (plan.steps ?? []).length > 0) && requirements.length > 0) {
+    if ((activePlans.length || activeRuns.length) && requirements.length > 0) {
       const uncovered = openRows.filter((row) => row.status === 'uncovered')
       if (uncovered.length) {
         drafts.push({
@@ -309,9 +387,11 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
             uncovered.length === requirements.length
               ? 'No design requirements are covered by plan steps'
               : `${plural(uncovered.length, 'design requirement')} not covered by plan steps`,
-          detail: `Uncovered: ${uncovered.slice(0, 10).map((row) => row.requirementId).join(', ')}${uncovered.length > 10 ? ', …' : ''}.`,
-          recommendation: 'Map every design requirement to at least one plan step and implementation run.',
-          evidence: uncovered.slice(0, 20).map((row) => row.requirementId)
+          detail: `Uncovered: ${uncovered.slice(0, 10).map((row) => row.requirementId).join(', ')}${uncovered.length > 10 ? ', …' : ''}. Every design requirement is mandatory traceability; add plan steps or record an explicit descope decision.`,
+          recommendation: 'Map every design requirement to at least one plan step and implementation run, or record why a requirement is intentionally out of scope (the developer decides).',
+          evidence: uncovered.slice(0, 20).map((row) => row.requirementId),
+          mandatory: true,
+          compliance: true
         })
       }
     }
@@ -320,11 +400,13 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
     if (orphans.length) {
       drafts.push({
         checkKey: 'orphan-requirements',
-        severity: 'medium',
+        severity: 'high',
         title: 'Plan steps reference requirements missing from the design',
-        detail: `Plan steps cite ${orphans.slice(0, 10).map((row) => row.requirementId).join(', ')}${orphans.length > 10 ? ', …' : ''}, but those ids are not in the saved design document.`,
-        recommendation: 'Add the missing requirements to the design or correct the plan step references.',
-        evidence: orphans.slice(0, 20).map((row) => row.requirementId)
+        detail: `Plan steps cite ${orphans.slice(0, 10).map((row) => row.requirementId).join(', ')}${orphans.length > 10 ? ', …' : ''}, but those ids are not in the saved design document. This is a mandatory traceability gap.`,
+        recommendation: 'Add the missing requirements to the design or correct the plan step references; the developer decides which path to take.',
+        evidence: orphans.slice(0, 20).map((row) => row.requirementId),
+        mandatory: true,
+        compliance: true
       })
     }
 
@@ -336,8 +418,115 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
         title: `${plural(failing.length, 'requirement')} failing implementation or verification`,
         detail: failing.slice(0, 8).map((row) => `${row.requirementId}: ${clip(row.citation, 120)}`).join(' | '),
         recommendation: 'Fix the failing steps, gates or verification checks until these requirements pass.',
-        evidence: failing.slice(0, 20).map((row) => row.requirementId)
+        evidence: failing.slice(0, 20).map((row) => row.requirementId),
+        mandatory: true,
+        compliance: true
       })
+    }
+  }
+
+  const snapshot = input.surface
+  const surface = snapshot && snapshot.ready !== false && !snapshot.busy &&
+    (snapshot.root === undefined || sameRoot(snapshot.root, input.root)) ? snapshot : null
+  const planPrompt = String(input.planPrompt ?? surface?.planPrompt ?? '')
+  const askCoverage = input.askCoverage ?? surface?.askCoverage ?? null
+  const missingAsks = [
+    ...(askCoverage?.keyRequirements ?? []),
+    ...(askCoverage?.requiredBehaviors ?? [])
+  ].filter((item) => item && !item.covered)
+  if (missingAsks.length) {
+    const sensitiveAsks = missingAsks.filter((item) => isComplianceSensitiveAsk(item))
+    const compliance = sensitiveAsks.length > 0
+    drafts.push({
+      checkKey: 'asks-missing',
+      severity: 'high',
+      title: `${plural(missingAsks.length, 'mandatory requirement')} missing from the design`,
+      detail: `Missing from the design: ${missingAsks
+        .slice(0, 8)
+        .map((item) => {
+          const flag = isComplianceSensitiveAsk(item) ? ' [compliance-sensitive]' : ''
+          return `"${clip(item.text, 140)}" (from ${clip(item.source || 'plan', 80)})${flag}`
+        })
+        .join('; ')}${missingAsks.length > 8 ? '; …' : ''}.`,
+      recommendation:
+        'Add these missing asks to the design document, or record an explicit out-of-scope decision with a rationale in the plan prompt. This is mandatory; the developer decides whether to accept the gap.' +
+        (compliance ? ' Compliance-sensitive items are logged in the compliance log.' : ''),
+      evidence: missingAsks.slice(0, 12).map((item) => clip(item.text, 200)),
+      mandatory: true,
+      compliance
+    })
+  }
+  const promptIds = extractRequirementIds(planPrompt)
+  const missingPromptIds = promptIds.filter((id) => !savedRequirementIds.has(id))
+  if (missingPromptIds.length) {
+    const promptCompliance =
+      missingPromptIds.some((id) => isComplianceSensitiveId(id)) ||
+      isComplianceSensitiveText(planPrompt)
+    drafts.push({
+      checkKey: 'plan-prompt-requirements-missing',
+      severity: 'high',
+      title: `Plan prompt references ${missingPromptIds.slice(0, 6).join(', ')} missing from the design`,
+      detail: `The plan prompt names ${plural(missingPromptIds.length, 'requirement id')} (${missingPromptIds.slice(0, 12).join(', ')}${missingPromptIds.length > 12 ? ', …' : ''}), but ${hasDesign ? 'the saved design document does not define them' : 'no design document is saved yet'}.`,
+      recommendation:
+        'Add these requirements to the design or correct the plan prompt before planning and building. This is mandatory; the developer decides how to resolve it.',
+      evidence: missingPromptIds.slice(0, 20),
+      mandatory: true,
+      compliance: promptCompliance
+    })
+  }
+
+  if (surface) {
+    const draftText = surface.designDirty !== false && typeof surface.designDraft === 'string' ? surface.designDraft : null
+    if (hasDesign && draftText !== null && draftText !== designText) {
+      const draftIds = new Set(parseDesignRequirements(draftText).map((requirement) => requirement.id))
+      const removed = savedRequirements
+        .map((requirement) => requirement.id)
+        .filter((id) => !draftIds.has(id))
+      if (removed.length) {
+        drafts.push({
+          checkKey: 'draft-removes-requirements',
+          severity: 'high',
+          title: `Design draft drops ${removed.slice(0, 6).join(', ')} from the approved design`,
+          detail: `The saved design defines ${removed.slice(0, 12).join(', ')}${removed.length > 12 ? ', …' : ''}, but the current unsaved draft no longer contains ${removed.length === 1 ? 'it' : 'them'}. The draft has digressed from the approved design.`,
+          recommendation:
+            'Restore the removed requirements in the draft, or explicitly descope them in the plan prompt with a rationale and save the design deliberately. This is mandatory; the developer makes the final call.',
+          evidence: removed.slice(0, 20),
+          mandatory: true,
+          compliance: true
+        })
+      }
+    }
+    const surfaceAcceptance = surface.acceptance ?? null
+    if (surfaceAcceptance?.baseValid && Array.isArray(surfaceAcceptance.rows)) {
+      // Don't report a second alert for gaps already covered by the saved matrix.
+      const draftRows = surfaceAcceptance.rows.filter((row) => {
+        if (!row || row.orphan) return false
+        if (row.status === 'failed') return !failedIds.has(row.requirementId)
+        return row.status === 'uncovered' && !uncoveredIds.has(row.requirementId)
+      })
+      if (draftRows.length) {
+        const compliance = draftRows.some(
+          (row) =>
+            row.kind === 'security' ||
+            row.kind === 'evaluation' ||
+            isComplianceSensitiveId(row.requirementId) ||
+            isComplianceSensitiveText(row.text)
+        )
+        drafts.push({
+          checkKey: 'draft-acceptance-gaps',
+          severity: 'high',
+          title: `${draftRows.length} draft acceptance ${draftRows.length === 1 ? 'criterion' : 'criteria'} uncovered or failing`,
+          detail: `Draft criteria: ${draftRows
+            .slice(0, 8)
+            .map((row) => `${clip(row.requirementId, 60)} (${row.status})`)
+            .join(' | ')}${draftRows.length > 8 ? ' | …' : ''}.`,
+          recommendation:
+            'Save the criteria and map each one to a plan step with verification, or remove criteria that are out of scope. This is mandatory; the developer decides.',
+          evidence: draftRows.slice(0, 20).map((row) => `${row.requirementId}:${row.status}`),
+          mandatory: true,
+          compliance
+        })
+      }
     }
   }
 
@@ -354,7 +543,9 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
       title: `Run "${clip(run.title || run.id, 100)}" changed code without tests`,
       detail: `Changed ${plural(codeFiles.length, 'code file')} (${codeFiles.slice(0, 5).join(', ')}${codeFiles.length > 5 ? ', …' : ''}) and no test file.`,
       recommendation: 'Add or update automated tests for the changed behavior and rerun verification.',
-      evidence: codeFiles.slice(0, 12)
+      evidence: codeFiles.slice(0, 12),
+      mandatory: true,
+      compliance: true
     })
   }
 
@@ -372,15 +563,21 @@ export function auditWorkspace(input: MayaAuditInput): MayaFindingDraft[] {
     })
   }
 
+  // Audit callers can consume these directly, before the memory store's redaction.
+  for (const draft of drafts) {
+    draft.checkKey = sanitizeMemoryText(draft.checkKey, 160)
+    draft.detail = sanitizeMemoryText(draft.detail, 600)
+    draft.evidence = draft.evidence?.map((item) => sanitizeMemoryText(item, 200))
+  }
   return drafts.sort((a, b) => {
-    const rank = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]
+    const rank = mayaFindingRank(a) - mayaFindingRank(b)
     return rank !== 0 ? rank : a.checkKey.localeCompare(b.checkKey)
   })
 }
 
 export function sortFindings(findings: ReadonlyArray<MayaArchitectFinding>): MayaArchitectFinding[] {
   return [...findings].sort((a, b) => {
-    const rank = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]
+    const rank = mayaFindingRank(a) - mayaFindingRank(b)
     return rank !== 0 ? rank : b.updatedAt - a.updatedAt
   })
 }
@@ -399,7 +596,9 @@ export function summarizeArchitect(
     summary = `${plural(critical.length, 'critical issue')} need immediate action: ${critical[0].title}.`
   } else if (high.length) {
     verdict = 'concern'
-    summary = `${plural(high.length, 'high-priority issue')}: ${high[0].title}.`
+    summary = high[0].checkKey.startsWith(MAYA_TEAM_CHECKPOINT_PREFIX)
+      ? `${high[0].title}. ${high[0].recommendation}`
+      : `${plural(high.length, 'high-priority issue')}: ${high[0].title}.`
   } else if (open.length) {
     verdict = 'watch'
     summary = `${plural(open.length, 'issue')} to watch: ${open[0].title}.`

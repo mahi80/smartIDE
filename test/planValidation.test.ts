@@ -39,6 +39,17 @@ test('designHeadings lists markdown headings outside code fences', () => {
   assert.deepEqual(designHeadings(DESIGN), ['Demo design', '1. Overview', '2. API'])
 })
 
+test('the 24-ID assignment limit does not truncate coverage across workers', () => {
+  const catalog = Array.from({ length: 26 }, (_, index) => `FR-${index + 1}`)
+  const validation = validatePlanDraft({ steps: [
+    step('first', '#1', { requirements: catalog.slice(0, 24) }),
+    step('second', '#2', { requirements: ['FR-25'] })
+  ] }, DESIGN, catalog)
+  assert.deepEqual(validation.uncovered, ['FR-26'])
+  assert.deepEqual(validation.unknown, [])
+  assert.equal(validation.covered.length, 25)
+})
+
 test('validatePlanDraft passes a plan that covers requirements and references', () => {
   const catalog = parseDesignRequirements(DESIGN).map((item) => item.id)
   assert.deepEqual(catalog, ['FR-1', 'FR-2', 'NFR-1'])

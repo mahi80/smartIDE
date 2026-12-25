@@ -1077,6 +1077,59 @@ test.describe('voice mode', () => {
 })
 
 test.describe('Design tab in the assistant', () => {
+  test('Maya rejects stale discovery, changed designs and mismatched worker rosters', async ({ smart, fake }) => {
+    const root = makeProject({ 'menu.txt': 'Bakery' }, { git: true })
+    await openProject(smart, root)
+    fake.responder = (body) => {
+      if (body.stream) return undefined
+      const discovery = String(body.system).startsWith('You are Maya, the user')
+      const data = discovery ? { summary: 'Bakery menu', outcomes: ['Read the menu'], roles: ['frontend', 'qa'] }
+        : { title: 'Wrong team', steps: [{ id: 'qa', title: 'Review', task: 'Review menu' }, { id: 'frontend', title: 'Make menu', task: 'Build menu' }] }
+      return { blocks: [{ type: 'text', text: JSON.stringify(data) }] }
+    }
+    const discover = () => smart.ide.evaluate((scope) => window.smartide.plans.discover(scope, 'Bakery website', 'business'), root)
+    const prepare = (id: string) => smart.ide.evaluate(({ scope, id }) => window.smartide.plans.prepareTeam(scope, id, []), { scope: root, id })
+    const first = await discover()
+    expect(first.brief.checkpoints).toHaveLength(0)
+    const second = await discover()
+    await expect(prepare(first.id)).rejects.toThrow(/review this project again/)
+    await expect(prepare(second.id)).rejects.toThrow(/tasks must match/)
+    await smart.ide.evaluate((scope) => window.smartide.designSave('# Menu\nFR-1: Add payments', scope), root)
+    await expect(prepare(second.id)).rejects.toThrow(/design changed/)
+    const payment = await discover()
+    expect(payment.brief.roles).toEqual(expect.arrayContaining(['security', 'integration']))
+    expect(payment.brief.checkpoints).toEqual([expect.stringMatching(/payment limits/)])
+    expect(await smart.ide.evaluate((scope) => window.smartide.plans.history(scope), root)).toEqual({ versions: [], builds: [] })
+  })
+
+  test('Maya guide explains missing version history without touching an existing folder', async ({ smart }, info) => {
+    const root = makeProject({ 'notes.txt': 'Keep these notes' })
+    await openProject(smart, root)
+    const page = smart.ide
+    await page.getByRole('button', { name: 'Build with Maya', exact: true }).click()
+    const guide = page.getByTestId('maya-guide')
+    const idea = guide.getByLabel('Your idea')
+    await expect(idea).toBeFocused()
+    await idea.fill('Menu')
+    const ask = guide.getByRole('button', { name: 'Ask Maya' })
+    await expect(ask).toBeDisabled()
+    await idea.fill('A weekend menu for my bakery')
+    await guide.getByRole('radio', { name: /Enterprise/ }).check()
+    await ask.click()
+    await expect(guide.getByRole('alert')).toContainText('Initialize Git repository')
+    await page.screenshot({ path: info.outputPath('setup.png') })
+    await page.keyboard.press('Escape')
+    await guide.getByRole('button', { name: 'Keep editing' }).click()
+    await expect(idea).toHaveValue('A weekend menu for my bakery')
+    await expect(idea).toBeFocused()
+    await page.keyboard.press('Escape')
+    await guide.getByRole('button', { name: 'Discard', exact: true }).click()
+    await expect(guide).toHaveCount(0)
+    await expect(page.getByTestId('final-plan')).toBeVisible()
+    expect(existsSync(join(root, '.git'))).toBe(false)
+    expect(readFileSync(join(root, 'notes.txt'), 'utf8')).toBe('Keep these notes')
+  })
+
   test('opens beside Chat, saves the design document, shows Acceptance and generates from Plan', async ({
     smart,
     fake
@@ -1089,7 +1142,7 @@ test.describe('Design tab in the assistant', () => {
 
     // Plan is the first tab and the default; Design comes next.
     const designTabs = dock.locator('.design-tabs').getByRole('button')
-    await expect(designTabs).toHaveText(['Plan', 'Design', 'Acceptance'])
+    await expect(designTabs).toHaveText(['Plan', 'Design', 'Acceptance', 'Final plan'])
     await expect(designTabs.first()).toHaveAttribute('aria-pressed', 'true')
     await expect(dock.getByLabel('Plan prompt')).toBeVisible()
     await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
@@ -1256,6 +1309,13 @@ test.describe('Design tab in the assistant', () => {
     await editor.fill(baseDesign)
     await expect(keyPanel.locator('li[data-coverage]')).toHaveCount(3)
     await expect(behaviorPanel.locator('li[data-coverage]')).toHaveCount(1)
+    await expect(keyPanel.locator('li[data-coverage]').first()).toHaveAttribute(
+      'data-coverage',
+      'missing'
+    )
+    await expect(keyPanel.locator('li[data-coverage]').first()).toContainText(
+      'Never expose customer secrets.'
+    )
     await expect(
       keyPanel.locator('li[data-coverage]', {
         hasText: 'Ingest tickets from data/tickets.jsonl.'
@@ -1288,6 +1348,112 @@ test.describe('Design tab in the assistant', () => {
       timeout: 10_000
     })
     await expect(ask.locator('[data-ask-total]')).toHaveText('4/4 covered')
+  })
+
+  test('orders uncovered asks first, adds rich criteria, and supports manual add and delete', async ({
+    smart
+  }) => {
+    const task = [
+      '# Support triage assistant',
+      '',
+      '## Requirements',
+      '- Ingest tickets from data/tickets.jsonl.',
+      '- Never expose customer secrets.',
+      '',
+      '## Required behaviors and outcomes',
+      '- A support agent opens a ticket and sees a one-sentence summary with a citation.',
+      '- Deep evaluation reports precision, recall and F1 on a golden dataset.',
+      ''
+    ].join('\n')
+    const root = makeProject({ 'TASK.md': task })
+    await openProject(smart, root)
+    const dock = smart.ide.locator('.ide-chat')
+    await dock.getByLabel('Plan prompt').fill('check TASK.md')
+    await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
+    const editor = dock.getByLabel('Design document')
+    await editor.fill(
+      [
+        '# Support triage assistant',
+        '',
+        '## 1. Requirements',
+        '- FR-1: Ingests tickets from data/tickets.jsonl.',
+        '- FR-2: A support agent opens a ticket and sees a one-sentence summary with a citation.',
+        ''
+      ].join('\n')
+    )
+    await dock.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dock.locator('.design-state')).toHaveText(/^Saved /)
+
+    await dock
+      .locator('.design-tabs')
+      .getByRole('button', { name: 'Acceptance', exact: true })
+      .click()
+    await expect(dock.locator('.acceptance-row[data-requirement="FR-1"]')).toBeVisible()
+    await dock.getByRole('button', { name: 'Open editor' }).click()
+    const dialog = smart.ide.getByRole('dialog', { name: 'Acceptance criteria editor' })
+    await expect(dialog).toBeVisible()
+
+    const keyPanel = dialog.locator('[data-ask-panel="key-requirements"]')
+    const behaviorPanel = dialog.locator('[data-ask-panel="required-behaviors"]')
+    const keyItems = keyPanel.locator('li[data-coverage]')
+    const behaviorItems = behaviorPanel.locator('li[data-coverage]')
+    await expect(keyItems).toHaveCount(2)
+    await expect(behaviorItems).toHaveCount(2)
+    await expect(keyItems.first()).toHaveAttribute('data-coverage', 'missing')
+    await expect(keyItems.first()).toContainText('Never expose customer secrets.')
+    await expect(keyItems.nth(1)).toHaveAttribute('data-coverage', 'covered')
+    await expect(behaviorItems.first()).toHaveAttribute('data-coverage', 'missing')
+    await expect(behaviorItems.first()).toContainText('Deep evaluation reports')
+    await expect(behaviorItems.nth(1)).toHaveAttribute('data-coverage', 'covered')
+
+    await behaviorItems
+      .first()
+      .getByRole('button', { name: /Add to acceptance criteria: Deep evaluation reports/ })
+      .click()
+    const evalRow = dialog.locator('.acceptance-row[data-requirement="EVAL-1"]')
+    await expect(evalRow).toBeVisible()
+    const evalText = dialog.getByLabel('Requirement EVAL-1 text')
+    await expect(evalText).toBeFocused()
+    const enriched = await evalText.inputValue()
+    expect(enriched).toContain('Deep evaluation reports precision, recall and F1')
+    expect(enriched).toContain('Functional:')
+    expect(enriched).toContain('Non-functional:')
+    expect(enriched).toContain('Business impact if omitted:')
+    expect(enriched).toContain('golden or held-out dataset')
+    expect(enriched).toContain('precision, recall and F1')
+    const edited = `${enriched} Owner: QA.`
+    expect(edited.length).toBeLessThanOrEqual(400)
+    await evalText.fill(edited)
+
+    const composer = dialog.locator('.acceptance-add')
+    await composer.getByLabel('New criterion category').selectOption('non-functional')
+    await composer
+      .getByLabel('New acceptance criterion')
+      .fill('p95 response latency stays under 2s')
+    await expect(composer.getByRole('checkbox', { name: 'Add impact guidance' })).toBeChecked()
+    await composer.getByRole('button', { name: 'Add criterion' }).click()
+    const nfrRow = dialog.locator('.acceptance-row[data-requirement="NFR-1"]')
+    await expect(nfrRow).toBeVisible()
+    const nfrText = dialog.getByLabel('Requirement NFR-1 text')
+    await expect(nfrText).toBeFocused()
+    await expect(nfrText).toHaveValue(/p95 response latency stays under 2s/)
+    await expect(nfrText).toHaveValue(/Non-functional:/)
+    await expect(nfrText).toHaveValue(/Business impact if omitted:/)
+    await expect(nfrText).toHaveValue(/SLA or cost targets/)
+
+    await dialog.getByRole('button', { name: 'Delete requirement NFR-1' }).click()
+    await expect(dialog.locator('.acceptance-row[data-requirement="NFR-1"]')).toHaveCount(0)
+    await expect(dialog).toContainText('Deleted NFR-1 from the design draft.')
+    await expect(evalRow).toBeVisible()
+
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dialog.locator('.design-state')).toHaveText(/^Saved /)
+    const saved = await smart.ide.evaluate((scope) => window.smartide.designDoc(scope), root)
+    expect(saved.text).toContain('## Acceptance criteria')
+    expect(saved.text).toContain(`EVAL-1: ${edited}`)
+    expect(saved.text).not.toContain('NFR-1')
+    expect(saved.text).not.toContain('p95 response latency stays under 2s')
+    await expect(dialog.getByLabel('Requirement EVAL-1 text')).toHaveValue(edited)
   })
 
   test('opens a large design editor popup with coverage panels and design chat beside the document', async ({
@@ -2089,6 +2255,28 @@ test.describe('Maya avatar', () => {
     await expect(avatar.locator('.maya-girl-happy .maya-hand-thumb')).toBeAttached()
   })
 
+  test('Maya tracks design, acceptance and mandatory compliance gaps through resolution', async ({ smart }) => {
+    const root = makeProject({ 'app.py': 'print("ok")\n' }, { git: true })
+    await openProject(smart, root)
+    const dock = smart.ide.locator('.ide-chat')
+    const prompt = dock.getByLabel('Plan prompt')
+    await prompt.fill('SEC-937: retain audit logs for 180 days')
+    const avatar = smart.ide.getByRole('button', { name: 'Maya assistant' })
+    await expect(avatar).toHaveAttribute('data-mood', 'alert', { timeout: 25000 })
+    await openMayaAgent(smart)
+    const panel = smart.ide.getByRole('dialog', { name: 'Maya' })
+    const log = panel.getByRole('list', { name: 'Compliance log' })
+    await expect(panel.locator('.maya-surface')).toContainText(/Acceptance/i)
+    await expect(panel.locator('.maya-arch-findings')).toContainText('Mandatory')
+    await expect(log).toContainText('SEC-937')
+    await expect(log).toContainText('opened')
+    await expect(panel.getByRole('list', { name: 'Journey timeline' }).locator('li').first()).toBeAttached()
+    await closeMayaPanel(smart)
+    await prompt.fill('')
+    await openMayaAgent(smart)
+    await expect(log).toContainText('resolved', { timeout: 25000 })
+  })
+
   test('monitors the build as tech architect, checkpoints DuckDB memory and gets angry on critical risk', async ({
     smart,
     fake
@@ -2147,6 +2335,7 @@ test.describe('Maya avatar', () => {
       timeout: 30_000
     })
 
+    expect(await smart.ide.evaluate(async () => (await window.smartide.runs.list()).flatMap((run) => run.changedFiles.map((file) => file.path)))).toContain('.env')
     await expect(avatar).toHaveAttribute('data-mood', 'angry', {
       timeout: 30_000
     })

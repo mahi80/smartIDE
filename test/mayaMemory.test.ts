@@ -166,6 +166,49 @@ test('findings open, update, resolve and reopen deterministically', async () => 
   })
 })
 
+test('mandatory flags, compliance history and journey persist without duplicate or cross-root entries', async () => {
+  await withStore(async (store, dir) => {
+    const finding = {
+      checkKey: 'asks-missing', severity: 'high' as const, mandatory: true, compliance: true,
+      title: 'Audit coverage missing', detail: 'OPENAI_API_KEY=never-store-this',
+      recommendation: 'Require audit logs', evidence: ['password="never-store-this"']
+    }
+    await store.recordJourney({ root: ROOT, stage: 'design', action: 'Coverage checked',
+      title: 'Review', detail: 'token=never-store-this', createdAt: 100 })
+    await store.recordJourney({ root: OTHER_ROOT, stage: 'plan', action: 'changed', title: 'Other', createdAt: 200 })
+    await store.upsertFindings(ROOT, [finding], 1000)
+    await store.upsertFindings(OTHER_ROOT, [finding], 1000)
+    assert.equal((await store.upsertFindings(ROOT, [finding], 1500)).changed, false)
+    const updated = { ...finding, detail: 'Missing audit evidence' }
+    assert.deepEqual((await store.upsertFindings(ROOT, [updated], 2000)).changedKeys, ['asks-missing'])
+    await store.upsertFindings(ROOT, [], 3000)
+    const reopened = new MayaMemoryStore(dir)
+    const back = await reopened.upsertFindings(ROOT, [updated], 4000)
+    assert.equal(back.findings[0].createdAt, 1000)
+    assert.equal(back.findings[0].updatedAt, 4000)
+    assert.equal(back.findings[0].mandatory, true)
+    assert.equal(back.findings[0].compliance, true)
+    await reopened.upsertFindings(ROOT, [{ ...updated, compliance: false }], 5000)
+    await reopened.upsertFindings(ROOT, [], 6000)
+    const log = await reopened.listCompliance(ROOT)
+    assert.deepEqual(log.map((entry) => entry.action), ['cleared', 'reopened', 'resolved', 'updated', 'opened'])
+    assert.deepEqual((await reopened.listCompliance(OTHER_ROOT)).map((entry) => entry.action), ['opened'])
+    const events = await reopened.listJourney(ROOT)
+    assert.deepEqual(events.map((event) => event.action), ['coverage-checked'])
+    assert.doesNotMatch(JSON.stringify([events, log, back]), /never-store-this/)
+    const stats = await reopened.stats(ROOT)
+    assert.equal(stats.journey, 1)
+    assert.equal(stats.lastJourneyAt, 100)
+    assert.equal(stats.compliance, 5)
+    assert.equal(stats.lastComplianceAt, 5000)
+    assert.equal(stats.openFindings, 0)
+    const context = await reopened.buildContext(ROOT)
+    assert.match(context, /Journey log: 1 event/)
+    assert.match(context, /Compliance log: 5 entr/)
+    assert.doesNotMatch(context, /never-store-this|Other|memory is empty/)
+  })
+})
+
 test('checkpoints capture counts, persist and build chat context', async () => {
   await withStore(async (store, dir) => {
     await store.recordEpisode({

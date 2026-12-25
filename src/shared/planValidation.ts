@@ -1,5 +1,5 @@
 import type { PlanInfo, PlanStepInfo, PlanValidation, PlanValidationIssue } from './types.ts'
-import { foundationStepIndex, normalizeRequirementIds, planLayers } from './plan.ts'
+import { foundationStepIndex, normalizeRequirementId, normalizeRequirementIds, planLayers } from './plan.ts'
 
 function normalizePath(value: string): string {
   return value.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '').toLowerCase()
@@ -7,6 +7,13 @@ function normalizePath(value: string): string {
 
 function pathsOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
+}
+
+export function sharesOwnership(a: PlanStepInfo, b: PlanStepInfo): boolean {
+  const paths = (step: PlanStepInfo) => step.owns.map((path) => normalizePath(path.split(/[?*]/)[0])).filter((path) => path !== '.')
+  const left = paths(a)
+  const right = paths(b)
+  return !left.length || !right.length || left.some((x) => right.some((y) => !x || !y || pathsOverlap(x, y)))
 }
 
 function cleanHeading(raw: string): string {
@@ -80,7 +87,7 @@ export function validatePlanDraft(
   designDoc: string,
   requirementCatalog: string[]
 ): PlanValidation {
-  const catalog = normalizeRequirementIds(requirementCatalog)
+  const catalog = [...new Set(requirementCatalog.map(normalizeRequirementId).filter((id): id is string => id !== null))]
   const catalogSet = new Set(catalog)
   const hasDesign = String(designDoc ?? '').trim().length > 0
   const headings = hasDesign ? designHeadings(designDoc) : []

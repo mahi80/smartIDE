@@ -606,6 +606,8 @@ export interface MayaArchitectFinding {
   recommendation: string
   status: 'open' | 'resolved'
   evidence: string[]
+  mandatory?: boolean
+  compliance?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -651,9 +653,120 @@ export interface MayaMemoryStats {
   semantic: number
   openFindings: number
   checkpoints: number
+  journey: number
+  compliance: number
   lastEpisodeAt: number | null
   lastCheckpointAt: number | null
   lastCheckpointLabel: string | null
+  lastJourneyAt: number | null
+  lastComplianceAt: number | null
+}
+
+export interface MayaSurfaceAcceptanceRow {
+  requirementId: string
+  kind: RequirementKind
+  status: AcceptanceStatus
+  covered: boolean
+  orphan: boolean
+  text: string
+}
+
+export interface MayaSurfaceAcceptance {
+  at: number
+  baseValid: boolean
+  total: number
+  covered: number
+  verified: number
+  walked: number
+  uncovered: number
+  failed: number
+  orphan: number
+  rows: MayaSurfaceAcceptanceRow[]
+}
+
+export interface MayaSurfaceSnapshot {
+  root?: string | null
+  at?: number
+  ready?: boolean
+  designSavedChars?: number
+  designDraft?: string
+  designDirty?: boolean
+  planPrompt?: string
+  askCoverage?: DesignAskCoverage | null
+  acceptance?: MayaSurfaceAcceptance | null
+  activeView?: string | null
+  busy?: boolean
+}
+
+export interface MayaSurfaceState {
+  attachedAt: number | null
+  updatedAt: number | null
+  designSavedChars: number
+  designDraftChars: number
+  designDirty: boolean
+  designRequirements: number
+  designRequirementIds: string[]
+  planPromptChars: number
+  planPromptLines: number
+  askCompletedAt: number | null
+  askSources: string[]
+  askKeyRequirements: number
+  askRequiredBehaviors: number
+  askCovered: number
+  askTotal: number
+  askMissing: number
+  askMissingItems: string[]
+  acceptanceAt: number | null
+  acceptanceBaseValid: boolean
+  acceptanceTotal: number
+  acceptanceCovered: number
+  acceptanceVerified: number
+  acceptanceUncovered: number
+  acceptanceFailed: number
+  acceptanceOrphan: number
+  activeView: string | null
+}
+
+export type MayaJourneyStage =
+  | 'design'
+  | 'plan'
+  | 'acceptance'
+  | 'ide'
+  | 'run'
+  | 'memory'
+  | 'review'
+  | 'compliance'
+  | 'chat'
+
+export interface MayaJourneyEvent {
+  id: string
+  root: string
+  stage: MayaJourneyStage
+  action: string
+  title: string
+  detail: string
+  severity: MayaEpisodeSeverity
+  refId?: string | null
+  createdAt: number
+}
+
+export type MayaComplianceAction =
+  | 'opened'
+  | 'reopened'
+  | 'updated'
+  | 'resolved'
+  | 'cleared'
+
+export interface MayaComplianceEntry {
+  id: string
+  root: string
+  checkKey: string
+  action: MayaComplianceAction
+  severity: MayaFindingSeverity
+  title: string
+  detail: string
+  recommendation: string
+  createdAt: number
 }
 
 export interface MayaLiveState {
@@ -662,6 +775,9 @@ export interface MayaLiveState {
   architect: MayaArchitectState
   memory: MayaMemoryStats
   recent: MayaEpisode[]
+  journey: MayaJourneyEvent[]
+  compliance: MayaComplianceEntry[]
+  surface: MayaSurfaceState
   updatedAt: number
 }
 
@@ -1309,6 +1425,7 @@ export interface RunInfo {
 }
 
 export interface RunCreateRequest {
+  guided?: boolean
   task: string
   root: string
   title?: string
@@ -1407,6 +1524,7 @@ export interface PlanStepInfo {
   worktree: string | null
   branch: string | null
   baseSha: string | null
+  commitSha?: string
   gate?: StepGateInfo
   provider?: Provider | null
   model?: string | null
@@ -1457,7 +1575,92 @@ export interface RemoteHostSaveInput {
   remoteRoot?: string
 }
 
+export interface PlanTaskEdit {
+  id: string
+  task: string
+  requirements: string[]
+}
+
+export interface PlanVersion {
+  id: string
+  planId: string
+  parentId: string | null
+  version: string
+  state: 'draft' | 'published'
+  revision: number
+  createdAt: number
+  baseSha: string
+  target: string
+  hash: string
+  design: string
+  acceptance: AcceptanceMatrix
+  plan: PlanInfo
+  validation: PlanValidation
+}
+
+export interface PlanHistory {
+  versions: PlanVersion[]
+  builds: PlanInfo[]
+}
+
+export interface JiraTask {
+  key: string
+  summary: string
+  description: string
+  status: string
+}
+
+export interface AtlassianStatus {
+  site: string
+  email: string
+  issue: string
+  pageId: string
+  requestUrl: string
+}
+
+export interface TrackerPost {
+  site: string
+  issue: string
+  pageId: string
+  requestUrl: string
+  details: string
+  transition: string
+  destination: 'Jira' | 'Confluence'
+}
+
+export interface MayaTeam {
+  mode: import('./mayaTeam').TeamMode
+  brief: import('./mayaTeam').DiscoveryBrief
+  answers: string[]
+}
+
+export interface MayaDiscovery {
+  id: string
+  brief: import('./mayaTeam').DiscoveryBrief
+}
+
+export interface PlanDelivery {
+  teamDecision?: { approved: boolean; at: number }
+  versionId: string
+  planId: string
+  version: string
+  buildNumber: number
+  baseSha: string
+  branch: string
+  directory: string
+  candidateSha?: string
+  integrationSha?: string
+  target: string
+  leadReview: boolean
+  leadSha?: string
+  integrationChecks?: GateCheck[]
+  hold?: boolean
+  uxReviews?: { sha: string; approved: boolean; at: number; reviewer: 'Local host' }[]
+}
+
 export interface PlanInfo {
+  team?: MayaTeam
+  delivery?: PlanDelivery
   id: string
   title: string
   goal: string
@@ -1909,6 +2112,7 @@ export interface SmartIdeApi {
     onLiveState(callback: (state: MayaLiveState) => void): () => void
     refreshArchitect(root?: string | null): Promise<MayaLiveState | null>
     memoryCheckpoint(root?: string | null): Promise<MayaLiveState | null>
+    publishSurface(snapshot: MayaSurfaceSnapshot): void
   }
   mayaAnswers: {
     state(): Promise<MayaAnswersState | null>
@@ -2196,7 +2400,26 @@ export interface SmartIdeApi {
     onLinuxError(cb: (message: string) => void): () => void
     onLinuxEnded(cb: () => void): () => void
   }
+  tracker: {
+    status(root: string): Promise<AtlassianStatus>
+    connect(root: string, login: { site: string; email: string; token: string } | null): Promise<AtlassianStatus>
+    tasks(root: string, cursor?: string, issue?: string): Promise<{ issues: JiraTask[]; cursor?: string }>
+    link(root: string, site: string, issue: string, pageId: string): Promise<AtlassianStatus>
+    transitions(root: string, key: string): Promise<{ id: string; name: string }[]>
+    post(root: string, update: TrackerPost): Promise<boolean>
+  }
   plans: {
+    history(root: string): Promise<PlanHistory>
+    discover(root: string, goal: string, mode: MayaTeam['mode']): Promise<MayaDiscovery>
+    prepareTeam(root: string, id: string, answers: string[], parentId?: string): Promise<PlanVersion>
+    decideTeam(root: string, id: string, approved: boolean): Promise<PlanInfo>
+    prepare(root: string, goal: string, parentId?: string): Promise<PlanVersion>
+    revise(root: string, id: string, changes: PlanTaskEdit[]): Promise<PlanVersion>
+    publish(root: string, id: string): Promise<PlanVersion>
+    build(root: string, id: string): Promise<PlanInfo>
+    integrate(root: string, id: string): Promise<PlanInfo>
+    hold(root: string, id: string, hold: boolean): Promise<PlanInfo>
+    reviewUx(root: string, id: string, sha: string, approved: boolean): Promise<PlanInfo>
     status(): Promise<PlanStoreStatus>
     list(): Promise<PlanInfo[]>
     create(request: PlanCreateRequest): Promise<PlanInfo>
