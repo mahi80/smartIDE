@@ -27,6 +27,13 @@ import {
   resolveWorkspacePath,
   validateCloudJobInput
 } from '../src/shared/cloudAgentCore.ts'
+import {
+  computeStatus,
+  mergeLicenseData,
+  readStoredState,
+  verifyLicenseKey
+} from '../src/main/licenseCore.ts'
+import { daemonAnchorPaths, machineHex } from '../src/main/licenseMachine.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -40,6 +47,7 @@ const MAX_REQUEST_BYTES = 64 * 1024
 const MAX_LIST_ENTRIES = 300
 const SECRET_ENV_KEYS = [
   'SMARTIDE_CLOUD_TOKEN',
+  'SMARTIDE_LICENSE_KEY',
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
   'OPENROUTER_API_KEY',
@@ -101,6 +109,48 @@ function redact(text, extra = []) {
     ...extra,
     ...SECRET_ENV_KEYS.map((key) => process.env[key])
   ])
+}
+
+function licenseFatal(message) {
+  console.error(`smartide-cloud-agent: ${message}`)
+  process.exit(1)
+}
+
+function requireLicense() {
+  const hex = machineHex()
+  const envKey = String(process.env.SMARTIDE_LICENSE_KEY ?? '').trim()
+  if (envKey) {
+    const result = verifyLicenseKey(envKey, hex)
+    if (!result.ok) {
+      licenseFatal(`${result.error} Set SMARTIDE_LICENSE_KEY to a key issued for this machine.`)
+    }
+    return
+  }
+  const states = []
+  let damaged = 0
+  for (const path of daemonAnchorPaths()) {
+    let text
+    try {
+      text = readFileSync(path, 'utf8')
+    } catch {
+      continue
+    }
+    const read = readStoredState(text, () => null)
+    if (read.ok) states.push(read.data)
+    else damaged += 1
+  }
+  if (!states.length) {
+    licenseFatal(
+      damaged
+        ? 'the SmartIDE licence state on this machine is damaged or has been edited. Open SmartIDE to reactivate, or set SMARTIDE_LICENSE_KEY.'
+        : 'no SmartIDE licence or trial was found on this machine. Run SmartIDE here to start the trial or activate a key, or set SMARTIDE_LICENSE_KEY.'
+    )
+  }
+  const status = computeStatus(mergeLicenseData(states), hex)
+  if (status.state === 'expired') {
+    licenseFatal('the SmartIDE trial has ended on this machine and no valid licence key is active. Activate a key in SmartIDE or set SMARTIDE_LICENSE_KEY.')
+  }
+  console.log(`[cloud-agent] licence ${status.state} (machine ${status.machineId})`)
 }
 
 function log(message) {
@@ -1098,6 +1148,7 @@ function shutdown(signal) {
 process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
 
+requireLicense()
 loadJobs()
 server.on('error', (error) => {
   console.error(`smartide-cloud-agent: server error: ${redact(error?.message || String(error))}`)

@@ -152,6 +152,7 @@ export interface LicenseStatus {
   expiresAt: number
   machineId: string
   licensedAt?: number
+  plan?: string
   buyUrl?: string
 }
 

@@ -139,7 +139,13 @@ import { buildBuildSummary, buildRunMemory } from './designBriefCore'
 import { DemoRunner } from './demoRun'
 import { GateRunner } from './gate'
 import { IdeChatAgent } from './ideChat'
-import { activateLicense, isLicenseBlocked, licenseStatus } from './license'
+import {
+  activateLicense,
+  isLicenseBlocked,
+  licenseStatus,
+  startLicenseWatch,
+  stopLicenseWatch
+} from './license'
 import { PlanManager } from './plans'
 import { QaManager } from './qa'
 import { RunManager } from './runs'
@@ -358,6 +364,7 @@ if (!gotLock) {
       `starting v${app.getVersion()} (electron ${process.versions.electron}, ${process.platform}/${process.arch})`
     )
     app.setAppUserModelId('com.smartide.app')
+    startLicenseWatch()
     ensureLoginShellPath()
     configureMenu()
     registerDisplayMedia()
@@ -569,6 +576,7 @@ if (!gotLock) {
   app.on('window-all-closed', () => app.quit())
   app.on('before-quit', () => {
     isQuitting = true
+    stopLicenseWatch()
   })
   app.on('activate', () => showIde())
   app.on('will-quit', () => {
@@ -1749,12 +1757,16 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.runsResume, (_event, id: unknown) => {
     if (collabGuest?.isActive) return
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     runManager?.resume(String(id ?? ''))
   })
 
   ipcMain.handle(IPC.runsSteer, (_event, id: unknown, text: unknown) => {
     if (!runManager) throw new Error('Runs are not ready.')
     if (collabGuest?.isActive) throw new Error('Background runs are host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     return runManager.steer(String(id ?? ''), String(text ?? ''))
   })
 
@@ -2084,6 +2096,8 @@ function registerIpc(): void {
   ipcMain.handle(IPC.automationsRunNow, (_event, id: unknown) => {
     if (collabGuest?.isActive) throw new Error('Automations are host-only.')
     if (!automationManager) throw new Error('Automations are not ready.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     return automationManager.runNow(id)
   })
 
@@ -2099,6 +2113,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.pluginsInstall, (_event, manifest: unknown) => {
     if (collabGuest?.isActive) throw new Error('Plugins are host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     return installPlugin(manifest)
   })
 
@@ -2139,6 +2155,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.remoteRun, (_event, id: unknown, command: unknown) => {
     if (collabGuest?.isActive) throw new Error('Remote hosts are host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     return runRemoteHostCommand(id, command)
   })
 
@@ -2164,6 +2182,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.cloudAgentsCreate, (_event, input: unknown) => {
     if (collabGuest?.isActive) throw new Error('Cloud agents are host-only.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     return createCloudAgentJob((input ?? {}) as CloudAgentJobInput)
   })
 
@@ -2807,6 +2827,8 @@ function registerIpc(): void {
     if (collabGuest?.isActive) {
       throw new Error('The terminal runs on the host only in a shared session.')
     }
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     return startTerminal(
       cwd,
       (id, data) => sendIde(IPC.terminalData, id, data),
@@ -2832,6 +2854,10 @@ function registerIpc(): void {
   ipcMain.handle(IPC.pythonRun, async (_event, code: string): Promise<PythonResult> => {
     if (collabGuest?.isActive) {
       return { ok: false, stdout: '', stderr: 'Python is host-only in a shared session.', images: [] }
+    }
+    const blocked = blockedMessage()
+    if (blocked) {
+      return { ok: false, stdout: '', stderr: blocked, images: [] }
     }
     try {
       const result = await pythonKernel.execute(String(code ?? ''))
@@ -2865,6 +2891,7 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.aiComplete, async (_event, prefix: unknown): Promise<string> => {
     if (collabGuest?.isActive) return ''
+    if (blockedMessage()) return ''
     const provider = resolveProvider()
     const code = String(prefix ?? '').slice(-6000)
     if (!code.trim()) return ''
@@ -2962,6 +2989,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.designRevise, async (_event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     const input = (request ?? {}) as {
       instruction?: unknown
       doc?: unknown
@@ -3003,6 +3032,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.designPlan, async (_event, prompt: unknown, root: unknown) => {
     if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     const scope = scopeArg(root)
     if (scope) {
       rememberDesignRoot(scope)
@@ -3029,6 +3060,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.designSecondOpinion, async (_event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     const input = (request ?? {}) as { doc?: unknown; prompt?: unknown; root?: unknown; webSearch?: unknown }
     const doc = String(input.doc ?? '')
     const prompt = String(input.prompt ?? '')
@@ -3058,6 +3091,8 @@ function registerIpc(): void {
     if (collabGuest?.isActive) {
       return { sources: [], keyRequirements: [], requiredBehaviors: [] }
     }
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     const input = (request ?? {}) as { doc?: unknown; prompt?: unknown; root?: unknown }
     const doc = String(input.doc ?? '')
     const prompt = String(input.prompt ?? '')
@@ -3158,6 +3193,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.mayaAsk, async (event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     const input = (request ?? {}) as MayaAskRequest
     const scope = input.root ?? activeDesignRoot()
     if (scope) rememberDesignRoot(scope)
@@ -3182,6 +3219,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.mayaCheckGaps, async (event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     const input = (request ?? {}) as MayaGapRequest
     const scope = input.root ?? activeDesignRoot()
     if (scope) {
@@ -3218,6 +3257,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.mayaGuide, async (event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     const input = (request ?? {}) as MayaGuideRequest
     const [context, screens] = await Promise.all([
       withBrowserObservation(input.context),
@@ -3246,6 +3287,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.mayaArchitectRefresh, async (_event, root: unknown) => {
     if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     const scope = mayaScope(root)
     if (!mayaMonitor) return null
     return mayaMonitor.refresh('manual-audit', scope)
@@ -3253,6 +3296,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.mayaMemoryCheckpoint, async (_event, root: unknown) => {
     if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     const scope = mayaScope(root)
     if (!mayaMonitor) return null
     return mayaMonitor.checkpoint('manual', scope)
@@ -3348,6 +3393,8 @@ function registerIpc(): void {
   ipcMain.handle(IPC.evalInterviewRun, async (_event, maxQuestions: unknown, root: unknown) => {
     if (collabGuest?.isActive) throw new Error('Interview evaluation is host-only in a shared session.')
     if (!runner) throw new Error('The assistant is not ready yet.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     if (evalActive) throw new Error('An interview evaluation is already running.')
     const scope = scopeArg(root)
     const requested = Number(maxQuestions)
@@ -4271,6 +4318,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.harnessRun, (_event, options: unknown) => {
     if (collabGuest?.isActive) throw new Error('Harness evaluation is host-only in a shared session.')
+    const blocked = blockedMessage()
+    if (blocked) throw new Error(blocked)
     return runHarnessEval((options ?? {}) as Parameters<typeof runHarnessEval>[0])
   })
 }

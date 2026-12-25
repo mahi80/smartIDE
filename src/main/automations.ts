@@ -13,6 +13,7 @@ import { IPC } from '../shared/ipc'
 import { parseModelSpec } from '../shared/modelSpec'
 import type { ChatContext } from '../shared/types'
 import { IdeChatAgent, type ChatSink } from './ideChat'
+import { isLicenseBlocked } from './license'
 import { logError, logLine } from './log'
 
 const AUTOMATION_DIRECTIVE = `Mode for this scheduled automation: run unattended in the background.
@@ -223,6 +224,20 @@ export class AutomationManager {
   private async execute(record: AutomationRecord, scheduled: boolean): Promise<void> {
     if (this.running.has(record.id)) return
     const startedAt = Date.now()
+    if (isLicenseBlocked()) {
+      record.lastStatus = 'skipped'
+      record.lastError = 'The SmartIDE trial has ended. Enter a licence key to run automations.'
+      record.nextRunAt = scheduled
+        ? computeNextRun(record.schedule, startedAt, startedAt)
+        : record.nextRunAt
+      if (record.schedule.kind === 'once' && scheduled) {
+        record.enabled = false
+        record.nextRunAt = null
+      }
+      this.persist()
+      this.broadcast()
+      return
+    }
     const folder = record.root
     const folderOk = (() => {
       try {
