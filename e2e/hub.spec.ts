@@ -1436,6 +1436,25 @@ test.describe('Design tab in the assistant', () => {
     const popupLens = popupReview.getByLabel('Industry / SME lens')
     await expect(popupLens).toBeVisible()
     await expect(popupLens).toHaveValue(/support-operations workflow/)
+    const reviewWindowBox = await popupReview.boundingBox()
+    const lensBox = await popupLens.boundingBox()
+    if (!reviewWindowBox || !lensBox) {
+      throw new Error('Expected the review window and lens to have bounds')
+    }
+    const viewport = await smart.ide.evaluate(() => ({
+      width: window.innerWidth,
+      height: window.innerHeight
+    }))
+    const expectedWidth = Math.min(1240, viewport.width - 96)
+    const expectedHeight = Math.min(860, viewport.height - 96)
+    expect(reviewWindowBox.width).toBeGreaterThan(expectedWidth - 4)
+    expect(reviewWindowBox.height).toBeGreaterThan(expectedHeight - 4)
+    expect(lensBox.height).toBeGreaterThan(70)
+    const lensFits = await popupLens.evaluate((node) => {
+      const textarea = node as HTMLTextAreaElement
+      return textarea.scrollHeight <= textarea.clientHeight + 2
+    })
+    expect(lensFits).toBe(true)
     await popupLens.fill('Edited SME lens while reviewing.')
     await expect(popupLens).toHaveValue('Edited SME lens while reviewing.')
     await expect(popupReview.getByLabel('Strength 1')).toHaveValue('Retry limit is stated.')
@@ -1448,6 +1467,19 @@ test.describe('Design tab in the assistant', () => {
     await expect(popupReview.getByLabel('Risks and numbers example')).toHaveValue(
       /Add a fixture ticket containing a token/
     )
+
+    await popupReview.getByRole('button', { name: 'Expand' }).click()
+    await expect(popupReview.getByRole('button', { name: 'Restore' })).toBeVisible()
+    const expandedBox = await popupReview.boundingBox()
+    if (!expandedBox) throw new Error('Expected the expanded review window to have bounds')
+    expect(expandedBox.width).toBeGreaterThan(reviewWindowBox.width + 10)
+    expect(expandedBox.height).toBeGreaterThan(reviewWindowBox.height + 10)
+    await popupReview.getByRole('button', { name: 'Restore' }).click()
+    await expect(popupReview.getByRole('button', { name: 'Expand' })).toBeVisible()
+    const restoredBox = await popupReview.boundingBox()
+    if (!restoredBox) throw new Error('Expected the restored review window to have bounds')
+    expect(Math.abs(restoredBox.width - reviewWindowBox.width)).toBeLessThanOrEqual(2)
+    expect(Math.abs(restoredBox.height - reviewWindowBox.height)).toBeLessThanOrEqual(2)
 
     const dragbar = popupReview.locator('.design-review-dragbar')
     const dragBox = await dragbar.boundingBox()

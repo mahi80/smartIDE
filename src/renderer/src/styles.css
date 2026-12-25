@@ -1856,15 +1856,15 @@ body.resizing-y {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   user-select: text;
 }
 
 .design-review-summary {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--text);
   user-select: text;
   word-break: break-word;
@@ -1873,8 +1873,8 @@ body.resizing-y {
 .design-review-lens {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 8px 10px;
+  gap: 6px;
+  padding: 10px 12px;
   background: rgba(110, 92, 190, 0.12);
   border: 1px solid rgba(140, 120, 220, 0.28);
   border-radius: 8px;
@@ -1883,7 +1883,7 @@ body.resizing-y {
 }
 
 .design-review-lens span {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--muted);
   text-transform: uppercase;
@@ -1892,13 +1892,13 @@ body.resizing-y {
 
 .design-review-lens p {
   margin: 0;
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.55;
   color: var(--text);
 }
 
 .design-review-heading {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--muted);
   text-transform: uppercase;
@@ -1909,10 +1909,10 @@ body.resizing-y {
   align-self: center;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   padding: 2px 4px;
   color: var(--text);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   user-select: none;
@@ -1920,8 +1920,8 @@ body.resizing-y {
 }
 
 .design-review-web-check input[type='checkbox'] {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   margin: 0;
   accent-color: #5cc88a;
   cursor: pointer;
@@ -1939,14 +1939,23 @@ body.resizing-y {
 .design-review-panel.floating {
   position: fixed;
   z-index: 200;
-  width: min(720px, calc(100vw - 16px));
+  width: min(1240px, calc(100vw - 96px));
+  height: min(860px, calc(100vh - 96px));
   max-height: calc(100vh - 16px);
   overflow: hidden;
-  padding: 10px 12px 12px;
+  padding: 14px 16px 16px;
   background: #121620;
   border: 1px solid var(--line);
   border-radius: 12px;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+}
+
+.design-review-panel.floating.expanded {
+  inset: 8px;
+  width: auto;
+  height: auto;
+  max-height: none;
+  padding: 16px 20px 18px;
 }
 
 .design-review-panel.floating.dragging {
@@ -1958,9 +1967,9 @@ body.resizing-y {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin: -2px 0 2px;
-  padding: 2px 2px 8px;
+  gap: 8px;
+  margin: -4px 0 4px;
+  padding: 2px 2px 10px;
   border-bottom: 1px solid var(--line);
   cursor: grab;
   user-select: none;
@@ -1971,20 +1980,32 @@ body.resizing-y {
   cursor: grabbing;
 }
 
+.design-review-panel.floating.expanded .design-review-dragbar {
+  cursor: default;
+}
+
+.design-review-expand {
+  flex: none;
+  padding: 3px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
 .design-review-drag-grip {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1;
   letter-spacing: -2px;
   color: #8fa6e8;
 }
 
 .design-review-dragbar strong {
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .design-review-drag-hint {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .design-review-body {
@@ -1992,9 +2013,9 @@ body.resizing-y {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   overflow-y: auto;
-  padding-right: 2px;
+  padding-right: 6px;
 }
 
 .design-review-body::-webkit-scrollbar {
@@ -2016,12 +2037,12 @@ body.resizing-y {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 6px 12px;
 }
 
 .design-review-options .hint {
-  font-size: 10px;
-  line-height: 1.4;
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 .design-review-options .design-review-web-check {
@@ -2031,29 +2052,31 @@ body.resizing-y {
 
 .design-review-stale {
   margin: 0;
-  padding: 6px 8px;
+  padding: 8px 10px;
   border: 1px solid rgba(232, 176, 74, 0.35);
   border-radius: 6px;
   background: rgba(232, 176, 74, 0.1);
   color: #e8b04a;
-  font-size: 10.5px;
-  line-height: 1.45;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .design-review-edit {
   display: block;
   width: 100%;
-  min-height: 0;
+  min-height: 40px;
   margin: 0;
-  padding: 4px 6px;
+  padding: 8px 10px;
   resize: vertical;
+  field-sizing: content;
+  max-height: none;
   background: rgba(7, 9, 13, 0.55);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 7px;
   color: var(--text);
   font: inherit;
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.55;
   outline: none;
   box-sizing: border-box;
 }
@@ -2073,25 +2096,28 @@ body.resizing-y {
 }
 
 .design-review-edit.design-review-summary {
-  font-size: 12px;
-  line-height: 1.5;
-  min-height: 44px;
+  font-size: 14px;
+  line-height: 1.55;
+  min-height: 56px;
 }
 
 .design-review-edit.design-review-note {
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.55;
+  min-height: 40px;
 }
 
 .design-review-edit.design-review-finding-title {
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 13.5px;
+  line-height: 1.45;
   font-weight: 600;
+  min-height: 36px;
 }
 
 .design-review-lens .design-review-edit {
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.55;
+  min-height: 56px;
   background: rgba(8, 10, 16, 0.35);
   border-color: rgba(140, 120, 220, 0.32);
 }
@@ -2099,8 +2125,8 @@ body.resizing-y {
 .design-review-apply {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 9.5px;
+  gap: 6px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--text);
   text-transform: none;
@@ -2111,8 +2137,8 @@ body.resizing-y {
 }
 
 .design-review-apply input[type='checkbox'] {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   margin: 0;
   accent-color: #5f7cf7;
   cursor: pointer;
@@ -2130,8 +2156,8 @@ body.resizing-y {
 .design-review-web {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px;
+  gap: 7px;
+  padding: 10px 12px;
   background: rgba(24, 40, 62, 0.55);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -2140,15 +2166,15 @@ body.resizing-y {
 
 .design-review-web-queries {
   margin: 0;
-  font-size: 10.5px;
-  line-height: 1.4;
+  font-size: 12px;
+  line-height: 1.5;
   word-break: break-word;
 }
 
 .design-review-sources {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .design-review-source {
@@ -2172,8 +2198,8 @@ body.resizing-y {
   background: none;
   color: #8fa6e8;
   font: inherit;
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 12px;
+  line-height: 1.45;
   text-align: left;
   text-decoration: underline;
   cursor: pointer;
@@ -2185,14 +2211,14 @@ body.resizing-y {
 }
 
 .design-review-source-url {
-  font-size: 10px;
-  line-height: 1.35;
+  font-size: 10.5px;
+  line-height: 1.4;
   word-break: break-all;
 }
 
 .design-review-note {
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.55;
   color: var(--text);
   user-select: text;
   word-break: break-word;
@@ -2205,17 +2231,17 @@ body.resizing-y {
 .design-review-strengths {
   max-height: none;
   overflow: visible;
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 
 .design-review-strengths ul {
   margin: 0;
-  padding-left: 16px;
+  padding-left: 18px;
 }
 
 .design-review-strengths li {
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .design-review-strengths li:last-child {
@@ -2223,16 +2249,17 @@ body.resizing-y {
 }
 
 .design-review-strengths .design-review-edit {
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.55;
+  min-height: 36px;
 }
 
 .design-review-example {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  font-size: 11px;
-  line-height: 1.45;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.55;
   color: var(--text);
   user-select: text;
   word-break: break-word;
@@ -2249,7 +2276,7 @@ body.resizing-y {
 .design-review-example > .design-review-block-head > span,
 .design-review-evidence > span,
 .design-review-fix > .design-review-block-head > span {
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--muted);
   text-transform: uppercase;
@@ -2257,8 +2284,8 @@ body.resizing-y {
 }
 
 .design-review-finding-title {
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 13.5px;
+  line-height: 1.45;
   color: var(--text);
 }
 
@@ -2266,12 +2293,27 @@ body.resizing-y {
 .design-review-fix {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  font-size: 11px;
-  line-height: 1.45;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.55;
   color: var(--text);
   user-select: text;
   word-break: break-word;
+}
+
+.design-review-panel.floating .eval-row {
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.design-review-panel.floating .eval-list {
+  gap: 10px;
+}
+
+.design-review-panel.floating .eval-head .hint,
+.design-review-panel.floating .hint {
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .design-ask {

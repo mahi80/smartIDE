@@ -53,20 +53,29 @@ const CATEGORY_TEXT: Record<DesignReviewCategory, string> = {
   'risks-unvalidated': 'Risks and numbers'
 }
 
-const WINDOW_MARGIN = 8
-const WINDOW_DEFAULT_WIDTH = 720
+const WINDOW_MARGIN = 12
+const WINDOW_VIEWPORT_GUTTER = 96
+const WINDOW_DEFAULT_WIDTH = 1240
+const WINDOW_DEFAULT_HEIGHT = 860
 
 interface Position {
   x: number
   y: number
 }
 
-function clampWindowPosition(position: Position, width: number): Position {
-  const viewportWidth = Math.max(280, window.innerWidth)
-  const viewportHeight = Math.max(200, window.innerHeight)
-  const visibleWidth = Math.min(width || WINDOW_DEFAULT_WIDTH, viewportWidth - WINDOW_MARGIN * 2)
+function clampWindowPosition(position: Position, width: number, height: number): Position {
+  const viewportWidth = Math.max(320, window.innerWidth)
+  const viewportHeight = Math.max(240, window.innerHeight)
+  const visibleWidth = Math.min(
+    width || WINDOW_DEFAULT_WIDTH,
+    Math.max(280, viewportWidth - WINDOW_VIEWPORT_GUTTER)
+  )
+  const visibleHeight = Math.min(
+    height || WINDOW_DEFAULT_HEIGHT,
+    Math.max(220, viewportHeight - WINDOW_VIEWPORT_GUTTER)
+  )
   const maxX = Math.max(WINDOW_MARGIN, viewportWidth - visibleWidth - WINDOW_MARGIN)
-  const maxY = Math.max(WINDOW_MARGIN, viewportHeight - 54)
+  const maxY = Math.max(WINDOW_MARGIN, viewportHeight - visibleHeight - WINDOW_MARGIN)
   return {
     x: Math.min(Math.max(WINDOW_MARGIN, position.x), maxX),
     y: Math.min(Math.max(WINDOW_MARGIN, position.y), maxY)
@@ -74,9 +83,24 @@ function clampWindowPosition(position: Position, width: number): Position {
 }
 
 function initialWindowPosition(): Position {
-  const viewportWidth = Math.max(280, window.innerWidth)
-  const width = Math.min(WINDOW_DEFAULT_WIDTH, viewportWidth - WINDOW_MARGIN * 2)
-  return clampWindowPosition({ x: Math.round((viewportWidth - width) / 2), y: 52 }, width)
+  const viewportWidth = Math.max(320, window.innerWidth)
+  const viewportHeight = Math.max(240, window.innerHeight)
+  const width = Math.min(
+    WINDOW_DEFAULT_WIDTH,
+    Math.max(280, viewportWidth - WINDOW_VIEWPORT_GUTTER)
+  )
+  const height = Math.min(
+    WINDOW_DEFAULT_HEIGHT,
+    Math.max(220, viewportHeight - WINDOW_VIEWPORT_GUTTER)
+  )
+  return clampWindowPosition(
+    {
+      x: Math.round((viewportWidth - width) / 2),
+      y: Math.round((viewportHeight - height) / 2)
+    },
+    width,
+    height
+  )
 }
 
 interface Props {
@@ -168,6 +192,7 @@ export function DesignReviewPanel({
   const [applied, setApplied] = useState<Record<string, string>>({})
   const [position, setPosition] = useState<Position>(initialWindowPosition)
   const [dragging, setDragging] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null)
 
@@ -177,16 +202,21 @@ export function DesignReviewPanel({
   }, [review])
 
   useEffect(() => {
+    if (expanded) return
     const clamp = (): void => {
       const panel = panelRef.current
       setPosition((previous) =>
-        clampWindowPosition(previous, panel?.offsetWidth ?? WINDOW_DEFAULT_WIDTH)
+        clampWindowPosition(
+          previous,
+          panel?.offsetWidth ?? WINDOW_DEFAULT_WIDTH,
+          panel?.offsetHeight ?? WINDOW_DEFAULT_HEIGHT
+        )
       )
     }
     clamp()
     window.addEventListener('resize', clamp)
     return () => window.removeEventListener('resize', clamp)
-  }, [visible])
+  }, [visible, expanded])
 
   const current = draft ?? review
   const passed = current ? current.checks.filter((check) => check.status === 'pass').length : 0
@@ -258,7 +288,8 @@ export function DesignReviewPanel({
   }
 
   const onDragPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0) return
+    if (event.button !== 0 || expanded) return
+    if (event.target instanceof Element && event.target.closest('button')) return
     const rect = panelRef.current?.getBoundingClientRect()
     if (!rect) return
     event.preventDefault()
@@ -274,11 +305,12 @@ export function DesignReviewPanel({
   const onDragPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
-    const width = panelRef.current?.offsetWidth ?? WINDOW_DEFAULT_WIDTH
+    const panel = panelRef.current
     setPosition(
       clampWindowPosition(
         { x: event.clientX - drag.offsetX, y: event.clientY - drag.offsetY },
-        width
+        panel?.offsetWidth ?? WINDOW_DEFAULT_WIDTH,
+        panel?.offsetHeight ?? WINDOW_DEFAULT_HEIGHT
       )
     )
   }
@@ -294,21 +326,22 @@ export function DesignReviewPanel({
   }
 
   const style: CSSProperties = {
-    left: position.x,
-    top: position.y,
+    ...(expanded ? {} : { left: position.x, top: position.y }),
     display: visible ? undefined : 'none'
   }
 
   return (
     <section
       ref={panelRef}
-      className={`eval-panel design-review-panel floating${dragging ? ' dragging' : ''}`}
+      className={`eval-panel design-review-panel floating${dragging ? ' dragging' : ''}${
+        expanded ? ' expanded' : ''
+      }`}
       aria-label="Second opinion window"
       style={style}
     >
       <div
         className="design-review-dragbar"
-        title="Drag to move this window"
+        title={expanded ? 'Full-screen review window' : 'Drag to move this window'}
         onPointerDown={onDragPointerDown}
         onPointerMove={onDragPointerMove}
         onPointerUp={finishDrag}
@@ -318,7 +351,17 @@ export function DesignReviewPanel({
           ⋮⋮
         </span>
         <strong>Second opinion</strong>
-        <span className="hint design-review-drag-hint">Drag to move</span>
+        <button
+          type="button"
+          className="ghost design-review-expand"
+          onClick={() => setExpanded((previous) => !previous)}
+          title={expanded ? 'Restore the floating review window' : 'Fill the screen with this review'}
+        >
+          {expanded ? 'Restore' : 'Expand'}
+        </button>
+        <span className="hint design-review-drag-hint">
+          {expanded ? 'Full screen' : 'Drag to move'}
+        </span>
       </div>
       <div className="design-review-body">
         <div className="eval-head">
@@ -327,8 +370,9 @@ export function DesignReviewPanel({
               An independent senior SME and strategy-consultant lens reviews the design against the
               brief, attached sources, data formats, scope, missing decisions, industry practice
               and unvalidated claims. It uses your configured secondary provider first when one is
-              set. Drag this window by the bar above; edit any review text below, and tick Copy to
-              design document to add a suggestion to your draft.
+              set. Drag this window by the bar above or click Expand for full screen; edit any
+              review text below, and tick Copy to design document to add a suggestion to your
+              draft.
             </span>
           </div>
           <div className="eval-actions">
