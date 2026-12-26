@@ -40,6 +40,7 @@ import {
   resolveClaudeCliModel,
   resolveClaudeMcpServers,
   resolveModel,
+  resolveInterviewOpenRouterModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveProvider,
@@ -715,8 +716,9 @@ export class AgentRunner {
       }
     })
 
+    const interviewModel = params.interview && openRouterKey ? resolveInterviewOpenRouterModel() : undefined
     const openRouterAttempt = (): FallbackAttempt<string> => ({
-      label: 'OpenRouter',
+      label: interviewModel ? `Interview: ${interviewModel}` : 'OpenRouter',
       run: async (guard) => {
         if (!openRouterKey) throw new Error(NO_KEY)
         const messages: OpenRouterMessage[] = [
@@ -728,12 +730,12 @@ export class AgentRunner {
           messages,
           guard.signal,
           (delta) => relay(guard, delta),
-          () => {
-            if (activityKeepsAlive) guard.responded()
-          }
+          activityKeepsAlive ? () => guard.responded() : undefined,
+          interviewModel
         )
       }
     })
+    if (interviewModel) add('openrouter', openRouterAttempt())
 
     const providerAttempt = (target: Provider): FallbackAttempt<string> => {
       if (isCompatProvider(target)) return compatAttempt(target)
@@ -851,7 +853,8 @@ async function readOpenRouterStream(
   messages: OpenRouterMessage[],
   signal: AbortSignal,
   emit: (delta: string) => void,
-  onActivity?: () => void
+  onActivity?: () => void,
+  interviewModel?: string
 ): Promise<string> {
   return readCompatStream(
     {
@@ -862,7 +865,8 @@ async function readOpenRouterStream(
         'HTTP-Referer': 'https://github.com/mahi80/smartIDE',
         'X-Title': 'SmartIDE'
       },
-      model: resolveOpenRouterModel(),
+      model: interviewModel ?? resolveOpenRouterModel(),
+      reasoning: interviewModel ? { effort: 'none' } : undefined,
       label: 'OpenRouter',
       host: 'openrouter.ai'
     },
@@ -919,6 +923,7 @@ async function readCompatStream(
     host: string
     maxTokensField?: 'max_tokens' | 'max_completion_tokens'
     includeUsage?: boolean
+    reasoning?: { effort: 'none' }
     chatTemplateKwargs?: Record<string, unknown>
   },
   messages: OpenRouterMessage[],
@@ -936,6 +941,7 @@ async function readCompatStream(
         [target.maxTokensField ?? 'max_tokens']: 4096,
         stream: true,
         ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
+        reasoning: target.reasoning,
         ...(target.chatTemplateKwargs ? { chat_template_kwargs: target.chatTemplateKwargs } : {}),
         messages
       }),

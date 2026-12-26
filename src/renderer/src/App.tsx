@@ -444,7 +444,7 @@ export default function App(): ReactElement {
       return
     }
     setListenNotice('Coding task detected — answering with code and tests.')
-    void window.smartide.answerCall(text, 'solve', false)
+    void window.smartide.answerCall(text, 'solve', interviewOnRef.current)
   }
 
   useEffect(() => {

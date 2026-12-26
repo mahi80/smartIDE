@@ -77,6 +77,7 @@ import {
   resolveBedrockModel,
   resolveClaudeCliModel,
   resolveModel,
+  resolveInterviewOpenRouterModel,
   resolveOpenRouterKey,
   resolveOpenRouterModel,
   resolveProvider,
@@ -107,6 +108,7 @@ export interface PromptScreen {
 }
 
 interface StreamOptions {
+  interview?: boolean
   maxTokens?: number
   limitMessage?: string
   /** Return the streamed text instead of failing when the output limit is reached. */
@@ -719,13 +721,15 @@ function streamAttempts(
       return result.text
     }
   })
+  const interviewModel = options.interview && openRouterKey ? resolveInterviewOpenRouterModel() : undefined
   const openRouterAttempt = (): FallbackAttempt<string> => ({
-    label: 'OpenRouter',
+    label: interviewModel ? `Interview: ${interviewModel}` : 'OpenRouter',
     run: (guard) => {
       if (!openRouterKey) throw new Error(NO_KEY)
-      return openRouterRevise(openRouterKey, system, prompt, emit, guard, options)
+      return openRouterRevise(openRouterKey, system, prompt, emit, guard, options, interviewModel)
     }
   })
+  if (interviewModel) add('openrouter', openRouterAttempt())
   const providerAttempt = (targetProvider: Provider): FallbackAttempt<string> => {
     if (isCompatProvider(targetProvider)) return compatAttempt(targetProvider)
     if (targetProvider === 'bedrock') return bedrockAttempt()
@@ -833,7 +837,8 @@ async function openRouterRevise(
   prompt: string,
   emit: (delta: string) => void,
   guard: AttemptGuard,
-  options: StreamOptions
+  options: StreamOptions,
+  interviewModel?: string
 ): Promise<string> {
   return compatRevise(
     {
@@ -844,7 +849,8 @@ async function openRouterRevise(
         'HTTP-Referer': 'https://github.com/mahi80/smartIDE',
         'X-Title': 'SmartIDE'
       },
-      model: resolveOpenRouterModel(),
+      model: interviewModel ?? resolveOpenRouterModel(),
+      reasoning: interviewModel ? { effort: 'none' } : undefined,
       label: 'OpenRouter',
       host: 'openrouter.ai'
     },
@@ -865,6 +871,7 @@ async function compatRevise(
     host: string
     maxTokensField?: 'max_tokens' | 'max_completion_tokens'
     includeUsage?: boolean
+    reasoning?: { effort: 'none' }
     chatTemplateKwargs?: Record<string, unknown>
     textOnly?: boolean
   },
@@ -903,6 +910,7 @@ async function compatRevise(
         [target.maxTokensField ?? 'max_tokens']: options.maxTokens ?? MAX_TOKENS,
         stream: true,
         ...(target.includeUsage ? { stream_options: { include_usage: true } } : {}),
+        reasoning: target.reasoning,
         ...(target.chatTemplateKwargs ? { chat_template_kwargs: target.chatTemplateKwargs } : {}),
         messages: [
           { role: 'system', content: system },

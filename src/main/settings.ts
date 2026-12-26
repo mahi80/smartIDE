@@ -31,6 +31,7 @@ interface StoredSettings {
   apiKeyEnc?: string
   openRouterKeyEnc?: string
   openRouterModel?: string
+  interviewOpenRouterModel?: string
   openCodeKeyEnc?: string
   geminiKeyEnc?: string
   openAiKeyEnc?: string
@@ -402,6 +403,14 @@ export function resolveOpenRouterKey(): string | null {
   } catch {
     return null
   }
+}
+
+export function resolveInterviewOpenRouterModel(): string | undefined {
+  const settings = readSettings()
+  if (settings.interviewAssistant === false) return undefined
+  return settings.interviewOpenRouterModel === 'openai/gpt-5.4-mini'
+    ? settings.interviewOpenRouterModel
+    : undefined
 }
 
 export function resolveOpenRouterModel(): string {

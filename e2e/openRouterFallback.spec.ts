@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   editor,
@@ -9,7 +9,10 @@ import {
   openProject,
   setEditorText,
   test,
-  REPO_ROOT, openMayaChat } from './support/app'
+  REPO_ROOT,
+  openMayaChat,
+  userDataDir
+} from './support/app'
 
 const SHOTS = process.env.SMARTIDE_SHOT_DIR ?? join(REPO_ROOT, 'qa-shots')
 mkdirSync(SHOTS, { recursive: true })
@@ -61,6 +64,110 @@ async function mockOpenRouter(smart: Awaited<ReturnType<typeof launchSmartIde>>,
     { endpoint: OPENROUTER_URL, text: reply }
   )
 }
+
+const interviewModel = 'openai/gpt-5.4-mini'
+
+function setInterviewProfile(home: string, secondaryProvider?: string) {
+  const path = join(userDataDir(home), 'settings.json')
+  const settings = JSON.parse(readFileSync(path, 'utf8'))
+  writeFileSync(path, JSON.stringify({
+    ...settings, secondaryProvider, sessionMemory: false,
+    interviewOpenRouterModel: interviewModel, openRouterModel: 'z-ai/glm-5.4'
+  }))
+}
+
+test.describe('Live Interview routing', () => {
+  test('overlay and Maya prefer mini even with a secondary; development and Interview OFF keep their routes', async ({ fake }) => {
+    const smart = await launchSmartIde(fake, { env: { OPENROUTER_API_KEY: 'sk-or-e2e-fake' } })
+    try {
+      await mockOpenRouter(smart, 'Fast interview answer')
+      fake.reply('Primary before opt-in')
+      const ask = (interview: boolean) => smart.ide.evaluate((enabled) =>
+        window.smartide.maya.ask({ question: 'Explain queues', interview: enabled }), interview)
+      expect((await ask(true)).text).toContain('Primary before opt-in')
+      setInterviewProfile(smart.home, 'local')
+      for (const mode of ['explain', 'solve'] as const) {
+        await smart.overlay.evaluate((mode) => window.smartide.answerCall('Explain queues', mode, true), mode)
+        await expect(smart.overlay.locator('.msg.assistant').nth(mode === 'explain' ? 0 : 1))
+          .toContainText('Fast interview answer', { timeout: 6000 })
+      }
+      expect((await ask(true)).text).toContain('Fast interview answer')
+      const coach = await smart.ide.evaluate(() => window.smartide.maya.guide({
+        trigger: 'What is FIFO?', conversation: 'Explain queues', interview: true
+      }))
+      expect(coach.text).toContain('Fast interview answer')
+      expect(fake.messageRequests).toHaveLength(1)
+      fake.reply('Regular development')
+      expect((await ask(false)).text).toContain('Regular development')
+      await smart.ide.evaluate(() => window.smartide.interviewAssistant.set(false))
+      fake.reply('Interview disabled')
+      expect((await ask(true)).text).toContain('Interview disabled')
+      const requests = await smart.app.evaluate(() => (globalThis as any).__openRouterRequests)
+      expect(requests).toHaveLength(4)
+      for (const { body } of requests) {
+        expect(body.model).toBe(interviewModel)
+        expect(body.reasoning).toEqual({ effort: 'none' })
+        expect(body.stream).toBe(true)
+      }
+    } finally {
+      await smart.close()
+    }
+  })
+
+  test('reasoning alone times out and falls back once to the primary', async ({ fake }) => {
+    const smart = await launchSmartIde(fake, { env: {
+      OPENROUTER_API_KEY: 'sk-or-e2e-fake', SMARTIDE_INTERVIEW_FALLBACK_TIMEOUT_MS: '500'
+    } })
+    try {
+      setInterviewProfile(smart.home)
+      await smart.app.evaluate(({ net }, endpoint) => {
+        const state = globalThis as any
+        state.attempts = 0
+        net.fetch = (async (url, init) => {
+          if (String(url) !== endpoint) return new Response(null, { status: 404 })
+          state.attempts++
+          return new Response(new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"reasoning":"thinking"}}]}\n\n'))
+              init?.signal?.addEventListener('abort', () => {
+                state.aborted = true
+                controller.close()
+              })
+            }
+          }))
+        }) as typeof net.fetch
+      }, OPENROUTER_URL)
+      fake.reply('Primary recovery')
+      await smart.overlay.evaluate(() => window.smartide.answerCall('Explain queues', 'explain', true))
+      await expect(smart.overlay.locator('.msg.assistant').last()).toContainText('Primary recovery', { timeout: 6000 })
+      expect(await smart.app.evaluate(() => [(globalThis as any).attempts, (globalThis as any).aborted])).toEqual([1, true])
+      expect(fake.messageRequests).toHaveLength(1)
+    } finally {
+      await smart.close()
+    }
+  })
+
+  test('a missing OpenRouter key leaves the primary in place', async ({ smart, fake }) => {
+    setInterviewProfile(smart.home)
+    fake.reply('Primary only')
+    const result = await smart.ide.evaluate(() => window.smartide.maya.ask({ question: 'Why queues?', interview: true }))
+    expect(result.text).toContain('Primary only')
+  })
+
+  test('ordinary fallback keeps the development model', async ({ fake }) => {
+    const smart = await launchSmartIde(fake, { withKey: false, env: { OPENROUTER_API_KEY: 'sk-or-e2e-fake' } })
+    try {
+      setInterviewProfile(smart.home)
+      await mockOpenRouter(smart, 'Development completion')
+      expect(await smart.ide.evaluate(() => window.smartide.aiComplete('return '))).toBe('Development completion')
+      const requests = await smart.app.evaluate(() => (globalThis as any).__openRouterRequests)
+      expect(requests[0].body.model).toBe('z-ai/glm-5.4')
+      expect(requests[0].body.reasoning).toBeUndefined()
+    } finally {
+      await smart.close()
+    }
+  })
+})
 
 test.describe('OpenRouter fallback when Claude is unavailable', () => {
   test('inline completion falls back to OpenRouter and shows a ghost suggestion', async ({ fake }) => {

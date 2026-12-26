@@ -104,6 +104,7 @@ export async function askMaya(
         firstResponseTimeoutMs: interview
           ? interviewFirstResponseTimeoutMs()
           : firstResponseTimeoutMs(),
+        interview,
         strictFirstResponseTimeout: interview
       }
     )
@@ -216,6 +217,7 @@ export async function guideMayaConversation(
         firstResponseTimeoutMs: interview
           ? interviewFirstResponseTimeoutMs()
           : firstResponseTimeoutMs(),
+        interview,
         strictFirstResponseTimeout: interview
       }
     )
