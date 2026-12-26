@@ -18,6 +18,7 @@ export interface FakeTurn {
   stopReason?: 'max_tokens'
   /** Delay before the response starts, in ms. Lets tests observe the busy state. */
   delayMs?: number
+  waitFor?: Promise<void>
   /** Respond with this HTTP status and an API error body instead of a message. */
   status?: number
 }
@@ -108,6 +109,7 @@ export class FakeAnthropic {
     if (req.method === 'POST' && path === '/v1/messages') {
       const turn = this.responder?.(body) ??
         this.queue.shift() ?? { blocks: [{ type: 'text', text: 'OK from fake Claude.' }] }
+      if (turn.waitFor) await turn.waitFor
       if (turn.delayMs) await new Promise((resolve) => setTimeout(resolve, turn.delayMs))
       if (turn.status && turn.status >= 400) {
         res.writeHead(turn.status, { 'content-type': 'application/json' })

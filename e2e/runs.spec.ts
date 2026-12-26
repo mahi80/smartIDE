@@ -336,10 +336,15 @@ test.describe('background runs', () => {
         { id: 'review', title: 'Check report', task: 'Check the report', owns: ['test.py'], dependsOn: ['report'] }
       ]
     }
+    let finishReport!: () => void
+    const schedulingResumed = new Promise<void>((resolve) => { finishReport = resolve })
     fake.responder = (body) => {
       if (!body.stream) return { blocks: [{ type: 'text', text: JSON.stringify(plan) }] }
       if (firstUserText(body).includes('Write report.py') && !lastIsToolResult(body)) {
-        return { blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'report.py', content: 'print("report")\n' } }] }
+        return {
+          waitFor: schedulingResumed,
+          blocks: [{ type: 'tool_use', name: 'write_file', input: { path: 'report.py', content: 'print("report")\n' } }]
+        }
       }
       return { blocks: [{ type: 'text', text: 'Verdict: approve — no changes' }] }
     }
@@ -372,8 +377,14 @@ test.describe('background runs', () => {
     await expect(modal.getByTestId('final-plan-monitor')).toHaveCount(0)
     await modal.getByTestId('final-plan-run').click()
     await accept.click()
-    await modal.getByRole('button', { name: 'Pause new workers' }).click()
-    await modal.getByRole('button', { name: 'Resume scheduling' }).click()
+    const pause = modal.getByRole('button', { name: 'Pause new workers' })
+    try {
+      await pause.click()
+      await modal.getByRole('button', { name: 'Resume scheduling' }).click()
+      await expect(pause).toBeEnabled()
+    } finally {
+      finishReport()
+    }
     const integrate = modal.getByTestId('final-plan-integrate')
     await expect(integrate).toBeEnabled({ timeout: 60000 })
     await integrate.click()
