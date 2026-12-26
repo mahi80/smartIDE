@@ -1622,6 +1622,11 @@ body.resizing-y {
   border-radius: 8px;
 }
 
+.acceptance-row:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .acceptance-row.verified {
   border-left-color: #45c486;
 }
@@ -3971,6 +3976,47 @@ body.resizing-y {
 .ide-main .editor-pane {
   flex: 1;
 }
+
+.maya-guide-host {
+  flex: none;
+  max-height: 34%;
+  overflow: auto;
+}
+
+.maya-welcome, .maya-task {
+  padding: 6px 10px;
+  border-inline-start: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.maya-task-row {
+  display: flex;
+  align-items: center;
+  gap: 4px 6px;
+  flex-wrap: wrap;
+}
+
+.maya-task-row + .maya-task-row, .maya-task details { margin-top: 5px; }
+.maya-task p { margin: 5px 0; }
+.maya-task p:empty { margin: 0; }
+.maya-task summary { cursor: pointer; }
+.maya-welcome span { margin-inline-end: auto; }
+.maya-welcome button, .maya-task :is(button, select, summary) {
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+.maya-welcome :focus-visible, .maya-task :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.maya-task .maya-location { font-family: var(--mono); text-decoration: underline; }
+.maya-points { flex: 1 1 130px; min-width: 0; text-overflow: ellipsis; }
+.maya-voice { margin-inline-start: auto; }
+.editor-host .cm-maya-start { box-shadow: inset 3px 0 #d29922; }
+.editor-host .cm-maya-point { text-decoration: underline dotted; text-underline-offset: 3px; }
 
 .ide-main .editor-bar {
   justify-content: flex-end;
@@ -10339,7 +10385,7 @@ body.maya-resizing {
   color: #a9e3b3;
 }
 
-.maya-quick {
+.maya-quick:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;

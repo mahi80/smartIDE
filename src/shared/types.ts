@@ -135,6 +135,7 @@ export interface SettingsStatus {
   gitlabEnterpriseUrl: string
   gitlabEnterpriseTokenSource: 'env' | 'stored' | 'none'
   pgUrlSource: 'env' | 'stored' | 'none'
+  mayaPgHistory: boolean
   runtime: RuntimeKind
   wslDistro: string
   overlayClickThrough: boolean
@@ -569,6 +570,17 @@ export interface DesignSecondOpinionResult {
   canceled?: boolean
 }
 
+export interface LineRange {
+  fromLine: number
+  toLine: number
+}
+
+export interface TaskPoint extends LineRange {
+  text: string
+  behavior: boolean
+  design: LineRange | null
+}
+
 export interface DesignAskItem {
   text: string
   source: string
@@ -767,6 +779,14 @@ export interface MayaComplianceEntry {
   detail: string
   recommendation: string
   createdAt: number
+}
+
+export interface MayaSessionStatus {
+  root: string
+  selection: number
+  sessionId: string | null
+  history: { sessionId: string; savedAt: number }[]
+  archive: 'local' | 'postgres' | 'offline'
 }
 
 export interface MayaLiveState {
@@ -1618,6 +1638,15 @@ export interface AtlassianStatus {
   requestUrl: string
 }
 
+export type TrackerCreate = { site: string; title: string; details: string } & (
+  | { destination: 'Jira'; project: string; issueType: string }
+  | { destination: 'Confluence'; space: string; parent: string }
+)
+
+export type WorkDraft = TrackerCreate | { destination: 'Git'; origin: string; title: string; details: string }
+export type TrackerCreated = { id: string; url: string }
+export type RepositoryIssue = { number: number; title: string; details: string; url: string }
+
 export interface TrackerPost {
   site: string
   issue: string
@@ -2091,6 +2120,7 @@ export interface SmartIdeApi {
   designRevise(request: DesignReviseRequest): Promise<DesignReviseResult>
   designPlan(prompt: string, root?: string | null): Promise<DesignReviseResult>
   designSecondOpinion(request: DesignSecondOpinionRequest): Promise<DesignSecondOpinionResult>
+  taskPoints(brief: string, doc: string): Promise<TaskPoint[]>
   designAskCoverage(request: DesignAskCoverageRequest): Promise<DesignAskCoverage>
   designSources(root?: string | null): Promise<DesignSourceInfo[]>
   designAttachSources(root?: string | null): Promise<DesignSourcesResult>
@@ -2101,6 +2131,8 @@ export interface SmartIdeApi {
   onDesignBusy(callback: (busy: boolean) => void): () => void
   onDesignChanged(callback: (event: DesignChangedEvent) => void): () => void
   maya: {
+    evidence(root: string, focus: string, changes: boolean): Promise<string>
+    inspect(root: string, question: string, evidence: string): Promise<DesignReviseResult>
     ask(request: MayaAskRequest): Promise<MayaAnswerResult>
     checkGaps(request: MayaGapRequest): Promise<MayaGapResult>
     cancel(): Promise<unknown>
@@ -2108,8 +2140,11 @@ export interface SmartIdeApi {
     cancelGuide(): Promise<unknown>
     onDelta(callback: (delta: string) => void): () => void
     onShow(callback: () => void): () => void
+    selectProject(root: string | null, roots: string[]): Promise<MayaSessionStatus | null>
+    chooseSession(selection: number, sessionId: string): Promise<MayaSessionStatus | null>
     liveState(root?: string | null): Promise<MayaLiveState | null>
     onLiveState(callback: (state: MayaLiveState) => void): () => void
+    onArchiveChanged(callback: (enabled: boolean) => void): () => void
     refreshArchitect(root?: string | null): Promise<MayaLiveState | null>
     memoryCheckpoint(root?: string | null): Promise<MayaLiveState | null>
     publishSurface(snapshot: MayaSurfaceSnapshot): void
@@ -2241,6 +2276,7 @@ export interface SmartIdeApi {
     saveGitlabEnterpriseUrl(url: string): Promise<SaveResult>
     saveGitlabEnterpriseToken(key: string): Promise<SaveResult>
     savePgUrl(url: string): Promise<SaveResult>
+    saveMayaPgHistory(enabled: boolean): Promise<SaveResult>
     saveRuntime(runtime: RuntimeKind, distro: string): Promise<SaveResult>
     saveTeamLead(enabled: boolean): Promise<SaveResult>
     listModels(provider: Provider, refresh?: boolean): Promise<ModelListResult>
@@ -2406,6 +2442,10 @@ export interface SmartIdeApi {
     tasks(root: string, cursor?: string, issue?: string): Promise<{ issues: JiraTask[]; cursor?: string }>
     link(root: string, site: string, issue: string, pageId: string): Promise<AtlassianStatus>
     transitions(root: string, key: string): Promise<{ id: string; name: string }[]>
+    origin(root: string): Promise<string | null>
+    issue(root: string, origin: string, number: number): Promise<RepositoryIssue>
+    suggest(root: string, page: boolean, title: string, details: string): Promise<string>
+    create(root: string, draft: WorkDraft): Promise<TrackerCreated | null>
     post(root: string, update: TrackerPost): Promise<boolean>
   }
   plans: {

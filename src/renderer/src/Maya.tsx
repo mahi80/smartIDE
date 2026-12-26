@@ -6,7 +6,8 @@ import type {
   ReactNode
 } from 'react'
 import { createPortal } from 'react-dom'
-import type { EvalProgress, EvalReport, MayaGap, MayaLiveState, PlanInfo, RunInfo } from '../../shared/types'
+import type { EvalProgress, EvalReport, MayaGap, MayaLiveState, MayaSessionStatus, PlanInfo, RunInfo } from '../../shared/types'
+import { workRequest, type WorkRequest } from '../../shared/mayaWork'
 import { EvalPanel } from './EvalPanel'
 import { MarkdownLite } from './MarkdownLite'
 import { MayaGirl, MOOD_PALETTE } from './MayaAvatar'
@@ -298,10 +299,16 @@ function HistoryList({
 
 export function Maya({
   projectRoot,
-  chatPanel
+  projects,
+  chatPanel,
+  onWork,
+  onSessionChange
 }: {
+  onWork: (request: WorkRequest) => void
+  onSessionChange?: (session: MayaSessionStatus | null) => void
   projectRoot: string | null
-  chatPanel?: ReactNode
+  projects: { root: string }[]
+  chatPanel: (sessionId?: string) => ReactNode
 }): ReactElement {
   const [open, setOpen] = useState(false)
   const [memoryOn, setMemoryOn] = useState(true)
@@ -332,6 +339,10 @@ export function Maya({
   )
   const [designStreaming, setDesignStreaming] = useState(false)
   const [browserState, setBrowserState] = useState<MayaBrowserSnapshot | null>(null)
+  const [session, setSession] = useState<MayaSessionStatus | null>(null)
+  const [sessionError, setSessionError] = useState(false)
+  const [choosing, setChoosing] = useState(false)
+  const [priorId, setPriorId] = useState('')
   const [live, setLive] = useState<MayaLiveState | null>(null)
   const [liveBusy, setLiveBusy] = useState<'audit' | 'checkpoint' | null>(null)
   const [now, setNow] = useState(() => Date.now())
@@ -374,8 +385,9 @@ export function Maya({
   }, [])
 
   const refreshDesign = useCallback((): void => {
+    if (!projectRoot) return
     void window.smartide
-      .designDoc(projectRoot ?? undefined)
+      .designDoc(projectRoot)
       .then((doc) => setDesignChars(doc.text.length))
       .catch(() => undefined)
   }, [projectRoot])
@@ -485,35 +497,63 @@ export function Maya({
 
   useEffect(() => {
     refreshDesign()
-    return window.smartide.onDesignChanged((event) => setDesignChars(event.chars))
+    return window.smartide.onDesignChanged(refreshDesign)
   }, [refreshDesign])
 
   useEffect(() => window.smartide.maya.onShow(() => setHidden(false)), [])
 
+  const roots = JSON.stringify(projects.map((tree) => tree.root))
   useEffect(() => {
-    const api = window.smartide.maya
-    const accept = (state: MayaLiveState | null): void => {
-      if (!state) return
-      if (projectRoot && state.root && !sameProjectRoot(state.root, projectRoot)) return
-      setLive(state)
+    let current = true
+    void window.smartide.maya.selectProject(projectRoot, JSON.parse(roots))
+      .then((next) => {
+        if (!current) return
+        setSession(next)
+        setSessionError(Boolean(projectRoot && !next))
+      })
+      .catch(() => { if (current) setSessionError(true) })
+    return () => { current = false }
+  }, [projectRoot, roots])
+
+  const chooseSession = async (id: string): Promise<void> => {
+    if (!session || choosing) return
+    setChoosing(true)
+    try {
+      const next = await window.smartide.maya.chooseSession(session.selection, id)
+      if (next) setSession(next)
+      setSessionError(!next)
+    } catch {
+      setSessionError(true)
+    } finally {
+      setChoosing(false)
     }
-    const off = api.onLiveState(accept)
+  }
+
+  const [archiveOverride, setArchiveOverride] = useState<MayaSessionStatus['archive'] | null>(null)
+  useEffect(() => window.smartide.maya.onArchiveChanged((enabled) => {
+    setArchiveOverride(enabled ? 'postgres' : 'local')
+  }), [])
+  const archive = archiveOverride ?? session?.archive
+  const sessionId = session?.sessionId
+  useEffect(() => { onSessionChange?.(session) }, [session, onSessionChange])
+  useEffect(() => {
     setLive(null)
-    void api
-      .liveState(projectRoot ?? undefined)
-      .then(accept)
-      .catch(() => undefined)
-    return off
-  }, [projectRoot])
+    if (!projectRoot || !sessionId) return
+    let current = true
+    const accept = (state: MayaLiveState | null): void => {
+      if (!current || !state?.root || state.sessionId !== sessionId || !sameProjectRoot(state.root, projectRoot)) return
+      setLive((previous) => previous && previous.updatedAt > state.updatedAt ? previous : state)
+    }
+    const off = window.smartide.maya.onLiveState(accept)
+    void window.smartide.maya.liveState(projectRoot).then(accept).catch(() => undefined)
+    return () => { current = false; off() }
+  }, [projectRoot, sessionId])
 
   const auditArchitect = useCallback((): void => {
     const api = window.smartide.maya
     setLiveBusy('audit')
     void api
       .refreshArchitect(projectRoot ?? undefined)
-      .then((state) => {
-        if (state) setLive(state)
-      })
       .catch(() => undefined)
       .finally(() => setLiveBusy(null))
   }, [projectRoot])
@@ -523,9 +563,6 @@ export function Maya({
     setLiveBusy('checkpoint')
     void api
       .memoryCheckpoint(projectRoot ?? undefined)
-      .then((state) => {
-        if (state) setLive(state)
-      })
       .catch(() => undefined)
       .finally(() => setLiveBusy(null))
   }, [projectRoot])
@@ -995,6 +1032,12 @@ export function Maya({
     if (!text || busyRef.current) return
     setDraft('')
     pushItem({ id: newId(), kind: 'user', text })
+    const work = sessionId && workRequest(text)
+    if (work) {
+      onWork(work)
+      say('I opened a local draft. Review it before sending anything.')
+      return
+    }
     const intent = interpretMayaMessage(text)
     if (intent === 'status') {
       sayStatus()
@@ -1292,7 +1335,7 @@ export function Maya({
   }
 
   const onComposeKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       submit(draft)
     }
@@ -1410,6 +1453,9 @@ export function Maya({
   if (hidden) return <></>
 
   const viewsAvailable = memoryOn && interviewOn
+  const needsChoice = Boolean(session && !sessionId)
+  const headline = !projectRoot ? 'No project open' : needsChoice ? 'Choose a session to start monitoring' : status.headline
+  const badge = needsChoice ? '?' : palette.badge
   const surfaceSignals = status.signals.filter((signal) => signal.source === 'surface')
   const findings = live?.architect.findings.filter((finding) => finding.status === 'open') ?? []
   return (
@@ -1421,7 +1467,7 @@ export function Maya({
         data-mood={status.mood}
         aria-label="Maya assistant"
         aria-expanded={open}
-        title={`Maya: ${status.headline}`}
+        title={`Maya: ${headline}`}
         onPointerDown={onAvatarPointerDown}
         onDragStart={(event) => event.preventDefault()}
         onClick={onAvatarClick}
@@ -1429,9 +1475,9 @@ export function Maya({
         <span className="maya-avatar-frame">
           <MayaGirl mood={status.mood} size={52} />
         </span>
-        {palette.badge && (
+        {badge && (
           <span className="maya-badge" aria-hidden="true">
-            {palette.badge}
+            {badge}
           </span>
         )}
       </button>
@@ -1457,7 +1503,7 @@ export function Maya({
               </span>
               <div className="maya-heading">
                 <strong>Maya</strong>
-                <span className="maya-headline">{status.headline}</span>
+                <span className="maya-headline">{headline}</span>
               </div>
               <button
                 type="button"
@@ -1537,7 +1583,9 @@ export function Maya({
                   className="maya-panel-view maya-panel-chat"
                   hidden={tab !== 'chat'}
                 >
-                  {chatPanel}
+                  {projectRoot && !sessionId ? (
+                    <p className="maya-empty">Open a session in the Agent tab to start chatting.</p>
+                  ) : chatPanel(sessionId ?? undefined)}
                 </div>
                 <div className="maya-panel-view maya-panel-eval" hidden={tab !== 'eval'}>
                   <EvalPanel
@@ -1555,16 +1603,52 @@ export function Maya({
             <div className="maya-agent-view" hidden={viewsAvailable && tab !== 'agent'}>
               <div className="maya-monitor" role="region" aria-label="Maya monitor" tabIndex={0}>
                 <p className="maya-speech" aria-live="polite">
-                  {status.speech}
+                  {!projectRoot ? 'No project open. Open a folder to start a Maya session.'
+                    : sessionError ? 'Maya could not open this session. Reopen the project to retry.'
+                    : !session ? 'Opening workspace…'
+                    : !sessionId ? 'Resume a previous session or start fresh. Saved history will be kept.'
+                    : status.speech}
                 </p>
-                <section className="maya-see" aria-label="What Maya sees">
+                {session && !sessionId && (
+                  <section className="maya-architect" aria-label="Maya session">
+                    <h2 className="maya-arch-title">Previous session</h2>
+                    {session.history.length > 1 ? (
+                      <select
+                        aria-label="Saved Maya sessions"
+                        value={priorId || session.history[0].sessionId}
+                        onChange={(event) => setPriorId(event.target.value)}
+                        disabled={choosing}
+                      >
+                        {session.history.map(({ sessionId: id, savedAt }) => (
+                          <option key={id} value={id}>{new Date(savedAt).toLocaleString()}</option>
+                        ))}
+                      </select>
+                    ) : <p className="maya-arch-summary">{new Date(session.history[0].savedAt).toLocaleString()}</p>}
+                    <div className="maya-arch-actions">
+                      <button type="button" className="ghost" disabled={choosing}
+                        onClick={() => void chooseSession(priorId || session.history[0].sessionId)}>
+                        Resume previous session
+                      </button>
+                      <button type="button" className="ghost" disabled={choosing}
+                        onClick={() => void chooseSession('fresh')}>
+                        Start fresh
+                      </button>
+                    </div>
+                  </section>
+                )}
+                {sessionId && <div className="maya-arch-actions">
+                  <button type="button" className="ghost" onClick={() => onWork({ intent: 'Explore', goal: draft })}>Project guide</button>
+                  <button type="button" className="ghost" onClick={() => onWork({ intent: 'Review changes', goal: draft })}>Review changes</button>
+                  <button type="button" className="ghost" onClick={() => onWork({ intent: 'Add a feature', goal: draft, tracker: 'links' })}>Tickets &amp; pages</button>
+                </div>}
+                {sessionId && <section className="maya-see" aria-label="What Maya sees">
                   <h2 className="maya-see-title">What I see</h2>
                   <SignalList signals={status.signals.filter((signal) => !signal.source)} />
                   {live?.surface && surfaceSignals.length > 0 && (
                     <SurfaceSummary surface={live.surface} signals={surfaceSignals} />
                   )}
-                </section>
-                <section className="maya-architect" aria-label="Tech architect review">
+                </section>}
+                {sessionId && <section className="maya-architect" aria-label="Tech architect review">
                   <div className="maya-arch-head">
                     <h2 className="maya-arch-title">Tech architect</h2>
                     <span className={`maya-arch-verdict verdict-${live?.architect.verdict ?? 'idle'}`}>
@@ -1596,6 +1680,8 @@ export function Maya({
                       semantic · {live.memory.checkpoints} checkpoints · last checkpoint{' '}
                       {formatClock(live.memory.lastCheckpointAt)} · {live.memory.journey} journey events ·{' '}
                       {live.memory.compliance} compliance entries
+                      {archive === 'postgres' && ' · PostgreSQL archive on close'}
+                      {archive === 'offline' && ' · PostgreSQL unavailable, saved locally'}
                     </div>
                   )}
                   <div className="maya-arch-actions">
@@ -1631,9 +1717,9 @@ export function Maya({
                       <HistoryList label="Compliance log" entries={live.compliance} />
                     </>
                   )}
-                </section>
+                </section>}
               </div>
-            <div className="maya-quick">
+            <div className="maya-quick" hidden={!sessionId}>
               <button
                 type="button"
                 className="ghost"
@@ -1685,7 +1771,8 @@ export function Maya({
             >
               <textarea
                 aria-label="Ask Maya"
-                placeholder="Ask Maya: what's missing? what's running?"
+                disabled={Boolean(projectRoot && !sessionId)}
+                placeholder={projectRoot && !sessionId ? 'Open a session to ask Maya' : "Ask Maya: what's missing? what's running?"}
                 value={draft}
                 rows={2}
                 onChange={(event) => setDraft(event.target.value)}

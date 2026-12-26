@@ -214,6 +214,8 @@ test.describe('background runs', () => {
         const path = url.pathname
         if (options?.method === 'POST') {
           posts.push(path + ' ' + options.body)
+          if (path === '/rest/api/3/issue') return Response.json({ key: 'TEST-3' }, { status: 201 })
+          if (path === '/wiki/api/v2/pages') return Response.json({ id: '9876' }, { status: 201 })
           return new Response(null, { status: 204 })
         }
         const fields = { summary: 'Test reports', status: { name: 'Open' }, description: { type: 'text', text: 'Add CSV' } }
@@ -221,8 +223,8 @@ test.describe('background runs', () => {
         if (path.endsWith('/jql')) return Response.json({ issues: [{ key: 'TEST-1', fields }] })
         if (path.endsWith('/issue/TEST-2')) return Response.json({ key: 'TEST-2', fields })
         if (path.endsWith('/transitions')) return Response.json({ transitions: [{ id: '31', name: 'In review' }] })
-        if (path.endsWith('/spaces')) return Response.json({ results: [{ key: 'DEV', homepageId: '1234' }] })
-        if (path.endsWith('/pages/1234')) return Response.json({ title: 'Release log' })
+        if (path.endsWith('/spaces')) return Response.json({ results: [{ key: 'DEV', id: '99', homepageId: '1234' }] })
+        if (path.endsWith('/pages/1234')) return Response.json({ title: 'Release log', spaceId: '99' })
         throw new Error('Unexpected fixture path')
       }
     })
@@ -279,6 +281,39 @@ test.describe('background runs', () => {
     expect(posts).toHaveLength(2)
     expect(posts[0]).toMatch(/TEST-2\/transitions .*PR #42.*CSV export verified/)
     expect(posts[1]).toMatch(/footer-comments .*1234.*PR #42.*CSV export verified/)
+    const action = tracker.getByLabel('Tracker action')
+    await action.selectOption('Jira')
+    await expect(tracker.getByLabel('Issue description')).toHaveValue(/Original goal[\s\S]*Add CSV/)
+    await expect(tracker.getByLabel('Project key')).toHaveValue('TEST')
+    await tracker.getByLabel('Title').fill('Export reports')
+    await click('Review issue')
+    await expect(tracker.getByRole('status')).toContainText('/browse/TEST-3')
+    await action.selectOption('Confluence')
+    await tracker.getByLabel('Space key').fill('DEV')
+    await tracker.getByLabel('Parent page').fill('1234')
+    await tracker.getByLabel('Page content').fill('A < B & C')
+    expect(await tracker.locator('fieldset').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await tracker.screenshot({ path: info.outputPath('page-draft.png') })
+    await click('Review page')
+    await expect(tracker.getByRole('status')).toContainText('/wiki/spaces/DEV/pages/9876')
+    const created = await recorded()
+    expect(created.confirmations[3]).toContain('Jira project TEST')
+    expect(created.confirmations[4]).toContain('parent page 1234')
+    expect(created.posts[2]).toMatch(/issue .*Export reports.*Add CSV/)
+    expect(created.posts[3]).toContain('A &lt; B &amp; C')
+    await smart.app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => new Promise((resolve) => {
+        Object.assign(globalThis, { finishConfirmation: () => resolve({ response: 1, checkboxChecked: false }) })
+      })
+    })
+    await tracker.getByLabel('Title').fill('Second page')
+    await click('Review page')
+    await expect.poll(() => smart.app.evaluate(() => !!(globalThis as any).finishConfirmation)).toBe(true)
+    await page.evaluate(dir => window.smartide.tracker.connect(dir, { site: 'fixture.atlassian.net', email: 'second@example.invalid', token: 'fixture-only' }), root)
+    await smart.app.evaluate(() => (globalThis as any).finishConfirmation())
+    await expect(tracker.getByRole('alert')).toContainText('Workspace links changed')
+    expect((await recorded()).posts).toHaveLength(4)
+    await action.selectOption('links')
     await click('Disconnect')
     await expect(tracker.getByLabel('API token')).toHaveValue('')
     await page.keyboard.press('Escape')
@@ -361,6 +396,106 @@ test.describe('background runs', () => {
     expect(gitOut(root, 'rev-parse', 'HEAD').trim()).toBe(moved)
     expect(gitOut(root, 'status', '--porcelain')).toBe('')
     await modal.getByTestId('final-plan-close').click()
+  })
+
+  test('guided delivery accepts editable suggestions and recovers a nine-person plan after cutoffs', async ({ smart, fake }, info) => {
+    const root = makeProject({ 'catalog.txt': 'Example abstracts' }, { git: true })
+    const page = smart.ide
+    await page.setViewportSize({ width: 1280, height: 850 })
+    await openProject(smart, root)
+    await page.evaluate((scope) => window.smartide.designSave('## Evidence\nFR-1: Show the matching abstracts.', scope), root)
+    const roles = ['frontend', 'backend', 'ux', 'data', 'ai', 'operations', 'security', 'docs', 'qa']
+    const suggestions = [
+      { question: 'Who will use the review?', suggestion: 'Start with research staff only.' },
+      { question: 'How many matches?', suggestion: 'Show the ten closest abstracts first.' },
+      { question: 'Where should results go?', suggestion: 'Export an example report.' }
+    ]
+    const brief = { summary: 'Review evidence for a claim.', questions: suggestions, roles,
+      outcomes: ['Show the matching abstracts.'], checkpoints: ['Confirm review scope.'], parallel: 2 }
+    const contracts = [{ path: 'results.txt', summary: 'Evidence', content: 'Result: id, excerpt' }]
+    const steps = roles.map((id, i) => ({ id, title: `Review ${id}`, task: 'Short outline', model: 'override',
+      designRef: 'Evidence', owns: [`${id}/`], requirements: i ? [] : ['FR-1'], dependsOn: i ? ['frontend'] : [] }))
+    const batches: string[][] = []
+    const prompts: string[] = []
+    let discovery = 0
+    let reviews = 0
+    fake.responder = (body) => {
+      if (body.stream) return undefined
+      const prompt = firstUserText(body)
+      const system = String(body.system)
+      prompts.push(prompt)
+      const json = (value: unknown) => ({ blocks: [{ type: 'text' as const, text: JSON.stringify(value) }] })
+      const cutoff = { blocks: [], stopReason: 'max_tokens' as const }
+      if (system.startsWith('You are Maya, the user')) {
+        if (JSON.parse(prompt).review) return ++reviews <= 2 ? cutoff : json({ ...brief, questions: [], checkpoints: [] })
+        return ++discovery === 1 ? cutoff : json(brief)
+      }
+      if (system.includes('Outline stage:')) return json({ title: 'Evidence review', contracts, steps })
+      if (system.includes('Task detail stage:')) {
+        const ids = JSON.parse(prompt.split('Requested IDs: ')[1]) as string[]
+        batches.push(ids)
+        return json({ steps: [...ids].reverse().map((id) => ({ id, task: `Check the evidence for ${id}`, owns: ['wrong'] })) })
+      }
+      return cutoff
+    }
+    await page.locator('.design-tabs').getByRole('button', { name: 'Plan', exact: true }).click()
+    await page.locator('.design-plan').getByRole('button', { name: 'Build with Maya', exact: true }).click()
+    const guide = page.getByTestId('maya-guide')
+    await guide.getByLabel('Your idea').fill('Build a web portal with an API for scientific claim review.')
+    await guide.getByRole('button', { name: 'Ask Maya' }).click()
+    const [first, second, third] = suggestions.map(({ question }) => guide.getByRole('textbox', { name: question }))
+    const prepare = guide.getByRole('button', { name: 'Prepare my plan' })
+    await expect(first).toHaveAttribute('placeholder', suggestions[0].suggestion)
+    await expect(first).toHaveValue('')
+    await expect(prepare).toBeDisabled()
+    await page.screenshot({ path: info.outputPath('answers-desktop.png') })
+    await page.setViewportSize({ width: 420, height: 650 })
+    await page.screenshot({ path: info.outputPath('answers-compact.png') })
+    expect(await guide.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await first.press('Shift+Tab')
+    await expect(first).toHaveValue('')
+    await first.press('Tab')
+    await expect(first).toBeFocused()
+    await expect(first).toHaveValue(suggestions[0].suggestion)
+    const edited = 'Start with invited reviewers only.'
+    await first.fill(edited)
+    await first.press('Tab')
+    await expect(first).not.toBeFocused()
+    await expect(first).toHaveValue(edited)
+    await guide.getByRole('button', { name: 'Use suggestion: How many matches?' }).click()
+    await expect(second).toHaveValue(suggestions[1].suggestion)
+    await expect(second).toBeFocused()
+    await third.press('Escape')
+    await third.press('Tab')
+    await expect(third).toHaveValue('')
+    await expect(third).not.toBeFocused()
+    await expect(prepare).toBeDisabled()
+    await third.fill('Local preview only.')
+    await prepare.click()
+    await expect(guide.getByRole('alert')).toContainText('output limit')
+    await expect(first).toHaveValue(edited)
+    await expect(second).toHaveValue(suggestions[1].suggestion)
+    const history = () => page.evaluate((scope) => window.smartide.plans.history(scope), root)
+    expect((await history()).versions).toHaveLength(0)
+    await page.setViewportSize({ width: 1280, height: 850 })
+    await prepare.click()
+    await expect(page.getByTestId('final-plan-task')).toHaveCount(roles.length, { timeout: 30000 })
+    const { versions, builds } = await history()
+    expect(versions).toHaveLength(1)
+    expect(builds).toEqual([])
+    const plan = versions[0].plan
+    expect(plan.team?.answers).toEqual([edited, suggestions[1].suggestion, 'Local preview only.'])
+    expect(plan.team?.brief.checkpoints).toContain('Confirm review scope.')
+    expect(prompts.join(' ')).not.toContain(suggestions[2].suggestion)
+    expect(batches).toEqual([roles.slice(0, 3), roles.slice(3, 6), roles.slice(6)])
+    expect(plan.contracts).toEqual(contracts)
+    expect(plan.steps.map((s) => s.id)).toEqual(roles)
+    expect(plan.steps.map((s) => s.task)).toEqual(roles.map((id) => `Check the evidence for ${id}`))
+    expect(plan.steps[0].requirements).toEqual(['FR-1'])
+    expect(plan.steps[4].owns).toEqual(['ai/'])
+    expect(plan.steps[4].dependsOn).toEqual(['frontend'])
+    expect(plan.steps.at(-1)?.dependsOn).toEqual(roles.slice(0, -1))
+    expect(plan.steps.every((s) => !s.model && !s.provider && !s.subagent)).toBe(true)
   })
 
   function mockGuidedBooking(fake: FakeAnthropic, confirmation: string) {

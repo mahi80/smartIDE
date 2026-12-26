@@ -65,6 +65,7 @@ export const teamRoles: Record<TeamRole, { name: string; responsibility: string 
 export interface DiscoveryBrief {
   summary: string
   questions: string[]
+  suggestedAnswers?: string[]
   outcomes: string[]
   risks: string[]
   roles: TeamRole[]
@@ -78,13 +79,13 @@ function text(value: unknown, limit: number): string {
   return value.replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, limit).trimEnd()
 }
 
-function lines(value: unknown, count: number, length: number, required: string[] = [], exclude?: RegExp): string[] {
+function lines(value: unknown, count: number, length: number, required: string[] = []): string[] {
   const result = new Set(required)
   if (Array.isArray(value)) {
     for (const item of value) {
       if (result.size >= count) break
       const line = text(item, length)
-      if (line && !exclude?.test(line)) result.add(line)
+      if (line) result.add(line)
     }
   }
   return [...result]
@@ -184,9 +185,22 @@ export function normalizeDiscovery(raw: unknown, ask: string, mode: TeamMode): D
   const roles = workers(model.roles, required, web, server)
   const requested = typeof model.parallel === 'number' && Number.isFinite(model.parallel) ? Math.floor(model.parallel) : 1
 
+  const questions: string[] = []
+  const suggestedAnswers: string[] = []
+  if (Array.isArray(model.questions)) {
+    for (const item of model.questions) {
+      const pair = item && typeof item === 'object' ? item as Record<string, unknown> : null
+      const question = text(pair ? pair.question : item, 200)
+      if (!question || technicalQuestion.test(question) || questions.includes(question)) continue
+      questions.push(question)
+      suggestedAnswers.push(text(pair?.suggestion, 240))
+      if (questions.length === 4) break
+    }
+  }
   return {
     summary,
-    questions: lines(model.questions, 4, 200, [], technicalQuestion),
+    questions,
+    ...(suggestedAnswers.some(Boolean) ? { suggestedAnswers } : {}),
     outcomes,
     risks: lines(model.risks, 8, 200, risks),
     roles,

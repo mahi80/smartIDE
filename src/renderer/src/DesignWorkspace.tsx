@@ -31,6 +31,9 @@ import { DesignAskPanels, type DesignAskPanelKey } from './DesignAskPanels'
 import { DesignReviewPanel } from './DesignReviewPanel'
 import { readPlanPrompt, sameProjectRoot, writePlanPrompt } from './designScope'
 import FinalPlan from './FinalPlan'
+import { MayaWork, type WorkContext } from './MayaWork'
+import { MayaTaskGuide, type GuideContext } from './MayaTaskGuide'
+import { nextAcceptanceRow } from '../../shared/taskGuidance'
 
 interface DesignChatItem {
   id: number
@@ -266,6 +269,13 @@ function AcceptanceRows({
             key={row.requirementId}
             className={`acceptance-row ${row.status}`}
             data-requirement={row.requirementId}
+            tabIndex={editable ? undefined : -1}
+            ref={!editable && focusId === row.requirementId ? (element) => {
+              if (!element) return
+              element.focus()
+              element.scrollIntoView({ block: 'nearest' })
+              onFocusHandled?.()
+            } : undefined}
           >
             <div className="acceptance-row-head">
               <span className="acceptance-id">{row.requirementId}</span>
@@ -505,14 +515,19 @@ function DesignChatSection({
 export function DesignWorkspace({
   variant = 'sheet',
   onClose,
-  projectRoot
+  projectRoot,
+  guide,
+  work
 }: {
+  work?: WorkContext
+  guide?: GuideContext
   variant?: 'sheet' | 'embedded'
   onClose?: () => void
   projectRoot: string | null
 }): ReactElement {
   const [designDoc, setDesignDoc] = useState<DesignDoc | null>(null)
   const [designDraft, setDesignDraft] = useState('')
+  const workspaceRef = useRef<HTMLDivElement>(null)
   const [designError, setDesignError] = useState<string | null>(null)
   const [designSaving, setDesignSaving] = useState(false)
   const [designStatus, setDesignStatus] = useState<string | null>(null)
@@ -528,6 +543,7 @@ export function DesignWorkspace({
   const [acceptanceOpen, setAcceptanceOpen] = useState(false)
   const [finalOpen, setFinalOpen] = useState(false)
   const [startGuided, setStartGuided] = useState(false)
+  const [taskPlan, setTaskPlan] = useState<{ goal: string; mode: 'business' | 'enterprise' } | null>(null)
   const matrixRequest = useRef(0)
   const [reviewRunning, setReviewRunning] = useState(false)
   const [reviewError, setReviewError] = useState<string | null>(null)
@@ -1303,7 +1319,49 @@ export function DesignWorkspace({
   }
 
   return (
-    <div className={`design-workspace ${variant === 'sheet' ? 'in-sheet' : 'embedded'}`}>
+    <div ref={workspaceRef} className={`design-workspace ${variant === 'sheet' ? 'in-sheet' : 'embedded'}`}>
+      {work && createPortal(<MayaWork context={work} canPlan={!!designDoc && !designDirty && !designWorking && !designSaving}
+        onPlan={(goal, mode) => {
+          setTaskPlan({ goal, mode })
+          setStartGuided(true)
+          setFinalOpen(true)
+        }} />, document.body)}
+      {guide && createPortal(
+        <MayaTaskGuide key={`${guide.brief.path}:${guide.session ?? ''}`} brief={guide.brief}
+          doc={designDoc ? designDraft : null} error={!designDoc ? designError : null}
+          busy={designWorking || designSaving} dirty={designDirty}
+          matrix={matrixBaseValid && !matrixError && !matrixLoading ? matrix : null}
+          review={reviewStale ? 'stale' : review?.verdict}
+          canAsk={!designAsk.trim()} onPlan={(scope, focus) => {
+            setTaskPlan({ goal: [planPrompt.trim(), focus].filter(Boolean).join('\n\n'), mode: scope === 'Enterprise' ? 'enterprise' : 'business' })
+            setStartGuided(true)
+            setFinalOpen(true)
+          }} onAction={(action, range, question) => {
+            guide.openDock()
+            if (action === 'build') { setFinalOpen(true); return }
+            if (action === 'acceptance') {
+              selectDesignTab('acceptance')
+              setFocusRequirementId(nextAcceptanceRow(matrixBaseValid && !matrixError ? matrix : null)?.requirementId ?? null)
+              return
+            }
+            selectDesignTab('design')
+            if (action === 'ask' && question && !designAsk.trim()) {
+              setDesignChatMode('ask')
+              setDesignAsk(question)
+            }
+            window.requestAnimationFrame(() => {
+              const field = workspaceRef.current?.querySelector<HTMLTextAreaElement>(
+                action === 'ask' ? '.design-chat-input textarea' : '.design-doc')
+              if (!field) return
+              field.focus()
+              if (!range || action !== 'design' || field.value !== designDraft.replace(/\r\n?/g, '\n')) return
+              const lines = field.value.split('\n')
+              const start = lines.slice(0, range.fromLine - 1).reduce((n, line) => n + line.length + 1, 0)
+              field.setSelectionRange(start, start + lines.slice(range.fromLine - 1, range.toLine).join('\n').length)
+            })
+          }} />,
+        guide.host
+      )}
       <div className={variant === 'sheet' ? 'sheet-head' : 'design-embedded-head'}>
         {variant === 'sheet' && <h2>Design document</h2>}
         {projectRoot && (
@@ -1401,8 +1459,9 @@ export function DesignWorkspace({
         </button>
       </div>
       {finalOpen && projectRoot && createPortal(
-        <FinalPlan root={projectRoot} prompt={planPrompt} dirty={designDirty} startGuided={startGuided}
-          onClose={() => { setFinalOpen(false); setStartGuided(false) }} />,
+        <FinalPlan root={projectRoot} prompt={taskPlan?.goal ?? planPrompt} teamMode={taskPlan?.mode}
+          dirty={designDirty} startGuided={startGuided}
+          onClose={() => { setFinalOpen(false); setStartGuided(false); setTaskPlan(null) }} />,
         document.body
       )}
       {!projectRoot ? (
@@ -1591,7 +1650,8 @@ export function DesignWorkspace({
               which requirement IDs each step satisfies.
             </p>
           ) : matrix ? (
-            <AcceptanceRows matrix={matrix} />
+            <AcceptanceRows matrix={matrix} focusId={matrixLoading || matrixError ? null : focusRequirementId}
+              onFocusHandled={() => setFocusRequirementId(null)} />
           ) : null}
         </div>
       ) : (

@@ -72,6 +72,7 @@ import type {
   MayaGapResult,
   MayaGuideRequest,
   MayaLiveState,
+  MayaSessionStatus,
   MayaSurfaceSnapshot,
   Mode,
   ModelListResult,
@@ -205,6 +206,7 @@ contextBridge.exposeInMainWorld('smartide', {
     ipcRenderer.invoke(IPC.designPlan, prompt, root ?? null) as Promise<DesignReviseResult>,
   designSecondOpinion: (request: DesignSecondOpinionRequest) =>
     ipcRenderer.invoke(IPC.designSecondOpinion, request) as Promise<DesignSecondOpinionResult>,
+  taskPoints: (brief: string, doc: string) => ipcRenderer.invoke(IPC.taskPoints, brief, doc),
   designAskCoverage: (request: DesignAskCoverageRequest) =>
     ipcRenderer.invoke(IPC.designAskCoverage, request) as Promise<DesignAskCoverage>,
   designSources: (root?: string | null) =>
@@ -222,6 +224,8 @@ contextBridge.exposeInMainWorld('smartide', {
   onDesignChanged: (callback: (event: DesignChangedEvent) => void) =>
     subscribe(IPC.designChanged, callback),
   maya: {
+    evidence: (root: string, focus: string, changes: boolean) => ipcRenderer.invoke(IPC.mayaEvidence, root, focus, changes),
+    inspect: (root: string, question: string, evidence: string) => ipcRenderer.invoke(IPC.mayaInspect, root, question, evidence),
     ask: (request: MayaAskRequest) =>
       ipcRenderer.invoke(IPC.mayaAsk, request) as Promise<MayaAnswerResult>,
     checkGaps: (request: MayaGapRequest) =>
@@ -232,10 +236,16 @@ contextBridge.exposeInMainWorld('smartide', {
     cancelGuide: () => ipcRenderer.invoke(IPC.mayaGuideCancel),
     onDelta: (callback: (delta: string) => void) => subscribe(IPC.mayaDelta, callback),
     onShow: (callback: () => void) => subscribe(IPC.mayaShow, callback),
+    selectProject: (root: string | null, roots: string[]) =>
+      ipcRenderer.invoke(IPC.mayaSelectProject, root, roots) as Promise<MayaSessionStatus | null>,
+    chooseSession: (selection: number, sessionId: string) =>
+      ipcRenderer.invoke(IPC.mayaChooseSession, selection, sessionId) as Promise<MayaSessionStatus | null>,
     liveState: (root?: string | null) =>
       ipcRenderer.invoke(IPC.mayaLiveStateGet, root ?? null) as Promise<MayaLiveState | null>,
     onLiveState: (callback: (state: MayaLiveState) => void) =>
       subscribe(IPC.mayaLiveState, callback),
+    onArchiveChanged: (callback: (enabled: boolean) => void) =>
+      subscribe(IPC.mayaArchiveChanged, callback),
     refreshArchitect: (root?: string | null) =>
       ipcRenderer.invoke(IPC.mayaArchitectRefresh, root ?? null) as Promise<MayaLiveState | null>,
     memoryCheckpoint: (root?: string | null) =>
@@ -444,6 +454,8 @@ contextBridge.exposeInMainWorld('smartide', {
       ipcRenderer.invoke(IPC.settingsSaveGitlabEnterpriseUrl, url) as Promise<SaveResult>,
     saveGitlabEnterpriseToken: (key: string) =>
       ipcRenderer.invoke(IPC.settingsSaveGitlabEnterpriseToken, key) as Promise<SaveResult>,
+    saveMayaPgHistory: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.settingsMayaPgHistory, enabled) as Promise<SaveResult>,
     savePgUrl: (url: string) =>
       ipcRenderer.invoke(IPC.settingsSavePgUrl, url) as Promise<SaveResult>,
     saveRuntime: (runtime: RuntimeKind, distro: string) =>
@@ -609,6 +621,10 @@ contextBridge.exposeInMainWorld('smartide', {
     onLinuxEnded: (callback: () => void) => subscribe(IPC.audioLinuxEnded, callback)
   },
   tracker: {
+    origin: (root: string) => ipcRenderer.invoke(IPC.trackerOrigin, root),
+    issue: (root: string, origin: string, number: number) => ipcRenderer.invoke(IPC.trackerIssue, root, origin, number),
+    suggest: (root: string, page: boolean, title: string, details: string) => ipcRenderer.invoke(IPC.trackerSuggest, root, page, title, details),
+    create: (root: string, draft: import('../shared/types').WorkDraft) => ipcRenderer.invoke(IPC.trackerCreate, root, draft),
     status: (root: string) => ipcRenderer.invoke(IPC.trackerStatus, root),
     connect: (root: string, login: { site: string; email: string; token: string } | null) => ipcRenderer.invoke(IPC.trackerConnect, root, login),
     tasks: (root: string, cursor?: string, issue?: string) => ipcRenderer.invoke(IPC.trackerTasks, root, cursor, issue),

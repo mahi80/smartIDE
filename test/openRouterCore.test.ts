@@ -256,6 +256,10 @@ test('openRouterCompletionText reads string and part-array content and maps fail
 
 test('openRouterCompletionResult flags truncated output when finish_reason is length', () => {
   assert.deepEqual(
+    openRouterCompletionResult({ choices: [{ message: { content: null }, finish_reason: 'length' }] }),
+    { text: '', truncated: true }
+  )
+  assert.deepEqual(
     openRouterCompletionResult({
       choices: [{ message: { content: '{"steps":[{"id":"a"' }, finish_reason: 'length' }]
     }),

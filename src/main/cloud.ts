@@ -12,6 +12,7 @@ import type {
 import { cloudFamily, cloudLabel } from '../shared/cloudHostCore'
 import { gitBinary } from './binaries'
 import { githubCreateRepoPayload, gitlabCreateProjectPayload } from './cloudCore'
+import { requestRepositoryIssue } from './cloudIssues'
 import { logError } from './log'
 import { cleanChildEnv } from './childEnv'
 import { gitAuthEnvFor, type EnterpriseHosts } from './gitRemote'
@@ -411,6 +412,15 @@ export interface RemoteRef {
   host: CloudProvider
   owner: string
   repo: string
+}
+
+export async function repositoryIssue(
+  remote: RemoteRef,
+  input: number | { title: string; details: string },
+  allowlist: string[],
+  send: typeof fetch = fetch
+): Promise<{ number: number; title: string; details: string; url: string }> {
+  return requestRepositoryIssue(remote, input, allowlist, { apiBase, tokenFor, send })
 }
 
 export async function createPullRequest(

@@ -276,6 +276,15 @@ function parseStatus(out: string): Pick<GitStatusInfo, 'branch' | 'ahead' | 'beh
   return { branch, ahead, behind, changes: changes.slice(0, 500) }
 }
 
+export async function issueOrigin(root: string) {
+  const url = await git(root, ['remote', 'get-url', 'origin']).catch(() => '')
+  const remote = parseRemote(url, enterpriseHosts())
+  if (!remote?.host) return null
+  const { host, hostName, owner, repo } = remote
+  if (![...owner.split('/'), repo].every((part) => /^[\w.-]{1,255}$/.test(part) && !/^\.+$/.test(part))) return null
+  return { host, owner, repo, origin: `${hostName}/${owner}/${repo}` }
+}
+
 export async function gitStatus(root: string): Promise<GitStatusInfo> {
   try {
     await git(root, ['rev-parse', '--is-inside-work-tree'])

@@ -13,6 +13,7 @@ interface Props {
   prompt: string
   dirty: boolean
   startGuided?: boolean
+  teamMode?: import('../../shared/mayaTeam').TeamMode
   onClose: () => void
 }
 
@@ -317,7 +318,7 @@ export default function FinalPlan(props: Props) {
   return <Workspace key={props.root} {...props} />
 }
 
-function Workspace({ root, prompt, dirty, startGuided, onClose }: Props) {
+function Workspace({ root, prompt, dirty, startGuided, teamMode, onClose }: Props) {
   const [guide, setGuide] = useState<'new' | 'revise' | null>(startGuided ? 'new' : null)
   const plans = window.smartide.plans
   const dialog = useModal()
@@ -621,14 +622,14 @@ function Workspace({ root, prompt, dirty, startGuided, onClose }: Props) {
           </>
         )}
       </dialog>
-      {guide && history && <MayaGuide root={root} initialGoal={newGoal ?? (guide === 'revise' ? goal : prompt)}
+      {guide && history && <MayaGuide root={root} initialMode={teamMode} initialGoal={newGoal ?? (guide === 'revise' ? goal : prompt)}
         parent={guide === 'revise' ? version : undefined} close={() => setGuide(null)}
         prepared={(next) => {
           setGuide(null)
           setHistory((current) => current && { ...current, versions: [next, ...current.versions] })
           selectVersion(next.id)
         }} />}
-      {trackerOpen && <TrackerPanel root={root} build={build} canImport={!edited}
+      {trackerOpen && <TrackerPanel root={root} build={build} canImport={!edited} goal={newGoal ?? goal}
         close={() => setTrackerOpen(false)}
         importTask={(text) => {
           const current = newGoal ?? goal

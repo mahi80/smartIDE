@@ -17,10 +17,20 @@ import type {
 import type { MayaFindingDraft } from './mayaArchitect.ts'
 import { sortFindings, sanitizeMemoryText } from './mayaArchitect.ts'
 
+export const LEGACY_SESSION = '00000000-0000-0000-0000-000000000000'
 const MAX_EPISODES_KEPT = 2_000
 const MAX_CHECKPOINTS_KEPT = 30
 const MAX_EPISODES_PER_ROOT = 60
 const MAX_SEMANTIC_PER_ROOT = 120
+
+const ARCHIVE_TABLES = [
+  ['maya_episodes', 2, 9, MAX_EPISODES_KEPT],
+  ['maya_semantic', 1, 10, MAX_SEMANTIC_PER_ROOT],
+  ['maya_findings', 1, 13, 500],
+  ['maya_journey', 1, 9, 2000],
+  ['maya_compliance_log', 1, 9, 2000],
+  ['maya_memory_checkpoints', 1, 10, 1]
+] as const
 
 export interface MayaSemanticDraft {
   category: string
@@ -324,6 +334,10 @@ export class MayaMemoryStore {
   }
 
   private async ensureSchema(conn: DuckDBConnection): Promise<void> {
+    await conn.run(`CREATE TABLE IF NOT EXISTS maya_sessions (
+      root VARCHAR NOT NULL, session_id VARCHAR NOT NULL, saved_at BIGINT NOT NULL,
+      PRIMARY KEY (root, session_id)
+    )`)
     await conn.run(`CREATE TABLE IF NOT EXISTS maya_episodes (
       id VARCHAR PRIMARY KEY,
       session_id VARCHAR NOT NULL,
@@ -398,6 +412,86 @@ export class MayaMemoryStore {
       findings INTEGER NOT NULL,
       created_at BIGINT NOT NULL
     )`)
+  }
+
+  async sessionHistory(rootInput: string): Promise<{ sessionId: string; savedAt: number }[]> {
+    const root = normalizeRoot(rootInput)
+    return this.withDb(async (conn) => {
+      const result = await conn.runAndReadAll(
+        `SELECT session_id, saved_at FROM maya_sessions WHERE root = ? ORDER BY saved_at DESC`, [root]
+      )
+      const sessions = result.getRowObjects().map((row) => ({
+        sessionId: String(row.session_id), savedAt: Number(row.saved_at)
+      }))
+      if (!sessions.length) {
+        const legacy = await conn.runAndReadAll(
+          `SELECT max(created_at) AS last_at FROM (
+             SELECT created_at FROM maya_memory_checkpoints WHERE root = ?
+             UNION ALL SELECT created_at FROM maya_episodes WHERE root = ?
+             UNION ALL SELECT created_at FROM maya_journey WHERE root = ?
+             UNION ALL SELECT created_at FROM maya_semantic WHERE root = ?
+             UNION ALL SELECT created_at FROM maya_compliance_log WHERE root = ?
+             UNION ALL SELECT created_at FROM maya_findings WHERE root = ?
+           )`, Array(6).fill(root)
+        )
+        const savedAt = Number(legacy.getRowObjects()[0]?.last_at)
+        if (savedAt) {
+          await conn.run('INSERT INTO maya_sessions VALUES (?, ?, ?)', [root, LEGACY_SESSION, savedAt])
+          sessions.push({ sessionId: LEGACY_SESSION, savedAt })
+        }
+      }
+      return sessions
+    })
+  }
+
+  async indexSession(root: string, sessionId: string, savedAt: number): Promise<void> {
+    await this.withDb(async (conn) => {
+      await conn.run('INSERT OR REPLACE INTO maya_sessions VALUES (?, ?, ?)',
+        [normalizeRoot(root), sessionId, savedAt])
+    })
+  }
+
+  async exportSession(root: string): Promise<string> {
+    return this.withDb(async (conn) => {
+      const snapshot: Record<string, unknown> = {}
+      for (const [table, , , limit] of ARCHIVE_TABLES) {
+        const columns = table === 'maya_findings'
+          ? 'id, root, check_key, severity, title, detail, recommendation, status, evidence_json, mandatory, compliance, created_at, updated_at'
+          : '*'
+        const result = await conn.runAndReadAll(
+          `SELECT ${columns} FROM ${table} WHERE root = ? ORDER BY created_at DESC LIMIT ?`,
+          [normalizeRoot(root), limit]
+        )
+        snapshot[table] = result.getRows()
+      }
+      return JSON.stringify(snapshot, (_, value) => typeof value === 'bigint' ? Number(value) : value)
+    })
+  }
+
+  async restoreSession(root: string, data: string): Promise<void> {
+    const snapshot = JSON.parse(data)
+    const key = normalizeRoot(root)
+    await this.withDb(async (conn) => {
+      await conn.run('BEGIN TRANSACTION')
+      try {
+        for (const [table, rootIndex, width, limit] of ARCHIVE_TABLES) {
+          const rows = snapshot[table]
+          if (!Array.isArray(rows) || rows.length > limit || rows.some((row) =>
+            !Array.isArray(row) || row.length !== width || row[rootIndex] !== key ||
+            row.some((value) => value !== null && !['string', 'number', 'boolean'].includes(typeof value))
+          )) throw new Error('Invalid Maya archive.')
+          const tuple = `(${Array(width).fill('?').join(',')})`
+          for (let i = 0; i < rows.length; i += 100) {
+            const batch = rows.slice(i, i + 100)
+            await conn.run(`INSERT INTO ${table} VALUES ${batch.map(() => tuple).join(',')}`, batch.flat())
+          }
+        }
+        await conn.run('COMMIT')
+      } catch (error) {
+        await conn.run('ROLLBACK')
+        throw error
+      }
+    })
   }
 
   private async writeSemantic(
@@ -1141,7 +1235,8 @@ export class MayaMemoryStore {
   }
 
   async buildContext(rootInput?: string | null, maxChars = 3_200): Promise<string> {
-    const root = rootInput || null
+    if (!rootInput?.trim()) return ''
+    const root = rootInput
     const [episodes, semantics, findings, journey, compliance, stats] = await Promise.all([
       this.recentEpisodes(root, 10),
       this.listSemantics(root, 12),

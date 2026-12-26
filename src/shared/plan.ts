@@ -222,7 +222,11 @@ function nextFreeLabel(used: Set<string>, start: number): string {
 }
 
 export function parsePlanText(text: string, fallbackTitle: string): PlanDraft {
-  const raw = extractJson(text) as { title?: unknown; contracts?: unknown; steps?: unknown }
+  return parsePlanObject(extractJson(text), fallbackTitle)
+}
+
+export function parsePlanObject(value: unknown, fallbackTitle: string): PlanDraft {
+  const raw = value as { title?: unknown; contracts?: unknown; steps?: unknown }
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.steps)) {
     throw new Error('The planner response has no steps array.')
   }

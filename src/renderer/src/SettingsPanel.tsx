@@ -2395,6 +2395,28 @@ export function SettingsPanel({ status, onClose, onStatus }: Props): ReactElemen
           <button className="ghost wide" onClick={() => void savePg()} disabled={saving}>
             Save PostgreSQL URL
           </button>
+          <button
+            type="button"
+            className="ghost wide"
+            disabled={saving || !status || status.pgUrlSource === 'none'}
+            aria-describedby="maya-history-hint"
+            onClick={async () => {
+              setSaving(true)
+              try {
+                const result = await window.smartide.settings.saveMayaPgHistory(!status?.mayaPgHistory)
+                if (result.ok) onStatus(result.status)
+                else setMessage(result.error ?? 'Could not change Maya history storage.')
+              } finally {
+                setSaving(false)
+              }
+            }}
+          >
+            {status?.mayaPgHistory ? 'Stop archiving Maya sessions' : 'Archive Maya sessions to PostgreSQL'}
+          </button>
+          <p className="hint" id="maya-history-hint">
+            Optional for all projects. On switch or close, copy project paths, request summaries,
+            findings and recent activity to this database. Local DuckDB history is kept.
+          </p>
         </details>
 
         <span className="field-label">MCP servers — tools for repo chat and Claude CLI</span>

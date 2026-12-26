@@ -1,4 +1,4 @@
-import type { DesignAskCoverage, DesignAskItem, DesignSource } from '../shared/types.ts'
+import type { DesignAskCoverage, DesignAskItem, DesignSource, LineRange, TaskPoint } from '../shared/types.ts'
 
 const MAX_KEY_REQUIREMENTS = 16
 const MAX_REQUIRED_BEHAVIORS = 14
@@ -517,7 +517,7 @@ const STOPWORDS = new Set([
   'expects'
 ])
 
-interface RawBriefItem {
+interface RawBriefItem extends LineRange {
   text: string
   source: string
   section: string
@@ -539,7 +539,7 @@ interface ScoredCandidate {
   signature: string
 }
 
-interface DesignChunk {
+interface DesignChunk extends LineRange {
   section: string
   text: string
   tokens: Set<string>
@@ -617,9 +617,11 @@ function parseSourceItems(rawText: string, sourceName: string, startOrder: numbe
     pending = null
   }
 
-  const addItem = (text: string, bullet: boolean): void => {
+  const addItem = (text: string, bullet: boolean, line: number): void => {
     const { label, root } = headingInfo(stack)
     pending = {
+      fromLine: line,
+      toLine: line,
       text,
       source: sourceName,
       section: label,
@@ -678,6 +680,8 @@ function parseSourceItems(rawText: string, sourceName: string, startOrder: numbe
       if (isMeaningfulText(rowText)) {
         const { label, root } = headingInfo(stack)
         items.push({
+          fromLine: index + 1,
+          toLine: index + 1,
           text: capText(rowText, 1_500),
           source: sourceName,
           section: label,
@@ -691,22 +695,23 @@ function parseSourceItems(rawText: string, sourceName: string, startOrder: numbe
     const quoted = line.match(/^>\s?(.*)$/)
     if (quoted) {
       flush()
-      if (quoted[1].trim()) addItem(quoted[1].trim(), false)
+      if (quoted[1].trim()) addItem(quoted[1].trim(), false, index + 1)
       continue
     }
     const bullet = rawLine.match(/^(\s*)(?:[-*+•–]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/)
     if (bullet) {
       flush()
       const text = bullet[2].trim()
-      if (text) addItem(text, true)
+      if (text) addItem(text, true, index + 1)
       continue
     }
     const openPending = pending as RawBriefItem | null
     if (openPending) {
       openPending.text = `${openPending.text} ${line}`
+      openPending.toLine = index + 1
       continue
     }
-    addItem(line, false)
+    addItem(line, false, index + 1)
   }
   flush()
   return items
@@ -1050,7 +1055,7 @@ function parseDesignChunks(doc: string): DesignChunk[] {
   let stack: Array<{ level: number; text: string }> = []
   let skipKind: 'plan' | 'ask' | null = null
   let skipLevel = 0
-  let pending: { text: string; section: string } | null = null
+  let pending: (LineRange & { text: string; section: string }) | null = null
   let inFence = false
 
   const sectionLabel = (): string => {
@@ -1063,7 +1068,7 @@ function parseDesignChunks(doc: string): DesignChunk[] {
     const text = capText(cleanInline(pending.text), 600)
     if (isMeaningfulDesignText(text)) {
       const tokens = tokenSetFromText(text)
-      if (tokens.size) chunks.push({ section: pending.section, text, tokens })
+      if (tokens.size) chunks.push({ ...pending, text, tokens })
     }
     pending = null
   }
@@ -1124,22 +1129,23 @@ function parseDesignChunks(doc: string): DesignChunk[] {
         .slice(1, -1)
         .map((cell) => cleanInline(cell))
         .filter(Boolean)
-      if (cells.length) pending = { text: cells.join(' — '), section: sectionLabel() }
+      if (cells.length) pending = { text: cells.join(' — '), section: sectionLabel(), fromLine: index + 1, toLine: index + 1 }
       continue
     }
     if (!inFence) {
       const bullet = rawLine.match(/^(\s*)(?:[-*+•–]|\d+[.)])\s+(.*)$/)
       if (bullet) {
         flush()
-        pending = { text: bullet[2].trim(), section: sectionLabel() }
+        pending = { text: bullet[2].trim(), section: sectionLabel(), fromLine: index + 1, toLine: index + 1 }
         continue
       }
     }
     if (pending) {
       pending.text = `${pending.text} ${line}`
+      pending.toLine = index + 1
       continue
     }
-    pending = { text: line, section: sectionLabel() }
+    pending = { text: line, section: sectionLabel(), fromLine: index + 1, toLine: index + 1 }
   }
   flush()
   return chunks
@@ -1161,7 +1167,7 @@ function matchItem(
   text: string,
   chunks: ReadonlyArray<DesignChunk>,
   weights: Map<string, number>
-): string | null {
+): DesignChunk | null {
   const tokens = tokenSetFromText(text)
   if (!tokens.size || !chunks.length) return null
   const entries = [...tokens].map((token) => ({
@@ -1171,7 +1177,7 @@ function matchItem(
   const totalWeight = entries.reduce((sum, entry) => sum + entry.weight, 0)
   if (totalWeight <= 0) return null
   const { minMatches, minRatio } = coverageThreshold(tokens.size)
-  let best: { ratio: number; matched: number; length: number; label: string } | null = null
+  let best: { ratio: number; matched: number; length: number; chunk: DesignChunk } | null = null
   for (const chunk of chunks) {
     let matched = 0
     let matchedWeight = 0
@@ -1196,11 +1202,31 @@ function matchItem(
         ratio,
         matched,
         length: chunk.text.length,
-        label: evidenceLabel(chunk)
+        chunk
       }
     }
   }
-  return best?.label ?? null
+  return best?.chunk ?? null
+}
+
+export function buildTaskPoints(brief: string, doc: string): TaskPoint[] {
+  const points = parseSourceItems(brief, '', 0).flatMap((raw) => {
+    if (/\binterview (?:format|schedule)\b/i.test(raw.section)) return []
+    const behavior = BEHAVIOR_SECTION.test(raw.section)
+    const pieces = raw.bullet ? [raw.text] : splitSentences(raw.text)
+    return pieces.filter((text) => {
+      if (!isMeaningfulText(text) || /\b(?:interviewer|not required)\b|^no .+ (?:is|are) required/i.test(text)) return false
+      return behavior || MODAL.test(text) || IMPERATIVE_START.test(text) ||
+        (raw.bullet && !SKIP_SECTION.test(raw.section)) || /^(?:choose|make|demonstrate|prioritize)\b|\b(?:do not|outside scope|out of scope)\b/i.test(text)
+    }).map((text) => ({ text, fromLine: raw.fromLine, toLine: raw.toLine, behavior }))
+  })
+  const chunks = parseDesignChunks(doc)
+  if (points.length * chunks.length > 1_000_000) throw new Error('Review a smaller section of the brief at a time.')
+  const weights = buildWeights(points.map((point) => point.text))
+  return points.map((point) => {
+    const match = matchItem(point.text, chunks, weights)
+    return { ...point, design: match && { fromLine: match.fromLine, toLine: match.toLine } }
+  })
 }
 
 function toItems(
@@ -1214,7 +1240,7 @@ function toItems(
       text: candidate.text,
       source: candidate.source,
       covered: evidence !== null,
-      evidence: evidence ?? ''
+      evidence: evidence ? evidenceLabel(evidence) : ''
     }
   })
 }

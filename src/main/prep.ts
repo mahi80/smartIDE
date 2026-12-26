@@ -17,8 +17,7 @@ export function prepPath(): string {
 }
 
 export function rememberDesignRoot(root: string | null | undefined): void {
-  const normalized = normalizeRoot(root)
-  if (normalized) currentDesignRoot = normalized
+  currentDesignRoot = normalizeRoot(root)
 }
 
 export function activeDesignRoot(): string | null {
@@ -155,7 +154,6 @@ export async function readPrepDoc(): Promise<{ path: string; text: string }> {
 export async function readDesignDoc(root?: string | null): Promise<{ path: string; text: string }> {
   const scope = await designScope(root)
   const file = designDocPathFor(scope.dir)
-  if (scope.scoped) rememberDesignRoot(scope.root)
   try {
     const text = await readFile(file, 'utf8')
     return { path: file, text: text.slice(0, 400_000) }
@@ -177,7 +175,6 @@ export async function saveDesignDoc(
 ): Promise<{ path: string; text: string }> {
   const scope = await designScope(root)
   const file = designDocPathFor(scope.dir)
-  if (scope.scoped) rememberDesignRoot(scope.root)
   await mkdir(scope.dir, { recursive: true })
   await writeFile(file, text, 'utf8')
   return { path: file, text: text.slice(0, 400_000) }
@@ -233,7 +230,6 @@ export async function getDesignBrief(
 ): Promise<string> {
   const scope = await designScope(root)
   const file = designDocPathFor(scope.dir)
-  if (scope.scoped) rememberDesignRoot(scope.root)
   try {
     const info = await stat(file)
     if (

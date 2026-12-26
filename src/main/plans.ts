@@ -128,7 +128,10 @@ export class PlanManager {
     const { guidedText: text } = await readPlanDesign(root)
     const brief = await requestDiscovery(goal.trim(), root, mode, text)
     const id = randomBytes(16).toString('hex')
-    this.discovery = { root, goal: goal.trim(), mode, design: text, brief, id }
+    // Suggestions belong only to the form, never the owner's decisions or the saved plan.
+    const decisions = { ...brief }
+    delete decisions.suggestedAnswers
+    this.discovery = { root, goal: goal.trim(), mode, design: text, brief: decisions, id }
     return { id, brief }
   }
 

@@ -46,6 +46,7 @@ interface StoredSettings {
   gitlabEnterpriseUrl?: string
   gitlabEnterpriseTokenEnc?: string
   pgUrlEnc?: string
+  mayaPgHistory?: boolean
   mcpServersEnc?: string
   provider?: Provider
   secondaryProvider?: Provider
@@ -505,9 +506,21 @@ export function resolvePgUrl(): string | null {
   }
 }
 
+export function resolveMayaPgUrl(): string | null {
+  return readSettings().mayaPgHistory ? resolvePgUrl() : null
+}
+
+export function saveMayaPgHistory(enabled: boolean): SettingsStatus {
+  const settings = readSettings()
+  settings.mayaPgHistory = enabled && Boolean(resolvePgUrl())
+  writeSettings(settings)
+  return getSettingsStatus()
+}
+
 export function savePgUrl(url: string): SettingsStatus {
   const trimmed = url.trim()
   const settings = readSettings()
+  delete settings.mayaPgHistory
   if (!trimmed) {
     delete settings.pgUrlEnc
     writeSettings(settings)
@@ -719,6 +732,7 @@ export function getSettingsStatus(): SettingsStatus {
         ? 'stored'
         : 'none',
     pgUrlSource: pgEnv ? 'env' : pgStored ? 'stored' : 'none',
+    mayaPgHistory: Boolean(stored.mayaPgHistory),
     runtime: resolveRuntime(),
     wslDistro: resolveWslDistro(),
     overlayClickThrough: resolveOverlayClickThrough(),

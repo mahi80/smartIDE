@@ -39,11 +39,16 @@ function writeMirrorConfig(home: string, hostPrefix: string, mirror: string): vo
   )
 }
 
-function makeMirror(prefix: string, repoName: string): { mirror: string; source: string } {
+function makeMirror(prefix: string, repoName: string, mode: 'clone' | 'create') {
   const mirror = mkdtempSync(join(tmpdir(), prefix))
-  const source = makeProject({ 'hello.py': 'print("published")\n' }, { git: true })
-  git(mirror, 'clone', '-q', '--bare', source, join(mirror, `${repoName}.git`))
-  return { mirror, source }
+  const target = join(mirror, `${repoName}.git`)
+  if (mode === 'create') {
+    git(mirror, 'init', '--bare', '-b', 'main', target)
+  } else {
+    const source = makeProject({ 'hello.py': 'print("published")\n' }, { git: true })
+    git(mirror, 'clone', '-q', '--bare', source, target)
+  }
+  return { mirror }
 }
 
 async function openSettings(smart: SmartIde) {
@@ -103,7 +108,7 @@ test.describe('Enterprise Git hosts', () => {
 
   test('Clone offers all four hosts and clones a full enterprise URL using local git config', async ({ smart }) => {
     const repoName = 'enterprise-demo'
-    const { mirror } = makeMirror('smartide-e2e-enterprise-clone-', repoName)
+    const { mirror } = makeMirror('smartide-e2e-enterprise-clone-', repoName, 'clone')
     writeMirrorConfig(smart.home, 'https://gitlab.corp.test/team/', mirror)
 
     await smart.ide.locator('.ide-actions').getByRole('button', { name: 'Clone', exact: true }).click()
@@ -136,7 +141,7 @@ test.describe('Enterprise Git hosts', () => {
 
   test('Clone accepts an SSH repository address and uses local git credentials', async ({ fake }) => {
     const repoName = 'ssh-demo'
-    const { mirror } = makeMirror('smartide-e2e-enterprise-ssh-', repoName)
+    const { mirror } = makeMirror('smartide-e2e-enterprise-ssh-', repoName, 'clone')
     const smart = await launchSmartIde(fake, {
       env: { GITHUB_ENTERPRISE_URL: 'https://ghe.corp.test' }
     })
@@ -168,7 +173,7 @@ test.describe('Enterprise Git hosts', () => {
 
   test('Git panel creates and pushes a GitHub Enterprise repository', async ({ fake }) => {
     const name = 'ghe-demo'
-    const { mirror } = makeMirror('smartide-e2e-ghe-mirror-', name)
+    const { mirror } = makeMirror('smartide-e2e-ghe-mirror-', name, 'create')
     const smart = await launchSmartIde(fake, {
       env: {
         GITHUB_ENTERPRISE_URL: 'https://ghe.corp.test',
@@ -233,7 +238,7 @@ test.describe('Enterprise Git hosts', () => {
 
   test('Git panel creates and pushes a GitLab Enterprise project', async ({ fake }) => {
     const name = 'gle-demo'
-    const { mirror } = makeMirror('smartide-e2e-gle-mirror-', name)
+    const { mirror } = makeMirror('smartide-e2e-gle-mirror-', name, 'create')
     const smart = await launchSmartIde(fake, {
       env: {
         GITLAB_ENTERPRISE_URL: 'https://gitlab.corp.test',
@@ -297,7 +302,7 @@ test.describe('Enterprise Git hosts', () => {
 
   test('Add Project copies a new project to GitHub Enterprise', async ({ fake }) => {
     const name = 'ghe-new-project'
-    const { mirror } = makeMirror('smartide-e2e-ghe-newproj-mirror-', name)
+    const { mirror } = makeMirror('smartide-e2e-ghe-newproj-mirror-', name, 'create')
     const smart = await launchSmartIde(fake, {
       env: {
         GITHUB_ENTERPRISE_URL: 'https://ghe.corp.test',

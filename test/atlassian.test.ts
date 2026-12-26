@@ -14,8 +14,14 @@ function fixture() {
     assert.equal(url.origin, account.site)
     assert.equal(options?.redirect, 'error')
     const data = options?.body ? JSON.parse(String(options.body)) : null
+    assert.equal(options?.method, data ? 'POST' : 'GET')
     calls.push({ url, data })
+    if (data && url.pathname === '/rest/api/3/issue') return Response.json({ key: 'KAN-3', self: 'https://other.invalid/' }, { status: 201 })
+    if (data && url.pathname === '/wiki/api/v2/pages') return Response.json({ id: '5678', _links: { webui: 'https://other.invalid/' } })
     if (data) return new Response(null, { status: 204 })
+    if (url.pathname === '/wiki/api/v2/spaces') return Response.json({ results: [{ key: 'DEV', id: '42' }] })
+    if (url.pathname === '/wiki/api/v2/pages/1234') return Response.json({ spaceId: '42', title: 'Release log' })
+    if (url.pathname === '/wiki/api/v2/pages/999') return Response.json({ spaceId: '43' })
     if (url.pathname.endsWith('/transitions')) return Response.json({ transitions: [{ id: '31', name: 'Review', to: { name: 'In review' } }] })
     if (url.pathname.startsWith('/wiki/')) return Response.json({ title: 'Release log' })
     const issue = { key: account.issue, fields: { summary: 'Reports', status: { name: 'In progress' },
@@ -82,6 +88,73 @@ test('Confluence comments use escaped storage content and GitLab MR references, 
   assert.equal(post.data.pageId, '1234')
   assert.match(post.data.body.value, /MR !27/)
   assert.match(post.data.body.value, /&lt;reports&gt; &amp; tested/)
+})
+
+const task = { site: account.site, destination: 'Jira', project: 'kan', issueType: '', title: 'Add exports', details: 'CSV\nPDF' } as const
+const page = { site: account.site, destination: 'Confluence', space: 'DEV', parent: `${account.site}/wiki/spaces/DEV/pages/1234/Log`,
+  title: 'Exports', details: 'Formats\n<CSV> & PDF' } as const
+
+test('Jira creation previews the normalized project, default type and full content before one ADF POST', async () => {
+  const { client, calls } = fixture()
+  const created = await client.create(task, async (target, message) => {
+    assert.equal(calls.length, 0)
+    assert.equal(target, `${account.site} · Jira project KAN · Task`)
+    assert.equal(message, `${task.title}\n\n${task.details}`)
+    return true
+  })
+  assert.deepEqual(created, { id: 'KAN-3', url: `${account.site}/browse/KAN-3` })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url.pathname, '/rest/api/3/issue')
+  assert.deepEqual(calls[0].data.fields, {
+    project: { key: 'KAN' }, issuetype: { name: 'Task' }, summary: task.title,
+    description: { type: 'doc', version: 1, content: ['CSV', 'PDF'].map(text => ({ type: 'paragraph', content: [{ type: 'text', text }] })) }
+  })
+})
+
+test('Confluence creation verifies the parent, previews plain text and publishes escaped storage on the connected site', async () => {
+  const { client, calls } = fixture()
+  const created = await client.create(page, async (target, message) => {
+    assert.deepEqual(calls.map(c => c.url.pathname + c.url.search), ['/wiki/api/v2/spaces?keys=DEV', '/wiki/api/v2/pages/1234'])
+    assert.equal(target, `${account.site} · Publish to Confluence space DEV (42) · parent page 1234`)
+    assert.equal(message, `${page.title}\n\n${page.details}`)
+    return true
+  })
+  assert.deepEqual(created, { id: '5678', url: `${account.site}/wiki/spaces/DEV/pages/5678` })
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].url.pathname, '/wiki/api/v2/pages')
+  assert.deepEqual(calls[2].data, { spaceId: '42', parentId: '1234', status: 'current', title: page.title,
+    body: { representation: 'storage', value: '<p>Formats</p><p>&lt;CSV&gt; &amp; PDF</p>' } })
+})
+
+test('cancelled creations and invalid destinations or content never post', async () => {
+  const { client, calls } = fixture()
+  assert.equal(await client.create({ ...task, issueType: 'Bug' }, async target => {
+    assert.match(target, /Bug/)
+    return false
+  }), null)
+  assert.equal(await client.create({ ...page, parent: '' }, async () => false), null)
+  const approve = async () => true
+  await assert.rejects(client.create({ ...task, site: 'https://other.atlassian.net' }, approve))
+  await assert.rejects(client.create({ ...task, project: '../KAN' }, approve))
+  await assert.rejects(client.create({ ...task, title: ' ' }, approve))
+  await assert.rejects(client.create({ ...task, details: 'x'.repeat(4001) }, approve))
+  await assert.rejects(client.create({ ...page, parent: 'https://other.atlassian.net/wiki/spaces/DEV/pages/1234' }, approve))
+  await assert.rejects(client.create({ ...page, space: 'OTHER' }, approve), /No accessible/)
+  await assert.rejects(client.create({ ...page, parent: '999' }, approve), /parent page/)
+  assert.equal(calls.filter(c => c.data).length, 0)
+})
+
+test('an uncertain delivery or invalid creation key never triggers a retry', async () => {
+  for (const response of [null, { key: '../KAN-3' }]) {
+    let attempts = 0
+    const client = trackerClient(account, [], async () => {
+      attempts++
+      if (!response) throw new Error('Connection lost')
+      return Response.json(response)
+    })
+    await assert.rejects(client.create(task, async () => true), /before retrying/)
+    assert.equal(attempts, 1)
+  }
 })
 
 test('invalid sites, disallowed hosts, unsafe links and Jira path fragments are rejected', async () => {

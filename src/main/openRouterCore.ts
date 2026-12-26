@@ -513,17 +513,15 @@ export function openRouterCompletionResult(body: unknown): {
       })
       .join('')
   }
-  if (!text.trim()) {
-    if (choice.finish_reason === 'length') {
-      throw new Error('The planner response hit the model output limit.')
-    }
-    throw new Error('OpenRouter returned an empty plan.')
-  }
-  return { text, truncated: choice.finish_reason === 'length' }
+  const truncated = choice.finish_reason === 'length'
+  if (!text.trim() && !truncated) throw new Error('OpenRouter returned an empty plan.')
+  return { text, truncated }
 }
 
 export function openRouterCompletionText(body: unknown): string {
-  return openRouterCompletionResult(body).text
+  const { text, truncated } = openRouterCompletionResult(body)
+  if (truncated && !text.trim()) throw new Error('The planner response hit the model output limit.')
+  return text
 }
 
 const OPENAI_EXCLUDE =

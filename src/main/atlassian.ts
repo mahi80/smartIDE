@@ -1,4 +1,4 @@
-import type { AtlassianStatus, JiraTask, TrackerPost } from '../shared/types.ts'
+import type { AtlassianStatus, JiraTask, TrackerCreate, TrackerCreated, TrackerPost } from '../shared/types.ts'
 import { checkExternalUrl } from '../shared/urlPolicy.ts'
 
 export type TrackerAccount = Omit<AtlassianStatus, 'requestUrl'> & { token: string }
@@ -48,7 +48,27 @@ export function trackerMessage(update: TrackerPost): string {
   return lines.join('\n')
 }
 
+function draftField(value: string, label: string, max: number, multiline = false): string {
+  const invalid = multiline ? /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/ : /[\x00-\x1f\x7f\u2028\u2029]/
+  if (typeof value !== 'string' || value.length > max || invalid.test(value)) {
+    throw new Error(`Enter a valid ${label} (up to ${max} characters).`)
+  }
+  return value.trim().replace(/\r\n?/g, '\n')
+}
+
+function jiraDocument(message: string) {
+  const content = message.split(/\r?\n/).map((text) => ({ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] }))
+  return { type: 'doc', version: 1, content }
+}
+
+function storageBody(message: string) {
+  const value = message.split(/\r?\n/).map((line) => `<p>${line.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</p>`).join('')
+  return { representation: 'storage', value }
+}
+
 type Issue = { key: string; fields: { summary: string; description?: unknown; status: { name: string } } }
+type Space = { key: string; id: string; homepageId?: string }
+type Confirm = (target: string, message: string) => Promise<boolean>
 
 export function trackerClient(account: TrackerAccount, allowlist: string[], send: typeof fetch = fetch) {
   const site = trackerSite(account.site)
@@ -97,28 +117,31 @@ export function trackerClient(account: TrackerAccount, allowlist: string[], send
     return result.transitions.map(({ id, name, to }) => ({ id, name: to?.name && to.name !== name ? `${name} → ${to.name}` : name }))
   }
 
-  async function post(update: TrackerPost, confirm: (target: string, message: string) => Promise<boolean>) {
+  async function post(update: TrackerPost, confirm: Confirm) {
     if (update.site !== site || update.issue !== account.issue || update.pageId !== account.pageId) throw new Error('Workspace links changed. Reopen the tracker.')
     const message = trackerMessage(update)
-    const lines = message.split(/\r?\n/)
     if (update.destination === 'Confluence') {
       const pageId = confluencePageId(update.pageId)
       const page = await request<{ title: string }>(`/wiki/api/v2/pages/${pageId}`)
       if (!await confirm(`${site} · Confluence page ${pageId} · ${page.title}`, message)) return false
-      const value = lines.map((line) => `<p>${line.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</p>`).join('')
-      await request('/wiki/api/v2/footer-comments', { pageId, body: { representation: 'storage', value } })
+      await request('/wiki/api/v2/footer-comments', { pageId, body: storageBody(message) })
     } else if (update.destination === 'Jira') {
       const key = issueKey(update.issue)
       const transition = update.transition ? (await transitions(key)).find((t) => t.id === update.transition) : null
       if (update.transition && !transition) throw new Error('Transition unavailable. Reload the workflow.')
       if (!await confirm(`${site} · Jira ${key} · ${transition?.name ?? 'Comment only'}`, message)) return false
-      const body = { type: 'doc', version: 1, content: lines.map((text) => ({ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] })) }
+      const body = jiraDocument(message)
       if (transition) await request(`/rest/api/3/issue/${key}/transitions`, {
         transition: { id: transition.id }, update: { comment: [{ add: { body } }] }
       })
       else await request(`/rest/api/3/issue/${key}/comment`, { body })
     } else throw new Error('Choose Jira or Confluence.')
     return true
+  }
+
+  async function findSpace(key: string) {
+    const { results } = await request<{ results: Space[] }>(`/wiki/api/v2/spaces?keys=${encodeURIComponent(key)}`)
+    return results.find((entry) => entry.key === key)
   }
 
   async function resolvePage(value: string): Promise<string> {
@@ -131,13 +154,55 @@ export function trackerClient(account: TrackerAccount, allowlist: string[], send
     if (page) return confluencePageId(page[1])
     const space = link.pathname.match(/^\/wiki\/spaces\/([\w~-]+)(?:\/overview)?\/?$/)
     if (!space) throw new Error('Use a Confluence page or space overview URL, not a short link.')
-    const { results } = await request<{ results: { key: string; homepageId?: string }[] }>(
-      `/wiki/api/v2/spaces?keys=${encodeURIComponent(space[1])}`
-    )
-    const id = results.find((entry) => entry.key === space[1])?.homepageId
+    const id = (await findSpace(space[1]))?.homepageId
     if (!id) throw new Error('No accessible home page found for this space. Enter its page ID instead.')
     return confluencePageId(id)
   }
 
-  return { tasks, transitions, resolvePage, post, verify: () => request('/rest/api/3/myself') }
+  function createdId(value: unknown, validate: (id: string) => string) {
+    try {
+      return validate(typeof value === 'string' ? value : '')
+    } catch {
+      throw new Error('Atlassian accepted the request but returned an invalid identifier. Check the destination before retrying.')
+    }
+  }
+
+  async function create(draft: TrackerCreate, confirm: Confirm): Promise<TrackerCreated | null> {
+    if (draft.site !== site) throw new Error('Workspace links changed. Reopen the tracker.')
+    const title = draftField(draft.title, 'title', 255)
+    const details = draftField(draft.details, 'description', 4000, true)
+    if (!title || !details) throw new Error('Enter a title and details.')
+    const message = `${title}\n\n${details}`
+
+    if (draft.destination === 'Jira') {
+      const project = draftField(draft.project, 'project key', 100).toUpperCase()
+      if (!/^[A-Z][A-Z0-9_]{0,99}$/.test(project)) throw new Error('Enter a Jira project key.')
+      const issueType = draftField(draft.issueType ?? '', 'issue type', 100) || 'Task'
+      if (!await confirm(`${site} · Jira project ${project} · ${issueType}`, message)) return null
+      const issue = await request<{ key: string }>('/rest/api/3/issue', {
+        fields: { project: { key: project }, issuetype: { name: issueType }, summary: title, description: jiraDocument(details) }
+      })
+      const id = createdId(issue?.key, issueKey)
+      return { id, url: `${site}/browse/${id}` }
+    }
+    if (draft.destination !== 'Confluence') throw new Error('Choose Jira or Confluence.')
+    const key = draftField(draft.space, 'space key', 100)
+    if (!/^[\w~-]+$/.test(key)) throw new Error('Enter a Confluence space key.')
+    const parentId = await resolvePage(draftField(draft.parent ?? '', 'parent ID or URL', 2048)) || undefined
+    const spaceId = (await findSpace(key))?.id
+    if (typeof spaceId !== 'string' || !/^[1-9]\d{0,19}$/.test(spaceId)) throw new Error('No accessible Confluence space found for this key.')
+    if (parentId) {
+      const page = await request<{ spaceId: string }>(`/wiki/api/v2/pages/${parentId}`)
+      if (page.spaceId !== spaceId) throw new Error('The parent page must belong to the selected Confluence space.')
+    }
+    const parent = parentId ? `parent page ${parentId}` : 'space homepage'
+    if (!await confirm(`${site} · Publish to Confluence space ${key} (${spaceId}) · ${parent}`, message)) return null
+    const page = await request<{ id: string }>('/wiki/api/v2/pages', {
+      spaceId, status: 'current', title, parentId, body: storageBody(details)
+    })
+    const id = createdId(page?.id, confluencePageId)
+    return { id, url: `${site}/wiki/spaces/${key}/pages/${id}` }
+  }
+
+  return { tasks, transitions, resolvePage, post, create, verify: () => request('/rest/api/3/myself') }
 }

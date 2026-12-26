@@ -77,7 +77,7 @@ export async function askMaya(
   const state: ModelStreamState = { canceled: false, stop: () => undefined }
   active = state
   try {
-    const doc = await readDesignDoc(request?.root ?? undefined)
+    const doc = await readDesignDoc(request?.root)
     const brief = doc.text.trim() ? buildDesignBrief(doc.text, DESIGN_BRIEF_CHARS) : ''
     const context = String(request?.context ?? '').slice(0, MAX_CONTEXT_CHARS)
     const transcript = resolveSessionMemoryEnabled()
@@ -130,7 +130,7 @@ export async function checkMayaGaps(
   const planPrompt = String(request?.planPrompt ?? '')
     .replace(/\r\n/g, '\n')
     .trim()
-  const doc = await readDesignDoc(request?.root ?? undefined)
+  const doc = await readDesignDoc(request?.root)
   const designDoc = doc.text.trim()
   const sources = await designContextSources(request?.root ?? undefined, planPrompt)
   if (!planPrompt && !designDoc && !sources.length) {
@@ -188,7 +188,7 @@ export async function guideMayaConversation(
   const state: ModelStreamState = { canceled: false, stop: () => undefined }
   guideActive = state
   try {
-    const doc = await readDesignDoc(request?.root ?? undefined).catch(() => ({ path: '', text: '' }))
+    const doc = await readDesignDoc(request?.root).catch(() => ({ path: '', text: '' }))
     const brief = doc.text.trim() ? buildDesignBrief(doc.text, DESIGN_BRIEF_CHARS) : ''
     const context = String(request?.context ?? '').slice(0, MAX_CONTEXT_CHARS)
     const storedTranscript = resolveSessionMemoryEnabled()

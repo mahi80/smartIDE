@@ -90,7 +90,7 @@ import type { PermissionPreset } from '../shared/sandboxCore'
 import { decideAgentAccess } from '../shared/sandboxCore'
 import { formatSubagentPrompt } from '../shared/workflowCore'
 import { pluginSkillDirs } from './plugins'
-import { backupDesignDoc, designDocPath, rememberDesignRoot, saveDesignDoc } from './prep'
+import { backupDesignDoc, designDocPath, saveDesignDoc } from './prep'
 import {
   FallbackError,
   GEMINI_CHAT_URL,
@@ -1068,6 +1068,7 @@ export class IdeChatAgent {
 
     // Claim the run before the first await so two callers cannot interleave history.
     this.busy = true
+    this.cancelRequested = false
     this.pendingNotes = []
     this.gate = new PauseGate()
     const gate = this.gate
@@ -1146,7 +1147,6 @@ export class IdeChatAgent {
       this.usingSecondaryRound = true
     }
 
-    this.cancelRequested = false
     this.decisionReuse = new DecisionReuseCache(isDecisionReuseEnabled())
     this.certifiedChainEnabled = isCertifiedChainEnabled()
     this.certifiedChains = new Map()
@@ -1168,8 +1168,6 @@ export class IdeChatAgent {
     this.roots = roots
     this.graphRoots = await analyzableRoots(roots).catch(() => [])
     this.activeRoot = pickActiveRoot(roots, context.activePath, context.activeRoot)
-    // Background agents have their own event sink; their worktrees must not retarget Maya.
-    if (!sink) rememberDesignRoot(this.activeRoot)
     this.activeDirtyPath =
       context.dirty && context.activePath ? resolve(context.activePath) : null
     const btwMode = context.btw === true

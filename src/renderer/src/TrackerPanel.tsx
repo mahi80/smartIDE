@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import type { AtlassianStatus, JiraTask, PlanInfo, TrackerPost } from '../../shared/types'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { AtlassianStatus, JiraTask, PlanInfo, RepositoryIssue, TrackerPost, WorkDraft } from '../../shared/types'
+import type { TrackerAction } from '../../shared/mayaWork'
 import { cleanError } from './errors'
 
 function summary(build?: PlanInfo): string {
@@ -21,12 +22,28 @@ interface Props {
   root: string
   build?: PlanInfo
   canImport: boolean
+  goal: string
+  initialAction?: TrackerAction
+  lookupKey?: string
   importTask: (text: string) => void
   close: () => void
 }
 
-export default function TrackerPanel({ root, build, canImport, importTask, close }: Props) {
+export default function TrackerPanel({ root, build, canImport, goal, initialAction, lookupKey, importTask, close }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
+  const id = useId()
+  const [action, setAction] = useState<TrackerAction>(initialAction ?? 'links')
+  const [origin, setOrigin] = useState<string | null>()
+  const [number, setNumber] = useState(initialAction === 'lookup' ? lookupKey ?? '' : '')
+  const [issue, setIssue] = useState<RepositoryIssue>()
+  const [project, setProject] = useState('')
+  const [issueType, setIssueType] = useState('Task')
+  const [space, setSpace] = useState('')
+  const [parent, setParent] = useState('')
+  const [title, setTitle] = useState(goal.trim().replace(/^External ticket \(reference only\):\n/, '').split(/\r?\n/)[0].slice(0, 100))
+  const [suggestion, setSuggestion] = useState('')
+  const [body, setBody] = useState(goal.trim())
+  const git = action === 'Git' || action === 'lookup'
   const tracker = window.smartide.tracker
   const [account, setAccount] = useState<AtlassianStatus>()
   const [site, setSite] = useState('')
@@ -57,7 +74,8 @@ export default function TrackerPanel({ root, build, canImport, importTask, close
 
   function load(value: AtlassianStatus) {
     setAccount(value)
-    setKey(value.issue)
+    setKey(initialAction === 'links' && lookupKey ? lookupKey : value.issue)
+    setProject(value.issue.split('-')[0])
     setPage(value.pageId)
     setLink(value.requestUrl)
     setTransitions([])
@@ -73,6 +91,58 @@ export default function TrackerPanel({ root, build, canImport, importTask, close
     void run(async () => load(await tracker.status(root)))
     return () => dialog.close()
   }, [root])
+
+  useEffect(() => {
+    if (!git) return
+    let active = true
+    setOrigin(undefined)
+    setIssue(undefined)
+    void tracker.origin(root).then((value) => { if (active) setOrigin(value) })
+      .catch((e) => { if (active) { setOrigin(null); setError(cleanError(e)) } })
+    return () => { active = false }
+  }, [git, root])
+
+  function creationForm(destination: WorkDraft['destination']) {
+    const content = { title: title.trim(), details: body.trim() }
+    const draft: WorkDraft = destination === 'Git' ? { ...content, destination, origin: origin! }
+      : destination === 'Jira' ? { ...content, destination, site: account!.site, project: project.trim().toUpperCase(), issueType: issueType.trim() }
+      : { ...content, destination, site: account!.site, space: space.trim(), parent: parent.trim() }
+    const fingerprint = JSON.stringify(draft)
+    const created = sent.includes(fingerprint)
+    return <form method="post" className="fp-stack" aria-label="New work item" onSubmit={(e) => {
+      e.preventDefault()
+      if (created || busy) return
+      void run(async () => {
+        const result = await tracker.create(root, draft)
+        if (!result) return setNotice('Not sent. Your draft is still here.')
+        setSent([...sent, fingerprint])
+        setNotice(`Created ${result.id} · ${result.url}`)
+      })
+    }}>
+      {destination === 'Jira' && <div className="fp-row">
+        <label>Project key<input name="project" required maxLength={100} spellCheck={false} value={project} onChange={(e) => setProject(e.target.value.toUpperCase())} /></label>
+        <label>Issue type<input name="type" required maxLength={100} value={issueType} onChange={(e) => setIssueType(e.target.value)} /></label>
+      </div>}
+      {destination === 'Confluence' && <div className="fp-row">
+        <label>Space key<input name="space" required maxLength={100} spellCheck={false} value={space} onChange={(e) => setSpace(e.target.value)} /></label>
+        <label>Parent page ID or URL (optional)<input name="parent" maxLength={2048} spellCheck={false} value={parent} onChange={(e) => setParent(e.target.value)} /></label>
+      </div>}
+      <label>Title<input name="title" required maxLength={255} value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+      <label>{destination === 'Confluence' ? 'Page content' : 'Issue description'}<textarea name="body" required rows={8} value={body} onChange={(e) => setBody(e.target.value)} /></label>
+      <p>{body.length.toLocaleString()} / 4,000 characters. {body.length > 4000 ? 'Shorten the draft before sending.' : 'Remove sensitive information. You’ll confirm the destination and content next.'}</p>
+      <div className="fp-row">
+        <button type="submit" className="fp-primary" disabled={created || !!suggestion || body.length > 4000}>{created ? 'Created' : destination === 'Confluence' ? 'Review page' : 'Review issue'}</button>
+        {!suggestion && <button type="button" disabled={!title.trim() && !body.trim()} onClick={() => void run(async () => {
+          setSuggestion(await tracker.suggest(root, destination === 'Confluence', title, body))
+        })}>Suggest wording with Maya</button>}
+      </div>
+      {suggestion ? <section className="fp-stack fp-disclosure">
+        <strong>Maya’s suggestion · not applied</strong><p className="fp-scope">{suggestion}</p>
+        <div className="fp-row"><button type="button" onClick={() => { setBody(suggestion); setSuggestion('') }}>Use suggestion</button>
+          <button type="button" onClick={() => setSuggestion('')}>Keep original</button></div>
+      </section> : <p>Suggestions send the title and text to your configured AI provider and may incur charges. They don’t publish anything.</p>}
+    </form>
+  }
 
   function lookup(more = false, issue?: string) {
     void run(async () => {
@@ -99,15 +169,42 @@ export default function TrackerPanel({ root, build, canImport, importTask, close
   }
 
   return (
-    <dialog ref={ref} className="fp-dialog fp-tracker" aria-label="Jira and Confluence" data-testid="tracker"
+    <dialog ref={ref} className="fp-dialog fp-tracker" aria-labelledby={id} data-testid="tracker"
       onKeyDown={(e) => e.stopPropagation()} onCancel={(e) => { if (busy) e.preventDefault() }}
       onClose={(e) => { if (!e.currentTarget.open) close() }}>
-      <header className="fp-row fp-head"><h1>Jira &amp; Confluence</h1><button disabled={busy} onClick={close}>Close</button></header>
+      <header className="fp-row fp-head"><h1 id={id}>Git, Jira &amp; Confluence</h1><button autoFocus disabled={busy} onClick={() => ref.current?.requestClose()}>Close</button></header>
       {busy && <p className="fp-notice" role="status">Working…</p>}
       {error && <p className="fp-notice danger" role="alert">{error}</p>}
       {notice && <p className="fp-notice" role="status">{notice}</p>}
       <fieldset disabled={busy} className="fp-scroll fp-stack">
-        {!account?.site ? <>
+        <label>Tracker action<select value={action} onChange={(e) => {
+          setAction(e.target.value as TrackerAction); setNotice(''); setError(''); setSuggestion('')
+        }}>
+          <option value="links">Find Jira tickets · manage links and updates</option>
+          <option value="lookup">Find a GitHub or GitLab issue</option>
+          <option value="Git">Create a GitHub or GitLab issue</option>
+          <option value="Jira">Create a Jira issue</option>
+          <option value="Confluence">Create a Confluence page</option>
+        </select></label>
+        {git ? origin ? <>
+          <strong>Origin · {origin}</strong>
+          {action === 'Git' ? creationForm('Git') : <>
+            <form className="fp-row" aria-label="Find repository issue" onSubmit={(e) => {
+              e.preventDefault()
+              setIssue(undefined)
+              void run(async () => setIssue(await tracker.issue(root, origin, Number(number))))
+            }}>
+              <label>Issue number<input name="number" inputMode="numeric" required pattern="[1-9][0-9]*" maxLength={10} value={number} onChange={(e) => { setIssue(undefined); setNumber(e.target.value) }} /></label>
+              <button type="submit">Look up issue</button>
+            </form>
+            {issue && <section className="fp-stack fp-disclosure">
+              <strong>#{issue.number} · {issue.title}</strong><p className="fp-scope">{issue.details}</p>
+              <p>Review this external text before adding it. No workers will start.</p>
+              <button disabled={!canImport} onClick={() => void run(async () => importTask(`${origin}#${issue.number}: ${issue.title}\n${issue.details}`.trim()))}>Append issue to goal</button>
+            </section>}
+          </>}
+        </> : <p>{origin === undefined ? 'Checking origin…' : 'Open a repository with a GitHub or GitLab origin. For enterprise hosts, check Settings.'}</p>
+        : !account?.site ? <>
           <h2>Connect this workspace</h2>
           <p>Use your Atlassian Cloud site and an unscoped API token. Browser sign-in is separate. Credentials are encrypted on this device.</p>
           <label>Cloud site<input value={site} onChange={(e) => setSite(e.target.value)} placeholder="your-team.atlassian.net" /></label>
@@ -116,6 +213,9 @@ export default function TrackerPanel({ root, build, canImport, importTask, close
           <button className="fp-primary" disabled={!site || !email || !token} onClick={() => void run(async () => {
             load(await tracker.connect(root, { site, email, token }))
           })}>Verify and connect</button>
+        </> : action === 'Jira' || action === 'Confluence' ? <>
+          <p><strong>{account.site}</strong> · {account.email}</p>
+          {creationForm(action)}
         </> : <>
           <div className="fp-row"><strong>{account.site}</strong><span>{account.email}</span>
             <button onClick={() => void run(async () => load(await tracker.connect(root, null)))}>Disconnect</button>
@@ -142,16 +242,16 @@ export default function TrackerPanel({ root, build, canImport, importTask, close
           {task && <section className="fp-stack fp-disclosure">
             <strong>{task.key} · {task.status} · {task.summary}</strong><p className="fp-scope">{task.description}</p>
             <p>Review the external task before adding it to the goal. This does not start workers.</p>
-            <button disabled={!canImport || changed} onClick={() => void run(async () => {
+            <button disabled={!canImport || (!initialAction && changed)} onClick={() => void run(async () => {
               importTask(`${task.key}: ${task.summary}\n${task.description}`.trim())
-            })}>Append linked task to goal</button>
+            })}>{initialAction ? 'Append ticket to goal' : 'Append linked task to goal'}</button>
             {!canImport && <p>Save worker edits first.</p>}
           </section>}
           <h2>Delivery update</h2>
           {build && <div className="fp-row"><span>Selected build: {build.title}</span>
             {editedDetails !== null && <button onClick={() => setDetails(null)}>Reset to build summary</button>}
           </div>}
-          {changed && <p>Save links before posting or importing.</p>}
+          {changed && <p>{initialAction ? 'Save links before posting an update.' : 'Save links before posting or importing.'}</p>}
           <label>GitHub PR or GitLab MR URL (optional)<input type="url" value={link} onChange={(e) => setLink(e.target.value)} /></label>
           {account.requestUrl && <p>Prefilled from the last request opened in this workspace. Verify it belongs to this build.</p>}
           <label>Work completed and checks<textarea rows={6} value={details} maxLength={4000} onChange={(e) => setDetails(e.target.value)} /></label>

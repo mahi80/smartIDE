@@ -15,6 +15,19 @@ test('requires a decoded object, text summary and at least one usable outcome wi
   }
 })
 
+test('keeps editable examples paired with surviving business questions only', () => {
+  const result = normalizeDiscovery({ ...brief, questions: [
+    { question: 'Which database?', suggestion: 'SQL' },
+    { question: '  Who books?', suggestion: ' Guests\n only. ' },
+    { question: 'Who books?', suggestion: 'Duplicate' },
+    'When?', null, { question: 'Where?', suggestion: 123 },
+    { question: 'How?', suggestion: 'x'.repeat(300) }, { question: 'Extra?', suggestion: 'Extra' }
+  ] }, 'Local calendar', 'business')
+  assert.deepEqual(result.questions, ['Who books?', 'When?', 'Where?', 'How?'])
+  assert.deepEqual(result.suggestedAnswers, ['Guests only.', '', '', 'x'.repeat(240)])
+  assert.deepEqual(result.checkpoints, [])
+})
+
 test('returns only bounded discovery fields and keeps business questions ahead of technical choices', () => {
   const long = 'x'.repeat(1000)
   const result = normalizeDiscovery({

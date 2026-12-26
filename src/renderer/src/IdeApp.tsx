@@ -6,6 +6,7 @@ import type {
   HighlightTarget,
   LicenseStatus,
   MeetStatus,
+  MayaSessionStatus,
   Mode,
   ProjectEntry,
   ProjectTree,
@@ -24,10 +25,11 @@ import { AddProjectDialog } from './AddProjectDialog'
 import { CloneDialog } from './CloneDialog'
 import { CodeGraphDialog } from './CodeGraphDialog'
 import { EditorPane } from './EditorPane'
-import type { EditorLoad, EditorRead, EditorStateInfo } from './EditorPane'
+import type { EditorLoad, EditorRead, EditorStateInfo, OpenBrief } from './EditorPane'
 import { GitPanel } from './GitPanel'
 import { LicenseCard, LicenseDialog } from './LicenseCard'
 import { Maya } from './Maya'
+import { projectOverview, type WorkRequest } from '../../shared/mayaWork'
 import { MOD } from './platform'
 import { RunsPanel } from './RunsPanel'
 import { SplitGrip, loadLayoutNumber, saveLayoutNumber } from './SplitGrip'
@@ -53,6 +55,7 @@ function resolveActiveRoot(list: ProjectTree[], preferred: string | null | undef
 export function IdeApp(): ReactElement {
   const [projects, setProjects] = useState<ProjectTree[]>([])
   const [activeRoot, setActiveRoot] = useState<string | null>(null)
+  const projectsLoaded = useRef(false)
   const [chatBusy, setChatBusy] = useState(false)
   const [theme, setThemeMode] = useTheme()
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
@@ -98,6 +101,11 @@ export function IdeApp(): ReactElement {
   const [licenseOpen, setLicenseOpen] = useState(false)
   const [update, setUpdate] = useState<UpdateStatus | null>(null)
   const [highlight, setHighlight] = useState<HighlightTarget | null>(null)
+  const [brief, setBrief] = useState<OpenBrief | null>(null)
+  const [guideHost, setGuideHost] = useState<HTMLDivElement | null>(null)
+  const [mayaSession, setMayaSession] = useState<MayaSessionStatus | null>(null)
+  const [work, setWork] = useState<{ session: MayaSessionStatus; request: WorkRequest } | null>(null)
+  const [dismissed, setDismissed] = useState<string[]>([])
 
   useEffect(() => {
     return window.smartide.onIdeHighlight((target) => setHighlight({ ...target }))
@@ -112,16 +120,12 @@ export function IdeApp(): ReactElement {
   }, [])
 
   useEffect(() => {
-    if (collabRoleRef.current === 'guest') return
+    if (!projectsLoaded.current || collabRoleRef.current === 'guest') return
     try {
       if (activeRoot) window.localStorage.setItem('smartide.activeProject', activeRoot)
       else window.localStorage.removeItem('smartide.activeProject')
     } catch {
       /* storage unavailable */
-    }
-    if (activeRoot) {
-      // Keep the main process's active design scope aligned for unscoped overlay/Maya reads.
-      void window.smartide.designDoc(activeRoot).catch(() => undefined)
     }
   }, [activeRoot])
 
@@ -317,6 +321,7 @@ export function IdeApp(): ReactElement {
   }
 
   const loadStoredProjects = async (): Promise<void> => {
+    projectsLoaded.current = true
     let stored: unknown = []
     let preferred: string | null = null
     try {
@@ -546,6 +551,14 @@ export function IdeApp(): ReactElement {
     }
   }
 
+  const activeSession = !isGuest && mayaSession?.root === activeRoot && mayaSession?.sessionId ? mayaSession : null
+  const tree = projects.find((item) => item.root === activeRoot)
+  const welcome = activeSession && tree && !activeSession.history.length && !dismissed.includes(activeSession.sessionId!) && brief?.root !== activeRoot
+  function startWork(request: WorkRequest) {
+    if (!activeSession?.sessionId) return
+    if (welcome) setDismissed([...dismissed, activeSession.sessionId])
+    setWork({ session: activeSession, request })
+  }
   return (
     <div className="ide">
       <header className="ide-top">
@@ -947,7 +960,19 @@ export function IdeApp(): ReactElement {
               ))}
             </div>
           </div>
+          <div className="maya-guide-host" ref={setGuideHost}>
+            {welcome && <section className="maya-welcome maya-task-row" aria-label="Maya project welcome">
+              <strong>Maya · What would you like to do?</strong>
+              <span>{projectOverview(tree).summary}</span>
+              <button onClick={() => startWork({ goal: '', intent: 'Explore' })}>Explore or plan</button>
+              <button onClick={() => startWork({ goal: '', intent: 'Review code' })}>Review code</button>
+              <button onClick={() => startWork({ goal: '', intent: 'Add a feature', tracker: 'links' })}>Tickets &amp; pages</button>
+              <button onClick={() => setDismissed([...dismissed, activeSession.sessionId!])}>Not now</button>
+            </section>}
+          </div>
           <EditorPane
+            taskRoot={isGuest ? null : activeRoot}
+            onBrief={setBrief}
             load={load}
             workspace={gitRootForEditor()}
             remoteGuest={isGuest}
@@ -1013,6 +1038,14 @@ export function IdeApp(): ReactElement {
               key={activeRoot ?? 'no-project'}
               variant="embedded"
               projectRoot={activeRoot}
+              work={tree && activeSession && work?.session === activeSession ? {
+                tree, request: work.request, close: () => setWork(null),
+                git: () => { setWork(null); setGitOpen(tree.root) },
+                clone: () => { setWork(null); setCloneOpen(true) }
+              } : undefined}
+              guide={brief && brief.root === activeRoot && guideHost ? {
+                brief, host: guideHost, session: activeSession?.sessionId ?? null, openDock: () => setChatOpen(true)
+              } : undefined}
             />
           </aside>
         )}
@@ -1034,8 +1067,12 @@ export function IdeApp(): ReactElement {
         <Maya
           key={activeRoot ?? 'no-project'}
           projectRoot={activeRoot}
-          chatPanel={
+          projects={projects}
+          onSessionChange={setMayaSession}
+          onWork={startWork}
+          chatPanel={(sessionId) => (
             <ChatPanel
+              mayaSessionId={sessionId}
               open
               variant="maya"
               projects={projects}
@@ -1049,7 +1086,7 @@ export function IdeApp(): ReactElement {
                 setRunsOpen(true)
               }}
             />
-          }
+          )}
         />
       )}
 

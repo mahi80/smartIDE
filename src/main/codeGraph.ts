@@ -21,6 +21,7 @@ import {
 import { normalizeRequirementIds } from '../shared/plan'
 import { gitBinary } from './binaries'
 import { cleanChildEnv } from './childEnv'
+import { isSecretName, PRIVATE_DIRS } from './project'
 
 const execFileAsync = promisify(execFile)
 const GIT_TIMEOUT_MS = 15_000
@@ -173,6 +174,19 @@ async function runGit(root: string, args: string[]): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+export async function reviewDiff(root: string): Promise<string> {
+  const args = ['--literal-pathspecs', 'diff', '--relative', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames']
+  const names = await runGit(root, [...args, '--name-only', '-z', 'HEAD', '--', '.'])
+  if (names === null) throw new Error('Cannot read a Git baseline. Use Review code for folders or repositories without a commit.')
+  const paths = names.split('\0').filter((path) => codeLanguageOf(path) && !/[\x00-\x1f]/.test(path) &&
+    !path.split('/').some((part) => isSecretName(part) || PRIVATE_DIRS.has(part.toLowerCase()) || SKIP_DIRS.has(part)))
+  if (!paths.length) throw new Error('No tracked source changes against HEAD. Use Review code for untracked files or other languages.')
+  const diff = await runGit(root, [...args, 'HEAD', '--', ...paths.slice(0, 20)])
+  if (!diff?.trim()) throw new Error('Cannot preview this diff. Try reviewing a specific file with Review code.')
+  const partial = paths.length > 20 || diff.length > 24_000
+  return `Tracked source changes against HEAD only (no untracked files)${partial ? ' · partial diff' : ''}\n${diff.slice(0, 24_000)}`
 }
 
 function parsePorcelainV1Z(out: string): RepoStatusEntry[] {

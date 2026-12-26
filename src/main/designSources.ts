@@ -18,7 +18,7 @@ import {
 } from '../shared/designSources'
 import { ocrWithOcriaNano } from './documentOcr'
 import { extractPdfText, extractWordText } from './documentText'
-import { designScope, rememberDesignRoot } from './prep'
+import { designScope } from './prep'
 import { workspaceDesignSources } from './workspaceDesignSources'
 
 const MAX_TEXT_SOURCE_BYTES = 10 * 1024 * 1024
@@ -46,7 +46,6 @@ function storeFor(dir: string): SourceStore {
 
 async function loadSources(root?: string | null): Promise<{ dir: string; store: SourceStore }> {
   const scope = await designScope(root)
-  if (scope.scoped) rememberDesignRoot(scope.root)
   const store = storeFor(scope.dir)
   if (!store.loaded) {
     store.loaded = true

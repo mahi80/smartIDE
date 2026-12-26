@@ -71,13 +71,14 @@ import type {
 } from '../shared/types'
 import { AgentRunner } from './agent'
 import { controlAgents } from './agentControl'
-import { cloneCloudRepo, createCloudRepo, listCloudRepos } from './cloud'
+import { cloneCloudRepo, createCloudRepo, listCloudRepos, repositoryIssue, tokenFor } from './cloud'
 import { CollabClient } from './collab/client'
 import { CollabHost } from './collab/host'
 import { RemoteInput } from './collab/remoteInput'
 import { safeArchiveName } from './collab/zip'
 import {
   answerDesignQuestion,
+  suggestWorkText,
   cancelDesignRevise,
   generateDesignFromPlan,
   reviewDesignDocument,
@@ -101,18 +102,18 @@ import {
   removeDesignSource
 } from './designSources'
 import { buildAcceptanceMatrix, formatAcceptanceSummary } from './acceptanceCore'
-import { buildDesignAskCoverage } from './designAskCore'
+import { buildDesignAskCoverage, buildTaskPoints } from './designAskCore'
 import { exportAcceptancePdf } from './acceptance'
 import { pickChatAttachments } from './chatAttachments'
 import { imageDataUrlForPath, listArtifacts } from './artifacts'
 import { CheckpointManager } from './checkpoints'
-import { MayaMemoryStore } from './mayaMemory'
-import { MayaMonitor } from './mayaMonitor'
+import { MayaArchive } from './mayaArchive'
+import { MayaSessions } from './mayaSessions'
 import { summarizeBrowserSnapshot } from '../shared/mayaCore'
 import { listProjectMemory, rememberProject, removeProjectMemory } from './projectKnowledge'
 import { exportDiagnosticsBundle } from './diagnostics'
 import { recordChatUsage } from './telemetry'
-import { buildCodeGraphView } from './codeGraph'
+import { buildCodeGraphView, reviewDiff } from './codeGraph'
 import { exportKnowledgeBundle } from './knowledgeBundle'
 import { normalizeChatAttachments } from '../shared/chatAttachments'
 import { normalizeAppOpenLink } from '../shared/mcpAppCore'
@@ -120,7 +121,7 @@ import { handleMcpAppRequest } from './mcpApps'
 import { sameRoot, scopeDirName } from './projectScope'
 import { trackerClient, trackerSite, issueKey, type TrackerAccount } from './atlassian'
 import { readTracker, saveTracker } from './settings'
-import type { AtlassianStatus, TrackerPost } from '../shared/types'
+import type { AtlassianStatus, TrackerPost, WorkDraft } from '../shared/types'
 import { checkExternalUrl } from '../shared/urlPolicy'
 import { BrowserController } from './browser'
 import { describeSchedule } from '../shared/automationCore'
@@ -161,6 +162,7 @@ import {
   gitPull,
   gitPush,
   gitRebase,
+  issueOrigin,
   gitStatus
 } from './git'
 import { logError, logLine, logsDir } from './log'
@@ -237,6 +239,8 @@ import {
   saveOtelEndpoint,
   saveLocalBaseUrl,
   saveOverlayClickThrough,
+  resolveMayaPgUrl,
+  saveMayaPgHistory,
   savePgUrl,
   savePermissionPreset,
   savePrivacyShield,
@@ -290,8 +294,7 @@ import { getWslStatus, wslExecArgs, WSL_EXE } from './wsl'
 let mainWindow: BrowserWindow | null = null
 let browserController: BrowserController | null = null
 let checkpointManager: CheckpointManager | null = null
-let mayaMemory: MayaMemoryStore | null = null
-let mayaMonitor: MayaMonitor | null = null
+let mayaSessions: MayaSessions | null = null
 let projectMemoryDir = ''
 let overlayWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -541,10 +544,12 @@ if (!gotLock) {
         sendRuns(channel, ...args)
       })
     }
-    mayaMemory = new MayaMemoryStore(join(app.getPath('userData'), 'maya-memory'))
-    mayaMonitor = new MayaMonitor({
-      memory: mayaMemory,
-      getRoot: () => activeDesignRoot(),
+    mayaSessions = new MayaSessions(join(app.getPath('userData'), 'maya-memory'), {
+      archive: () => {
+        const url = resolveMayaPgUrl()
+        return url ? new MayaArchive(url) : null
+      },
+      warn: (message) => logError('maya', message),
       getDesign: async (root) => {
         const doc = await readDesignDoc(root).catch(() => ({ path: '', text: '' }))
         return doc.text
@@ -562,7 +567,6 @@ if (!gotLock) {
         browserController ? summarizeBrowserSnapshot(browserController.snapshot()) : null,
       emit: (state) => sendIde(IPC.mayaLiveState, state)
     })
-    mayaMonitor.start()
     registerIpc()
     registerShortcuts()
     initUpdater((next) => {
@@ -573,8 +577,22 @@ if (!gotLock) {
   })
 
   app.on('window-all-closed', () => app.quit())
-  app.on('before-quit', () => {
+  let flushed = false
+  app.on('before-quit', (event) => {
+    if (flushed || !mayaSessions) return
+    event.preventDefault()
+    if (isQuitting) return
     isQuitting = true
+    const quit = (): void => {
+      if (flushed) return
+      flushed = true
+      app.quit()
+    }
+    const deadline = setTimeout(quit, 5000)
+    void mayaSessions.select(null, []).catch(() => null).finally(() => {
+      clearTimeout(deadline)
+      quit()
+    })
   })
   app.on('activate', () => showIde())
   app.on('will-quit', () => {
@@ -587,8 +605,7 @@ if (!gotLock) {
     pythonKernel.dispose()
     disposeTerminals()
     chat?.cancel()
-    mayaMonitor?.dispose()
-    mayaMonitor = null
+    mayaSessions = null
     qaManager?.dispose()
     qaManager = null
     runManager?.dispose()
@@ -617,7 +634,7 @@ function sendIde(channel: string, ...args: unknown[]): void {
     recordChatUsage(args[0] as ChatUsageInfo, typeof args[1] === 'number' ? args[1] : undefined)
   }
   try {
-    mayaMonitor?.observeIdeEvent(channel, args)
+    mayaSessions?.monitor?.observeIdeEvent(channel, args)
   } catch {
     // Maya monitoring must never block IDE events
   }
@@ -1466,7 +1483,15 @@ function registerIpc(): void {
     runner?.cancel()
   })
 
+  // Stop can arrive while loading run memory or capturing a checkpoint, before the agent is busy.
+  let chatCancellation = 0
   ipcMain.handle(IPC.chatSend, async (_event, text: unknown, context: unknown) => {
+    const generation = chatCancellation
+    const cancelled = () => {
+      if (generation === chatCancellation) return false
+      sendIde(IPC.chatDone, { aborted: true })
+      return true
+    }
     const blocked = blockedMessage()
     if (blocked) {
       sendIde(IPC.chatError, blocked)
@@ -1562,8 +1587,7 @@ function registerIpc(): void {
     }
     const chatRoot = effectiveContext.activeRoot ?? effectiveContext.roots[0] ?? null
     if (chatRoot) {
-      rememberDesignRoot(chatRoot)
-      void mayaMonitor?.recordRequest(
+      void mayaSessions?.monitor?.recordRequest(
         textValue.replace(/^\/\w+\s*/, ''),
         chatRoot,
         'Chat request',
@@ -1571,6 +1595,7 @@ function registerIpc(): void {
       )
     }
     const { plans, runs } = await scopedPlansAndRuns(chatRoot)
+    if (cancelled()) return
     const memory = buildRunMemory(plans, runs)
     const activeChat = chat
     if (!activeChat) return
@@ -1591,7 +1616,7 @@ function registerIpc(): void {
           logLine('checkpoints', `capture failed: ${error instanceof Error ? error.message : String(error)}`)
         }
         try {
-          await activeChat.sendMessage(textValue, payloadContext)
+          if (!cancelled()) await activeChat.sendMessage(textValue, payloadContext)
         } catch (error) {
           logError('chat', error)
         } finally {
@@ -1706,11 +1731,13 @@ function registerIpc(): void {
       collabGuest.sendChatCancel()
       return
     }
+    chatCancellation++
     chat?.cancel()
   })
 
   ipcMain.handle(IPC.chatReset, () => {
     if (collabGuest?.isActive) throw new Error('Only the host can reset the shared conversation.')
+    chatCancellation++
     chat?.reset()
   })
 
@@ -2003,6 +2030,81 @@ function registerIpc(): void {
     saveTracker(scope, account)
     return trackerStatus(scope)
   })
+  const workScope = (event: Electron.IpcMainInvokeEvent, root: string, write = false) => {
+    deliveryManager(event, root, write)
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error('Open this action in the main workspace.')
+  }
+  ipcMain.handle(IPC.trackerOrigin, async (event, root: string) => {
+    workScope(event, root)
+    return (await issueOrigin(root))?.origin ?? null
+  })
+  const checkedOrigin = async (event: Electron.IpcMainInvokeEvent, root: string, expected: string) => {
+    workScope(event, root)
+    const remote = await issueOrigin(root)
+    workScope(event, root)
+    if (!remote || remote.origin !== expected) throw new Error('Repository changed. Reopen the tracker.')
+    return remote
+  }
+  ipcMain.handle(IPC.trackerIssue, async (event, root: string, origin: string, number: number) => {
+    if (typeof number !== 'number') throw new Error('Enter an issue number.')
+    const remote = await checkedOrigin(event, root, origin)
+    return repositoryIssue(remote, number, resolveUrlAllowlist())
+  })
+  ipcMain.handle(IPC.trackerSuggest, async (event, root: string, page: boolean, title: string, details: string) => {
+    workScope(event, root, true)
+    if (typeof title !== 'string' || title.length > 255 || typeof details !== 'string' || details.length > 20_000 ||
+        !(title.trim() || details.trim())) throw new Error('Describe the request in up to 20,000 characters.')
+    const monitor = mayaSessions?.monitor
+    const suggestion = await suggestWorkText(page === true, title, details)
+    workScope(event, root)
+    if (monitor !== mayaSessions?.monitor) throw new Error('Maya session changed.')
+    return suggestion
+  })
+  ipcMain.handle(IPC.trackerCreate, async (event, root: string, draft: WorkDraft) => {
+    workScope(event, root, true)
+    const scope = scopeDirName(root)
+    if (posting.has(scope)) throw new Error('An update is already pending.')
+    posting.add(scope)
+    try {
+      const confirm = async (message: string, detail: string, action: string) => {
+        workScope(event, root, true)
+        if (!mainWindow) return false
+        const result = await dialog.showMessageBox(mainWindow, { type: 'question', defaultId: 0, cancelId: 0,
+          buttons: ['Cancel', action], message, detail })
+        return result.response === 1
+      }
+      if (draft.destination === 'Git') {
+        const { title, details, origin } = draft
+        if (typeof title !== 'string' || !title.trim() || title.length > 255 || /[\x00-\x1f\x7f]/.test(title) ||
+            typeof details !== 'string' || !details.trim() || details.length > 4000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(details)) {
+          throw new Error('Enter a title (up to 255 characters) and details (up to 4,000 characters).')
+        }
+        const remote = await checkedOrigin(event, root, origin)
+        const token = tokenFor(remote.host)
+        if (!token) throw new Error('Add a GitHub or GitLab token in Settings first.')
+        if (!await confirm(`Create an issue in ${origin}?`, `${origin}\n\n${title}\n\n${details}`, 'Create issue')) return null
+        const current = await checkedOrigin(event, root, origin)
+        workScope(event, root, true)
+        if (current.host !== remote.host || tokenFor(current.host) !== token) throw new Error('Git account changed. Reopen the tracker.')
+        const issue = await repositoryIssue(current, { title, details }, resolveUrlAllowlist())
+        return { id: `#${issue.number}`, url: issue.url }
+      }
+      const account = trackerAccount(event, root)
+      return await trackerClient(account, resolveUrlAllowlist()).create(draft, async (target, message) => {
+        const action = draft.destination === 'Jira' ? 'Create issue' : 'Publish page'
+        if (!await confirm(`${action} as ${account.email}?`, `${target}\n\n${message}`, action)) return false
+        workScope(event, root, true)
+        const current = trackerAccount(event, root)
+        if (current.site !== account.site || current.email !== account.email || current.token !== account.token ||
+            current.issue !== account.issue || current.pageId !== account.pageId) throw new Error('Workspace links changed. Reopen the tracker.')
+        const policy = checkExternalUrl(account.site, resolveUrlAllowlist())
+        if (!policy.allowed) throw new Error(policy.reason)
+        return true
+      })
+    } finally {
+      posting.delete(scope)
+    }
+  })
   ipcMain.handle(IPC.trackerPost, async (event, root: string, update: TrackerPost) => {
     const account = trackerAccount(event, root)
     const scope = scopeDirName(root)
@@ -2018,7 +2120,7 @@ function registerIpc(): void {
         return current.site === account.site && current.email === account.email && current.token === account.token &&
           current.issue === account.issue && current.pageId === account.pageId
       })
-      if (posted) void mayaMonitor?.recordEpisode({ root, kind: 'review', severity: 'ok', title: `${update.destination} updated`,
+      if (posted) void mayaSessions?.monitor?.recordEpisode({ root, kind: 'review', severity: 'ok', title: `${update.destination} updated`,
         detail: `${update.destination === 'Jira' ? account.issue : `Page ${account.pageId}`} · ${update.destination === 'Jira' && update.transition ? 'Workflow transition and comment' : 'Comment'}` }, 'tracker-post')
       return posted
     } finally {
@@ -2028,7 +2130,7 @@ function registerIpc(): void {
   const rememberVersion = (version: PlanVersion): PlanVersion => {
     const { plan, state, revision, baseSha, validation } = version
     const title = `${state === 'published' ? 'Approved' : 'Drafted'} ${version.version} · revision ${revision}`
-    void mayaMonitor?.recordRequest(`${plan.title} · ${plan.steps.length} steps · ${baseSha.slice(0, 10)} · ${validation.uncovered.length} uncovered`, plan.root, title, 'plan')
+    void mayaSessions?.monitor?.recordRequest(`${plan.title} · ${plan.steps.length} steps · ${baseSha.slice(0, 10)} · ${validation.uncovered.length} uncovered`, plan.root, title, 'plan')
     return version
   }
   ipcMain.handle(IPC.plansHistory, (event, root: string) => deliveryManager(event, root, false).history(root))
@@ -2449,6 +2551,8 @@ function registerIpc(): void {
         if (collabHost?.active) throw new Error('Stop sharing before joining another session.')
         collabGuest ??= new CollabClient(sendIde, (update) => pushCollab(update), sendOverlay)
         const state = await collabGuest.join(String(invite ?? ''), String(name ?? ''))
+        rememberDesignRoot(null)
+        void mayaSessions?.select(null, [])
         return { ok: true, state }
       } catch (error) {
         if (collabGuest) {
@@ -3056,8 +3160,6 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.designSave, async (_event, text: unknown, root: unknown) => {
     if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
-    const scope = scopeArg(root) ?? activeDesignRoot()
-    if (scope) rememberDesignRoot(scope)
     const saved = await saveDesignDoc(String(text ?? ''), scopeArg(root))
     sendIde(IPC.designChanged, { chars: saved.text.length, at: Date.now() })
     return saved
@@ -3085,8 +3187,7 @@ function registerIpc(): void {
     const mode = classifyDesignChatMode(instruction, requested)
     const scope = scopeArg(input.root) ?? activeDesignRoot()
     if (scope) {
-      rememberDesignRoot(scope)
-      void mayaMonitor?.recordRequest(
+      void mayaSessions?.monitor?.recordRequest(
         instruction,
         scope,
         mode === 'answer' ? 'Design question' : 'Design revision request',
@@ -3113,8 +3214,7 @@ function registerIpc(): void {
     if (collabGuest?.isActive) throw new Error('The design workspace is host-only in a shared session.')
     const scope = scopeArg(root)
     if (scope) {
-      rememberDesignRoot(scope)
-      void mayaMonitor?.recordRequest(
+      void mayaSessions?.monitor?.recordRequest(
         String(prompt ?? ''),
         scope,
         'Design generation request',
@@ -3143,8 +3243,7 @@ function registerIpc(): void {
     const webSearch = input.webSearch !== false
     const scope = scopeArg(input.root) ?? activeDesignRoot()
     if (scope) {
-      rememberDesignRoot(scope)
-      void mayaMonitor?.recordRequest(
+      void mayaSessions?.monitor?.recordRequest(
         prompt || 'Review the design document',
         scope,
         'Second opinion request',
@@ -3162,6 +3261,14 @@ function registerIpc(): void {
     }
   })
 
+  ipcMain.handle(IPC.taskPoints, (_event, brief: unknown, doc: unknown) => {
+    if (collabGuest?.isActive) return []
+    if (typeof brief !== 'string' || typeof doc !== 'string' || brief.length > 100_000 || doc.length > 500_000) {
+      throw new Error('Open a shorter brief or design for guided review.')
+    }
+    return buildTaskPoints(brief, doc)
+  })
+
   ipcMain.handle(IPC.designAskCoverage, async (_event, request: unknown) => {
     if (collabGuest?.isActive) {
       return { sources: [], keyRequirements: [], requiredBehaviors: [] }
@@ -3170,7 +3277,6 @@ function registerIpc(): void {
     const doc = String(input.doc ?? '')
     const prompt = String(input.prompt ?? '')
     const scope = scopeArg(input.root) ?? activeDesignRoot()
-    if (scope) rememberDesignRoot(scope)
     return buildDesignAskCoverage(doc, prompt, await designContextSources(scope, prompt))
   })
 
@@ -3259,17 +3365,18 @@ function registerIpc(): void {
   ipcMain.handle(IPC.mayaAsk, async (event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
     const input = (request ?? {}) as MayaAskRequest
-    const scope = input.root ?? activeDesignRoot()
-    if (scope) rememberDesignRoot(scope)
+    const scope = input.root === undefined ? activeDesignRoot() : input.root
+    const monitor = mayaSessions?.monitor
     const [context, screens, memoryContext] = await Promise.all([
       withBrowserObservation(input.context),
       captureMayaScreens(),
-      mayaMonitor ? mayaMonitor.context(scope, 3_200) : Promise.resolve('')
+      monitor?.context(scope, 3_200) ?? ''
     ])
-    void mayaMonitor?.recordRequest(input.question, scope, 'Maya question', 'question')
+    if (monitor !== mayaSessions?.monitor) return { ok: false, canceled: true }
+    void monitor?.recordRequest(input.question, scope, 'Maya question', 'question')
     const result = await askMaya({ ...input, context }, deltaTo(event.sender), screens, memoryContext)
     if (!result.ok && !result.canceled) {
-      void mayaMonitor?.recordEpisode({
+      void monitor?.recordEpisode({
         root: scope,
         kind: 'maya',
         title: 'Maya could not answer',
@@ -3283,10 +3390,10 @@ function registerIpc(): void {
   ipcMain.handle(IPC.mayaCheckGaps, async (event, request: unknown) => {
     if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
     const input = (request ?? {}) as MayaGapRequest
-    const scope = input.root ?? activeDesignRoot()
+    const scope = input.root === undefined ? activeDesignRoot() : input.root
+    const monitor = mayaSessions?.monitor
     if (scope) {
-      rememberDesignRoot(scope)
-      void mayaMonitor?.recordRequest(
+      void monitor?.recordRequest(
         input.planPrompt ? 'Check plan and design for gaps' : 'Check design for gaps',
         scope,
         'Gap check request',
@@ -3296,7 +3403,7 @@ function registerIpc(): void {
     const result = await checkMayaGaps(input, deltaTo(event.sender))
     if (result.ok && result.report) {
       const gaps = result.report.gaps
-      void mayaMonitor?.recordEpisode({
+      void monitor?.recordEpisode({
         root: scope,
         kind: 'gaps',
         title: gaps.length ? `Gap check found ${gaps.length} gap(s)` : 'Gap check found no gaps',
@@ -3331,38 +3438,61 @@ function registerIpc(): void {
     cancelMayaGuide()
   })
 
-  const mayaScope = (root: unknown): string | null => {
-    const value = scopeArg(root)
-    if (value) rememberDesignRoot(value)
-    return value ?? activeDesignRoot()
-  }
-
-  ipcMain.handle(IPC.mayaLiveStateGet, async (_event, root: unknown) => {
-    if (collabGuest?.isActive) return null
-    const scope = mayaScope(root)
-    if (!mayaMonitor) return null
-    return mayaMonitor.refresh('panel', scope)
+  ipcMain.handle(IPC.mayaSelectProject, (event, root: unknown, roots: unknown) => {
+    if (collabGuest?.isActive || isQuitting || event.sender !== mainWindow?.webContents) return null
+    if (!Array.isArray(roots) || !roots.every((item) => typeof item === 'string')) return null
+    const scope = scopeArg(root) ?? null
+    if (root !== null && !roots.some((item) => sameRoot(scope, item))) return null
+    if ((scope || activeDesignRoot()) && !sameRoot(scope, activeDesignRoot())) {
+      cancelMaya()
+      chat?.reset()
+    }
+    rememberDesignRoot(scope)
+    return mayaSessions?.select(activeDesignRoot(), roots) ?? null
   })
 
-  ipcMain.handle(IPC.mayaArchitectRefresh, async (_event, root: unknown) => {
-    if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
-    const scope = mayaScope(root)
-    if (!mayaMonitor) return null
-    return mayaMonitor.refresh('manual-audit', scope)
+  ipcMain.handle(IPC.mayaChooseSession, (event, selection: number, sessionId: string) => {
+    if (collabGuest?.isActive || isQuitting || event.sender !== mainWindow?.webContents) return null
+    return mayaSessions?.choose(selection, sessionId) ?? null
   })
 
+  const currentMonitor = (root: unknown) =>
+    !collabGuest?.isActive && sameRoot(scopeArg(root), activeDesignRoot()) ? mayaSessions?.monitor : null
+
+  ipcMain.handle(IPC.mayaEvidence, async (event, root: string, focus: string, changes: boolean) => {
+    workScope(event, root)
+    const monitor = currentMonitor(root)
+    if (!monitor || typeof focus !== 'string' || focus.length > 20_000) throw new Error('Check the session and request length.')
+    if (changes) return reviewDiff(root)
+    const context = await buildCodebaseContext(root, focus, { maxChars: 24_000 })
+    if (monitor !== currentMonitor(root)) throw new Error('Maya session changed.')
+    if (!context.prompt) throw new Error(context.summary)
+    return context.prompt.replace(`Root: ${root}\n`, '')
+  })
+  ipcMain.handle(IPC.mayaInspect, async (event, root: string, question: string, evidence: string) => {
+    workScope(event, root)
+    const monitor = currentMonitor(root)
+    if (!monitor || typeof question !== 'string' || !question.trim() || question.length > 25_000 ||
+        typeof evidence !== 'string' || !evidence.trim() || evidence.length > 32_000) throw new Error('Check the session and preview length.')
+    const result = await answerDesignQuestion(question, evidence, '', () => {})
+    if (monitor !== currentMonitor(root)) throw new Error('Maya session changed.')
+    if (result.ok) void monitor.recordEpisode({ root, kind: 'review', severity: 'info', title: 'Read-only repository advice',
+      detail: 'Reviewed the selected snapshot. No tests or changes performed.' }, 'repository-advice')
+    return result
+  })
+  ipcMain.handle(IPC.mayaLiveStateGet, (_event, root: unknown) =>
+    currentMonitor(root)?.refresh('panel') ?? null
+  )
+  ipcMain.handle(IPC.mayaArchitectRefresh, (_event, root: unknown) =>
+    currentMonitor(root)?.refresh('manual-audit') ?? null
+  )
   ipcMain.on(IPC.mayaSurface, (event, snapshot: MayaSurfaceSnapshot) => {
     if (collabGuest?.isActive || event.sender !== mainWindow?.webContents || !snapshot?.ready) return
-    if (!sameRoot(snapshot.root, activeDesignRoot())) return
-    mayaMonitor?.observeSurface(snapshot)
+    mayaSessions?.observeSurface(snapshot)
   })
-
-  ipcMain.handle(IPC.mayaMemoryCheckpoint, async (_event, root: unknown) => {
-    if (collabGuest?.isActive) throw new Error('Maya is host-only in a shared session.')
-    const scope = mayaScope(root)
-    if (!mayaMonitor) return null
-    return mayaMonitor.checkpoint('manual', scope)
-  })
+  ipcMain.handle(IPC.mayaMemoryCheckpoint, (_event, root: unknown) =>
+    currentMonitor(root)?.checkpoint('manual') ?? null
+  )
 
   const scopedPlansAndRuns = async (root?: string) => {
     const plans = planManager ? await planManager.list() : []
@@ -3672,12 +3802,7 @@ function registerIpc(): void {
     })
     const root = picked.filePaths[0]
     if (picked.canceled || !root) return null
-    const tree = await scanProject(root)
-    if (tree) {
-      rememberDesignRoot(root)
-      void mayaMonitor?.refresh('project-open', root).catch(() => undefined)
-    }
-    return tree
+    return scanProject(root)
   })
 
   ipcMain.handle(IPC.projectScan, async (_event, root: unknown): Promise<ProjectTree | null> => {
@@ -3873,7 +3998,16 @@ function registerIpc(): void {
     saveCloudToken(key, saveGitlabEnterpriseToken)
   )
 
-  ipcMain.handle(IPC.settingsSavePgUrl, (_event, url: unknown) => saveCloudToken(url, savePgUrl))
+  ipcMain.handle(IPC.settingsSavePgUrl, (_event, url: unknown) => {
+    const result = saveCloudToken(url, savePgUrl)
+    if (result.ok) sendIde(IPC.mayaArchiveChanged, result.status.mayaPgHistory)
+    return result
+  })
+  ipcMain.handle(IPC.settingsMayaPgHistory, (_event, enabled: unknown) => {
+    const result = saveCloudToken('', () => saveMayaPgHistory(enabled === true))
+    if (result.ok) sendIde(IPC.mayaArchiveChanged, result.status.mayaPgHistory)
+    return result
+  })
 
   ipcMain.handle(IPC.cloudRepos, (_event, provider: unknown, search: unknown) => {
     if (collabGuest?.isActive) throw new Error('Cloud repositories are host-only in a shared session.')

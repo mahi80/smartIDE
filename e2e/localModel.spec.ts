@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, launchSmartIde, makeProject, openProject, test, openMayaChat } from './support/app'
+import { FakeOpenAi } from './support/fakeOpenAi'
 
 test.describe('local qwen model over OpenAI-compatible endpoint', () => {
   test('chat lists the local model, reads a file via tool and answers', async () => {
@@ -15,11 +16,18 @@ test.describe('local qwen model over OpenAI-compatible endpoint', () => {
       JSON.stringify({ model: 'qwen38-turbo' })
     )
     const root = makeProject({ 'calc.py': 'def mul(a, b):\n    return a * b\n' })
+    const server = process.env.SMARTIDE_E2E_LIVE_QWEN === '1' ? null : new FakeOpenAi()
+    if (server) {
+      server.models = [{ id: 'qwen38-turbo', object: 'model' }]
+      server.enqueue({ toolCalls: [{ name: 'read_file', arguments: { path: join(root, 'calc.py') } }] })
+      server.reply('The function multiplies its arguments.')
+      await server.start()
+    }
     const smart = await launchSmartIde(null, {
       withKey: false,
       home,
       env: {
-        SMARTIDE_LOCAL_BASE_URL: 'http://127.0.0.1:18080/v1',
+        SMARTIDE_LOCAL_BASE_URL: server?.baseUrl ?? 'http://127.0.0.1:18080/v1',
         SMARTIDE_LOCAL_MODEL: 'local-model'
       }
     })
@@ -39,11 +47,17 @@ test.describe('local qwen model over OpenAI-compatible endpoint', () => {
       console.log('USAGE>>>', await smart.ide.locator('.chat-usage-text').allInnerTexts())
       await expect(assistant).toContainText(/multipl/i, { timeout: 5_000 })
       await expect(smart.ide.locator('.chat-working')).toHaveCount(0, { timeout: 60_000 })
+      if (server) {
+        const result = server.chatRequests.at(-1)?.body.messages.at(-1)
+        expect(result.role).toBe('tool')
+        expect(result.content).toContain('return a * b')
+      }
     } catch (error) {
       console.log('ASSISTANT_TEXT_ON_FAIL>>>', await smart.ide.locator('.chat-entry.assistant').last().innerText().catch(() => ''))
       console.log('MAINLOG_ON_FAIL>>>', smart.mainLog.join('').slice(-3000))
       throw error
     } finally {
+      await server?.stop()
       await smart.close()
       rmSync(home, { recursive: true, force: true })
     }

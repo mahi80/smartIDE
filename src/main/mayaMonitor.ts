@@ -340,7 +340,7 @@ export class MayaMonitor {
   }
 
   private resolveRoot(rootOverride?: string | null): string {
-    const raw = rootOverride !== undefined && rootOverride !== null ? rootOverride : this.deps.getRoot()
+    const raw = rootOverride === undefined ? this.deps.getRoot() : rootOverride
     return String(raw ?? '').trim()
   }
 
@@ -383,7 +383,9 @@ export class MayaMonitor {
     })()
     this.inFlight = run
     try {
-      return await run
+      const result = await run
+      if (this.disposed || (root && !sameRoot(root, this.resolveRoot()))) return this.emptyState(null)
+      return result
     } finally {
       if (this.inFlight === run) this.inFlight = null
     }
@@ -593,7 +595,7 @@ export class MayaMonitor {
 
   // Internal audit writes must never schedule another audit.
   private async journey(root: string, change: JourneyChange): Promise<void> {
-    if (!root || this.disposed) return
+    if (this.disposed || !sameRoot(root, this.resolveRoot())) return
     await this.memory.recordJourney({ root, createdAt: this.clock(), ...change }).catch(() => undefined)
   }
 
@@ -627,7 +629,7 @@ export class MayaMonitor {
     refId?: string | null
   }, action = input.kind): Promise<void> {
     const root = this.resolveRoot(input.root)
-    if (this.disposed || !root) return
+    if (this.disposed || !sameRoot(root, this.resolveRoot())) return
     const { kind, title, detail, severity, refId } = input
     this.scheduleRefresh(`episode:${kind}`, 800, root)
     await Promise.all([
@@ -658,7 +660,9 @@ export class MayaMonitor {
   async context(rootOverride?: string | null, maxChars = 3_200): Promise<string> {
     const root = this.resolveRoot(rootOverride)
     try {
-      return root ? await this.memory.buildContext(root, maxChars) : ''
+      if (this.disposed || !sameRoot(root, this.resolveRoot())) return ''
+      const context = await this.memory.buildContext(root, maxChars)
+      return !this.disposed && sameRoot(root, this.resolveRoot()) ? context : ''
     } catch {
       return ''
     }
@@ -743,7 +747,7 @@ export class MayaMonitor {
       if (event.type === 'status' || event.type === 'done') {
         const run = event.run
         const root = this.resolveRoot(run.root)
-        if (!root) return
+        if (!sameRoot(root, this.resolveRoot())) return
         const last = this.runById.get(run.id)
         const previous = sameRoot(last?.root, root) ? last : undefined
         const files = (run.changedFiles ?? []).map((file) => `${file.status}: ${file.path}`).sort()
@@ -819,7 +823,7 @@ export class MayaMonitor {
         return
       }
       if (event.type === 'delta' || event.type === 'note') return
-      const root = this.runById.get(event.runId)?.root ?? this.resolveRoot()
+      const root = this.runById.get(event.runId)?.root
       if (!root) return
       if (event.type === 'approval') {
         await this.recordEpisode({ root, kind: 'approval', title: 'Run approval needed',
@@ -870,7 +874,8 @@ export class MayaMonitor {
   private async onPlanEvent(event: PlanEvent): Promise<void> {
     try {
       if (event.type === 'removed') {
-        const root = this.planById.get(event.planId)?.root ?? this.resolveRoot()
+        const root = this.planById.get(event.planId)?.root
+        if (!root) return
         this.planById.delete(event.planId)
         this.teamCheckpoints.delete(`${rootKey(root)}:${event.planId}`)
         this.track(root, { stage: 'plan', action: 'removed', title: 'Plan removed', refId: event.planId })
@@ -878,7 +883,7 @@ export class MayaMonitor {
       }
       const plan = event.plan
       const root = this.resolveRoot(plan.root)
-      if (!root) return
+      if (!sameRoot(root, this.resolveRoot())) return
       const last = this.planById.get(plan.id)
       const previous = sameRoot(last?.root, root) ? last : undefined
       const checkpoint = this.teamCheckpointChange(plan)

@@ -10,7 +10,7 @@ import {
   makeProject,
   openProject,
   test,
-  treeRow, openMayaChat } from './support/app'
+  treeRow, openMayaAgent, closeMayaPanel, openMayaChat } from './support/app'
 
 function git(...args: string[]): string {
   return execFileSync('git', args, { encoding: 'utf8', env: fixtureGitEnv() }).trim()
@@ -142,6 +142,90 @@ test.describe('projects and file tree', () => {
     await expect(treeRow(smart, 'b.py')).toBeVisible()
   })
 
+  test('Maya detaches on close, resumes a saved project and can start fresh', async ({ smart, fake }) => {
+    const a = makeProject({ 'a.py': 'a = 1\n' })
+    const b = makeProject({ 'b.py': 'b = 2\n' })
+    const { ide } = smart
+    const close = (root: string) => ide.getByRole('button', { name: `Close ${basename(root)}`, exact: true }).click()
+    const live = (root: string) => ide.evaluate((path) => window.smartide.maya.liveState(path), root)
+    const memory = ide.locator('.maya-arch-memory')
+    const monitor = ide.locator('.maya-monitor')
+    await openProject(smart, a)
+    await openMayaAgent(smart)
+    await expect(memory).toContainText('DuckDB memory')
+    await monitor.getByRole('button', { name: 'Checkpoint memory' }).click()
+    await expect(monitor.getByRole('button', { name: 'Checkpoint memory' })).toBeEnabled()
+    const original = await live(a)
+    expect(original?.sessionId).toBeTruthy()
+    await openMayaChat(smart)
+    fake.reply('Previous session response.')
+    const composer = ide.locator('.maya-panel .chat-compose textarea')
+    await composer.fill('Original session question')
+    await composer.press('Enter')
+    await expect(ide.locator('.maya-panel .chat-entry.assistant')).toContainText('Previous session response.')
+    await closeMayaPanel(smart)
+    await expect.poll(() => ide.evaluate((root) => window.smartide.conversations.list(root), a)).toHaveLength(1)
+    await openProject(smart, b)
+    await openMayaAgent(smart)
+    await expect(memory).toBeVisible()
+    expect((await live(b))?.sessionId).not.toEqual(original?.sessionId)
+    await ide.evaluate((path) => window.smartide.designDoc(path), a)
+    expect(await live(a)).toBeNull()
+    await closeMayaPanel(smart)
+    await close(b)
+    await openMayaAgent(smart)
+    await expect(memory).toBeVisible()
+    expect((await live(a))?.sessionId).toEqual(original?.sessionId)
+    await closeMayaPanel(smart)
+    await close(a)
+    await openMayaAgent(smart)
+    await expect(monitor).toContainText('No project open')
+    await expect(memory).toHaveCount(0)
+    await expect(monitor.getByRole('button', { name: 'Audit now' })).toHaveCount(0)
+    expect(await live(a)).toBeNull()
+    expect(await ide.evaluate(() => window.smartide.maya.liveState(null))).toBeNull()
+    await closeMayaPanel(smart)
+    await openProject(smart, a)
+    await openMayaAgent(smart)
+    await monitor.getByRole('button', { name: 'Resume previous session' }).press('Enter')
+    await expect(memory).toBeVisible()
+    const resumed = await live(a)
+    expect(resumed?.sessionId).toEqual(original?.sessionId)
+    expect(resumed!.memory.checkpoints).toBeGreaterThan(original!.memory.checkpoints)
+    await openMayaChat(smart)
+    await expect(ide.locator('.maya-panel .chat-entry.assistant')).toContainText('Previous session response.')
+    await closeMayaPanel(smart)
+    await close(a)
+    await openProject(smart, a)
+    await openMayaAgent(smart)
+    await monitor.getByRole('button', { name: 'Start fresh' }).click()
+    await expect(memory).toBeVisible()
+    const fresh = await live(a)
+    expect(fresh?.sessionId).not.toEqual(original?.sessionId)
+    expect(fresh!.journey.some((item) => item.title === 'Manual memory checkpoint')).toBe(false)
+    await openMayaChat(smart)
+    await ide.locator('.maya-panel').getByRole('button', { name: 'Chats' }).click()
+    await expect(ide.locator('.chat-nav-title')).toContainText('Original session question')
+    await expect(ide.locator('.maya-panel .chat-entry')).toHaveCount(0)
+    fake.reply('Fresh response.')
+    await composer.fill('New session question')
+    await composer.press('Enter')
+    await expect(ide.locator('.maya-panel .chat-entry.assistant')).toContainText('Fresh response.')
+    expect(JSON.stringify(fake.messageRequests.at(-1)!.body.messages)).not.toMatch(/Original session question|Previous session response/)
+    await closeMayaPanel(smart)
+    await close(a)
+    await openProject(smart, a)
+    await openMayaAgent(smart)
+    const history = monitor.getByLabel('Saved Maya sessions')
+    await expect(history).toHaveValue(fresh!.sessionId)
+    await history.selectOption(original!.sessionId)
+    await monitor.getByRole('button', { name: 'Resume previous session' }).click()
+    await expect(memory).toBeVisible()
+    expect((await live(a))?.sessionId).toEqual(original?.sessionId)
+    await openMayaChat(smart)
+    await expect(ide.locator('.maya-panel .chat-entry.assistant')).toContainText('Previous session response.')
+  })
+
   test('active project switch scopes design and conversations per project', async ({ smart, fake }) => {
     const first = makeProject({ 'a.py': 'a = 1\n' })
     const second = makeProject({ 'b.py': 'b = 2\n' })
@@ -192,10 +276,16 @@ test.describe('projects and file tree', () => {
     await dock.locator('.design-tabs').getByRole('button', { name: 'Design', exact: true }).click()
     await expect(dock.getByLabel('Design document')).toHaveValue(/Second project requirement/)
 
-    // Conversations are listed, saved and restored per active project.
-    await picker.selectOption(first)
-    await openMayaChat(smart)
     const chat = ide.locator('.maya-panel')
+    const openProjectChat = async () => {
+      await openMayaAgent(smart)
+      const resume = chat.getByRole('button', { name: 'Resume previous session' })
+      await expect(resume.or(chat.getByRole('region', { name: 'What Maya sees' }))).toBeVisible()
+      if (await resume.isVisible()) await resume.click()
+      await openMayaChat(smart)
+    }
+    await picker.selectOption(first)
+    await openProjectChat()
     const composer = chat.locator('.chat-compose textarea')
     await chat.getByRole('button', { name: 'Chats' }).click()
     const nav = chat.locator('.chat-nav')
@@ -210,7 +300,7 @@ test.describe('projects and file tree', () => {
     await expect(nav.locator('.chat-nav-title')).toContainText('First project question')
 
     await picker.selectOption(second)
-    await openMayaChat(smart)
+    await openProjectChat()
     await chat.getByRole('button', { name: 'Chats' }).click()
     await expect(nav.locator('.chat-nav-scope')).toHaveText(`Project: ${basename(second)}`)
     await expect(nav.locator('.chat-nav-empty')).toContainText('No conversations in this project')
@@ -232,14 +322,14 @@ test.describe('projects and file tree', () => {
     expect(secondList[0].title).toContain('Second project question')
 
     await picker.selectOption(first)
-    await openMayaChat(smart)
+    await openProjectChat()
     await chat.getByRole('button', { name: 'Chats' }).click()
     await expect(nav.locator('.chat-nav-scope')).toHaveText(`Project: ${basename(first)}`)
     await expect(nav.locator('.chat-nav-title')).toContainText('First project question')
     await expect(chat.locator('.chat-entry.assistant').last()).toContainText('First project reply.')
 
     await picker.selectOption(second)
-    await openMayaChat(smart)
+    await openProjectChat()
     await chat.getByRole('button', { name: 'Chats' }).click()
     await expect(nav.locator('.chat-nav-title')).toContainText('Second project question')
     await expect(chat.locator('.chat-entry.assistant').last()).toContainText('Second project reply.')
@@ -261,6 +351,8 @@ test.describe('projects and file tree', () => {
     const home = first.home
     try {
       await openProject(first, root)
+      await openMayaAgent(first)
+      await expect(first.ide.locator('.maya-arch-memory')).toBeVisible()
     } finally {
       await first.app.close()
     }
@@ -268,6 +360,8 @@ test.describe('projects and file tree', () => {
     try {
       await expect(second.ide.locator('.ide-project-title')).toHaveText(basename(root))
       await expect(treeRow(second, 'main.py')).toBeVisible()
+      await openMayaAgent(second)
+      await expect(second.ide.getByRole('button', { name: 'Resume previous session' })).toBeVisible()
     } finally {
       await second.app.close()
     }

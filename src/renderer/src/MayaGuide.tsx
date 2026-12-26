@@ -31,14 +31,43 @@ export function TeamSummary({ team }: { team: MayaTeam }) {
   </section>
 }
 
-export function MayaGuide({ root, initialGoal, parent, close, prepared }: {
-  root: string; initialGoal: string; parent?: PlanVersion; close: () => void; prepared: (version: PlanVersion) => void
+function BusinessAnswer({ question, hintId, suggestion, value, change }: {
+  question: string; hintId: string; suggestion?: string; value: string; change: (answer: string) => void
+}) {
+  const id = useId()
+  const field = useRef<HTMLTextAreaElement>(null)
+  const [dismissed, setDismissed] = useState(false)
+  const hint = !value && !dismissed ? suggestion : undefined
+  return <div>
+    <div className="fp-row fp-question">
+      <label htmlFor={id}>{question}</label>
+      {hint && <button type="button" aria-label={`Use suggestion: ${question}`} onClick={() => {
+        change(hint)
+        field.current?.focus()
+      }}>Use suggestion</button>}
+    </div>
+    <textarea id={id} ref={field} required rows={2} maxLength={1200} value={value} placeholder={hint}
+      aria-describedby={hint ? hintId : undefined} onChange={(event) => change(event.target.value)}
+      onKeyDown={(event) => {
+        if (!hint || event.nativeEvent.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
+        if (event.key !== 'Tab' && event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.repeat) return
+        if (event.key === 'Escape') setDismissed(true)
+        else change(hint)
+      }} />
+  </div>
+}
+
+export function MayaGuide({ root, initialGoal, initialMode, parent, close, prepared }: {
+  root: string; initialGoal: string; initialMode?: TeamMode; parent?: PlanVersion; close: () => void; prepared: (version: PlanVersion) => void
 }) {
   const id = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const [goal, setGoal] = useState(initialGoal)
-  const [mode, setMode] = useState<TeamMode>(parent?.plan.team?.mode ?? 'business')
+  const [mode, setMode] = useState<TeamMode>(parent?.plan.team?.mode ?? initialMode ?? 'business')
   const [session, setSession] = useState<MayaDiscovery>()
   const [review, setReview] = useState(false)
   const [answers, setAnswers] = useState<string[]>([])
@@ -103,20 +132,23 @@ export function MayaGuide({ root, initialGoal, parent, close, prepared }: {
             <label>Your idea<textarea required minLength={8} maxLength={20000} rows={5} value={goal} disabled={!!busy}
               placeholder="I run a bakery. I want customers to reserve a cake and choose a pickup time."
               onChange={(e) => setGoal(e.target.value)} /></label>
+            {goal.length > 20_000 && <p role="alert" className="fp-notice danger">Shorten this draft by {goal.length - 20_000} characters before asking Maya. Keep the requirements for this milestone.</p>}
             <fieldset disabled={!!busy}>
               <legend>How should Maya plan?</legend>
               <label><input type="radio" name="mode" checked={mode === 'business'} onChange={() => setMode('business')} /> Business · Choose the smallest team for my idea</label>
               <label><input type="radio" name="mode" checked={mode === 'enterprise'} onChange={() => setMode('enterprise')} /> Enterprise · Always include privacy, operations and company sign-off</label>
             </fieldset>
-            <p>Maya will review your idea, saved design and project outline with your configured AI provider. Describe the work, not passwords or real customer records.</p>
+            <p>{initialMode && !parent && 'Check copied requirements and ticket details before sending. '}Maya will review your idea, saved design and project outline with your configured AI provider. Describe the work, not passwords or real customer records.</p>
             <p className="fp-meta">Start with a project that has a saved Git commit. For a fresh project, choose New project → Initialize Git repository.</p>
           </> : <>
             <p>{brief.summary}</p>
             {brief.questions.length > 0 && <fieldset className="fp-stack" disabled={!!busy}>
               <legend>Help Maya fill in the gaps</legend>
               <p className="fp-meta">Answer each question or say “Not sure”. Use examples, not private records.</p>
-              {brief.questions.map((q, i) => <label key={q}>{q}<textarea required rows={2} maxLength={1200} value={answers[i]}
-                onChange={(e) => setAnswers(answers.map((value, j) => j === i ? e.target.value : value))} /></label>)}
+              {brief.suggestedAnswers && <p id={`${id}-hint`} className="fp-meta">In an empty field, press Tab to use Maya’s suggestion and edit it, or Esc to dismiss it.</p>}
+              {brief.questions.map((question, i) => <BusinessAnswer key={question} question={question}
+                hintId={`${id}-hint`} suggestion={brief.suggestedAnswers?.[i]} value={answers[i]}
+                change={(answer) => setAnswers((current) => current.map((value, j) => j === i ? answer : value))} />)}
             </fieldset>}
             <Points title="What success looks like" items={brief.outcomes} />
             <Roster brief={brief} />
@@ -129,7 +161,7 @@ export function MayaGuide({ root, initialGoal, parent, close, prepared }: {
         <footer className="fp-row fp-head">
           {review && <button type="button" disabled={!!busy} onClick={() => { setError(''); setReview(false) }}>Back</button>}
           {busy && <span role="status">{busy}</span>}
-          <button type="submit" className="fp-primary" disabled={!!busy || (review ? answers.some((a) => !a.trim()) : goal.trim().length < 8)}>{review ? 'Prepare my plan' : 'Ask Maya'}</button>
+          <button type="submit" className="fp-primary" disabled={!!busy || (review ? answers.some((a) => !a.trim()) : goal.trim().length < 8 || goal.length > 20_000)}>{review ? 'Prepare my plan' : 'Ask Maya'}</button>
         </footer>
       </form>}
   </dialog>

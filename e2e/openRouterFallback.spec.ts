@@ -170,6 +170,35 @@ test.describe('Live Interview routing', () => {
 })
 
 test.describe('OpenRouter fallback when Claude is unavailable', () => {
+  test('planner recovers after Claude HTTP 400 and an empty OpenRouter length response', async ({ fake }) => {
+    const smart = await launchSmartIde(fake, { env: { OPENROUTER_API_KEY: 'sk-or-e2e-fake-plan-key' } })
+    try {
+      const root = makeProject({ 'menu.txt': 'Bakery' }, { git: true })
+      await openProject(smart, root)
+      fake.responder = (body) => body.stream ? undefined : { blocks: [], status: 400 }
+      await smart.app.evaluate(({ net }, endpoint) => {
+        const steps = [
+          { id: 'menu', title: 'Menu', task: 'Create menu', owns: ['menu.html'], dependsOn: [] },
+          { id: 'review', title: 'Check', task: 'Verify menu', owns: [], dependsOn: ['menu'] }
+        ]
+        net.fetch = (async (url, init) => {
+          if (String(url) !== endpoint) return new Response('unexpected request', { status: 500 })
+          const system = JSON.parse(String(init?.body)).messages[0].content
+          const content = system.includes('Outline stage:') ? JSON.stringify({ title: 'Menu', steps })
+            : system.includes('Task detail stage:') ? JSON.stringify({ steps: steps.map(({ id }) => ({ id, task: `Detailed ${id}` })) }) : null
+          return new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: content ? 'stop' : 'length' }] }), {
+            headers: { 'Content-Type': 'application/json' }
+          })
+        }) as typeof net.fetch
+      }, OPENROUTER_URL)
+      const version = await smart.ide.evaluate((scope) => window.smartide.plans.prepare(scope, 'Build a bakery menu'), root)
+      expect(fake.messageRequests.some((request) => !request.body.stream)).toBe(true)
+      expect(version.plan.steps.map((step) => step.task)).toEqual(['Detailed menu', 'Detailed review'])
+    } finally {
+      await smart.close()
+    }
+  })
+
   test('inline completion falls back to OpenRouter and shows a ghost suggestion', async ({ fake }) => {
     const smart = await launchSmartIde(fake, {
       withKey: false,

@@ -157,6 +157,7 @@ interface ChatPanelProps {
   dirty: boolean
   guest?: boolean
   variant?: 'dock' | 'maya'
+  mayaSessionId?: string
   readSnapshot: () => EditorSnapshot | null
   onFocusRun?: (runId: string) => void
   onClose?: () => void
@@ -172,6 +173,7 @@ export function ChatPanel({
   dirty,
   guest = false,
   variant = 'dock',
+  mayaSessionId,
   readSnapshot,
   onFocusRun,
   onClose
@@ -232,9 +234,19 @@ export function ChatPanel({
     busyRef.current = busy
   }, [busy])
 
+  const sessionChatKey = mayaSessionId && activeRoot ? `smartide.chat:${activeRoot}:${mayaSessionId}` : null
+  const rememberSessionChat = (id: string | null): void => {
+    if (!sessionChatKey) return
+    try {
+      window.localStorage.setItem(sessionChatKey, id ?? '')
+    } catch {
+      /* history remains accessible through Chats */
+    }
+  }
   useEffect(() => {
     appContextsRef.current.clear()
-  }, [activeId, activeRoot])
+    if (loadedRootRef.current === activeRoot) rememberSessionChat(activeId)
+  }, [activeId, activeRoot, sessionChatKey])
 
   useEffect(() => {
     return () => {
@@ -317,6 +329,7 @@ export function ChatPanel({
       .save({ id, entries: persistable, projectRoot: root })
       .catch(() => null)
     if (!record) return
+    if (!activeIdRef.current && !id) rememberSessionChat(record.id)
     if (sameProjectRoot(activeRootRef.current, root)) {
       if (!activeIdRef.current) setActiveId(record.id)
       rememberConversation(record)
@@ -335,15 +348,8 @@ export function ChatPanel({
     }
     const generation = ++loadGenRef.current
     let cancelled = false
-    const previousRoot = loadedRootRef.current
-    const previousEntries = entriesRef.current
-    const previousId = activeIdRef.current
     loadedRootRef.current = null
     void (async () => {
-      if (previousRoot && previousRoot !== activeRoot) {
-        await flushConversation(previousRoot, previousEntries, previousId)
-      }
-      if (cancelled || generation !== loadGenRef.current) return
       resetChatUi()
       setConversations([])
       await window.smartide.chat.reset().catch(() => undefined)
@@ -353,9 +359,18 @@ export function ChatPanel({
         .catch(() => [] as ConversationMeta[])
       if (cancelled || generation !== loadGenRef.current) return
       setConversations(list)
-      const active = await window.smartide.conversations.active(activeRoot).catch(() => null)
+      let active: string | null = null
+      if (sessionChatKey) {
+        try {
+          active = window.localStorage.getItem(sessionChatKey)
+        } catch {
+          /* do not restore an unrelated session */
+        }
+      } else {
+        active = await window.smartide.conversations.active(activeRoot).catch(() => null)
+      }
       if (cancelled || generation !== loadGenRef.current) return
-      const target = list.find((item) => item.id === active) ?? list[0]
+      const target = list.find((item) => item.id === active) ?? (sessionChatKey ? undefined : list[0])
       if (target) {
         const record = await window.smartide.conversations.get(target.id).catch(() => null)
         if (cancelled || generation !== loadGenRef.current) return
@@ -363,7 +378,7 @@ export function ChatPanel({
           hydrateConversation(record)
           loadedRootRef.current = activeRoot
         }
-      } else {
+      } else if (!sessionChatKey) {
         try {
           const legacy = window.localStorage.getItem(LEGACY_CHAT_STORE_KEY)
           if (legacy) {
@@ -389,28 +404,17 @@ export function ChatPanel({
     })()
     return () => {
       cancelled = true
+      if (loadedRootRef.current === activeRoot) {
+        void flushConversation(activeRoot, entriesRef.current, activeIdRef.current)
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeRoot, guest])
+  }, [activeRoot, guest, sessionChatKey])
 
   useEffect(() => {
     if (guest || !activeRoot || loadedRootRef.current !== activeRoot) return
-    const persistable = persistableEntries(entries)
-    if (!persistable.length && !activeId) return
-    const payload = JSON.stringify(persistable)
-    if (payload === lastSavedRef.current) return
-    const root = activeRoot
     const timer = window.setTimeout(() => {
-      if (loadedRootRef.current !== root) return
-      lastSavedRef.current = payload
-      void window.smartide.conversations
-        .save({ id: activeId, entries: persistable, projectRoot: root })
-        .then((record) => {
-          if (loadedRootRef.current !== root) return
-          setActiveId((current) => current ?? record.id)
-          rememberConversation(record)
-        })
-        .catch(() => undefined)
+      if (loadedRootRef.current === activeRoot) void flushConversation(activeRoot, entries, activeId)
     }, 500)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps

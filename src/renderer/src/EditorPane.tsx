@@ -21,7 +21,8 @@ import { markdown } from '@codemirror/lang-markdown'
 import { sql } from '@codemirror/lang-sql'
 import { yaml } from '@codemirror/lang-yaml'
 import { oneDark } from '@codemirror/theme-one-dark'
-import type { EditorSnapshot, HighlightTarget, PythonResult } from '../../shared/types'
+import type { EditorSnapshot, HighlightTarget, LineRange, PythonResult } from '../../shared/types'
+import { normalizeRootKey } from './designScope'
 import { aiCompletion } from './aiComplete'
 import { CsvTable, FileDataTable, JsonlTable } from './DataViews'
 import { MarkdownLite } from './MarkdownLite'
@@ -52,7 +53,20 @@ export interface EditorRead {
   selected: boolean
 }
 
+export interface OpenBrief {
+  root: string
+  name: string
+  path: string
+  text: string
+  visible: boolean
+  point: (range: LineRange | null, navigate?: boolean) => void
+}
+
+const briefName = /^(?:task|brief|brd|prd|assignment|requirements?|spec(?:ification)?|prompt)(?:[-_. ][\w .-]+)?\.(?:md|markdown|txt)$/i
+
 interface EditorPaneProps {
+  taskRoot?: string | null
+  onBrief?: (brief: OpenBrief | null) => void
   load: EditorLoad | null
   workspace?: string | null
   remoteGuest?: boolean
@@ -142,6 +156,26 @@ const aiHighlightField = StateField.define<DecorationSet>({
       ])
     }
     return value.map(transaction.changes)
+  },
+  provide: (field) => EditorView.decorations.from(field)
+})
+
+const markTask = StateEffect.define<LineRange | null>()
+const taskField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    if (transaction.docChanged) return Decoration.none
+    for (const effect of transaction.effects) {
+      if (!effect.is(markTask)) continue
+      if (!effect.value) return Decoration.none
+      const { fromLine, toLine } = effect.value
+      const doc = transaction.newDoc
+      return Decoration.set([
+        Decoration.line({ class: 'cm-maya-start' }).range(doc.line(fromLine).from),
+        Decoration.mark({ class: 'cm-ai-highlight cm-maya-point' }).range(doc.line(fromLine).from, doc.line(toLine).to)
+      ], true)
+    }
+    return value
   },
   provide: (field) => EditorView.decorations.from(field)
 })
@@ -349,6 +383,8 @@ export function EditorPane({
   workspace = null,
   remoteGuest = false,
   highlight = null,
+  taskRoot,
+  onBrief,
   onStateChange,
   readCodeRef,
   contextRef,
@@ -371,6 +407,8 @@ export function EditorPane({
   const statesRef = useRef(new Map<number, EditorState>())
   const [tabs, setTabs] = useState<TabInfo[]>([initialTab])
   const [activeId, setActiveId] = useState(0)
+  const trackedBrief = useRef<number | null>(null)
+  const [briefRevision, setBriefRevision] = useState(0)
 
   const [ready, setReady] = useState(false)
   const [cursor, setCursor] = useState('1:1')
@@ -548,9 +586,11 @@ export function EditorPane({
         languageSlot.of(languageFor(tab.name)),
         aiCompletion(),
         aiHighlightField,
+        ...(briefName.test(tab.name) ? [taskField, EditorView.lineWrapping] : []),
         themeSlot.of(editorThemeFor(readTheme())),
         placeholder(placeholderFor(tab.name)),
         EditorView.updateListener.of((update) => {
+          if (update.docChanged && briefName.test(tab.name)) setBriefRevision((value) => value + 1)
           if (update.docChanged && !loadingRef.current) {
             markDirty(tab.id)
           }
@@ -697,6 +737,42 @@ export function EditorPane({
     // flash only sets a transient status note.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlight])
+
+  useEffect(() => {
+    if (!onBrief) return
+    const root = normalizeRootKey(taskRoot)
+    const belongs = (tab: TabInfo) => Boolean(root && normalizeRootKey(tab.path)?.startsWith(`${root}/`))
+    if (activeTab && briefName.test(activeTab.name) && belongs(activeTab)) trackedBrief.current = activeId
+    const tab = tabs.find((entry) => entry.id === trackedBrief.current && belongs(entry))
+    const state = tab?.id === activeId ? viewRef.current?.state : tab && statesRef.current.get(tab.id)
+    if (!taskRoot || !tab?.path || !state || !state.field(taskField, false)) {
+      trackedBrief.current = null
+      onBrief(null)
+      return
+    }
+    const doc = state.doc
+    onBrief({
+      root: taskRoot, name: tab.name, path: tab.path, text: doc.toString(),
+      visible: activeId === tab.id && tab.mode === 'edit',
+      point(range, navigate) {
+        const view = viewRef.current
+        const current = tabsRef.current.find((entry) => entry.id === tab.id && entry.path === tab.path)
+        const background = activeIdRef.current !== tab.id
+        const target = background ? statesRef.current.get(tab.id) : view?.state
+        if (!view || !current || !target || target.doc !== doc) return
+        const effect = markTask.of(range)
+        if (background && !navigate) {
+          if (!range) statesRef.current.set(tab.id, target.update({ effects: effect }).state)
+          return
+        }
+        if (navigate) {
+          if (current.mode !== 'edit') patchTab(tab.id, { mode: 'edit' })
+          if (background) activateTab(tab.id)
+        }
+        view.dispatch({ effects: range ? [effect, EditorView.scrollIntoView(doc.line(range.fromLine).from, { y: 'center' })] : effect })
+      }
+    })
+  }, [taskRoot, tabs, activeTab, activeId, briefRevision, onBrief])
 
   useEffect(() => {
     if (!activeTab) return

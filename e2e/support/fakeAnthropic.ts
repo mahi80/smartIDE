@@ -15,6 +15,7 @@ export type FakeBlock =
 
 export interface FakeTurn {
   blocks: FakeBlock[]
+  stopReason?: 'max_tokens'
   /** Delay before the response starts, in ms. Lets tests observe the busy state. */
   delayMs?: number
   /** Respond with this HTTP status and an API error body instead of a message. */
@@ -141,6 +142,7 @@ export class FakeAnthropic {
   }
 
   private stopReason(turn: FakeTurn): string {
+    if (turn.stopReason) return turn.stopReason
     return turn.blocks.some((block) => block.type === 'tool_use') ? 'tool_use' : 'end_turn'
   }
 
