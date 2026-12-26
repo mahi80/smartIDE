@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, makeProject, openProject, test, userDataDir, type SmartIde, openMayaChat, openMayaAgent, closeMayaPanel } from './support/app'
+import { ensureSafeStorage, expect, makeProject, openProject, test, userDataDir, type SmartIde, openMayaChat, openMayaAgent, closeMayaPanel } from './support/app'
 
 function userDataFile(smart: SmartIde, name: string): string {
   return join(userDataDir(smart.home), name)
@@ -2041,6 +2041,7 @@ test.describe('Design tab in the assistant', () => {
 
 test.describe('Maya avatar', () => {
   test('archiving Maya sessions requires separate consent and falls back locally', async ({ smart }) => {
+    await ensureSafeStorage(smart)
     const panel = await openSettings(smart)
     await panel.locator('summary').filter({ hasText: 'More keys' }).click()
     const archive = panel.getByRole('button', { name: 'Archive Maya sessions to PostgreSQL' })
@@ -2487,7 +2488,8 @@ test.describe('Maya avatar', () => {
     avatar = ide.getByRole('button', { name: 'Maya assistant' })
     await avatar.click()
     panel = ide.getByRole('dialog', { name: 'Maya' })
-    await expect(panel.locator('.maya-see')).not.toContainText('Scoped plan title')
-    await expect(panel.locator('.maya-see')).toContainText('Nothing is running right now.')
+    await expect(panel.locator('.maya-speech')).toContainText('No project open.')
+    await expect(panel).not.toContainText('Scoped plan title')
+    await expect(panel.locator('.maya-see')).toHaveCount(0)
   })
 })
